@@ -20,6 +20,7 @@ public class LdapOptions
     /// <summary>
     /// AD group whose direct members are Harpo site admins. A full DN names one group.
     /// A plain CN ("Harpo Admins") matches a group of that name anywhere in the directory.
+    /// Blank, the default since 0.9.0, means nobody is a site admin.
     /// </summary>
     public string AdminGroup { get; set; } = "";
     public int TimeoutSeconds { get; set; } = 10;
@@ -75,7 +76,15 @@ public class LdapAuthenticator : IAuthenticator, IDirectory
             }
         }
 
-        if (IsShortGroupName(_options.AdminGroup))
+        if (string.IsNullOrWhiteSpace(_options.AdminGroup))
+        {
+            // Said out loud because an upgrade can bring it about: until 0.9.0 the setting had a default.
+            _logger.LogWarning(
+                "Auth:Ldap:AdminGroup is not set, so nobody is a site admin on this site. Set it to the full DN of an " +
+                "AD group, such as CN=Harpo Admins,OU=Groups,DC=corp,DC=example,DC=com. Before 0.9.0, leaving it out " +
+                "meant any group named \"Harpo Admins\".");
+        }
+        else if (IsShortGroupName(_options.AdminGroup))
         {
             _logger.LogWarning(
                 "Auth:Ldap:AdminGroup is the short name '{Group}', which matches a group of that name anywhere in the " +
