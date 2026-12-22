@@ -23,7 +23,7 @@ public class DevAuthOptions
 /// (<c>Auth:DevUsers</c>). Lets you run Harpo without a domain controller.
 /// Never enable in production — Program.cs logs a loud warning when active.
 /// </summary>
-public class DevAuthenticator : IAuthenticator, IDirectory
+public class DevAuthenticator : IAuthenticator, IAccountStatus, IDirectory
 {
     private readonly DevAuthOptions _options;
 

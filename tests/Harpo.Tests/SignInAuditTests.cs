@@ -538,13 +538,10 @@ public class SignInAuditTests : IDisposable
         Assert.Empty(_site.Sessions.TakeEnded());
     }
 
-    private sealed class UnavailableDirectory : IAuthenticator
+    private sealed class UnavailableDirectory : IAccountStatus
     {
         public RevalidationResult Answer { get; set; } = RevalidationResult.Unavailable;
         public Action? OnAsked { get; set; }
-
-        public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
-            throw new NotSupportedException();
 
         public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct)
         {

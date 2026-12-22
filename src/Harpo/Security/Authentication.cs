@@ -47,11 +47,20 @@ public sealed record RevalidationResult(DirectoryAccountStatus Status, bool IsSi
     public static RevalidationResult Active(bool isSiteAdmin) => new(DirectoryAccountStatus.Active, isSiteAdmin);
 }
 
+/// <summary>Checks a name and password. One of three separate jobs, with <see cref="IAccountStatus"/> and <see cref="IDirectory"/>.</summary>
 public interface IAuthenticator
 {
     /// <summary>Returns null for invalid credentials; throws <see cref="AuthenticationUnavailableException"/> if the backend is down.</summary>
     Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken);
+}
 
+/// <summary>
+/// Says whether someone who signed in earlier may stay signed in. Apart from
+/// <see cref="IAuthenticator"/>, because what checks a password is not always
+/// what can answer this later.
+/// </summary>
+public interface IAccountStatus
+{
     /// <summary>
     /// Re-checks an already signed-in account <b>without its password</b>: is it
     /// still enabled, and is it still a site admin? Called by

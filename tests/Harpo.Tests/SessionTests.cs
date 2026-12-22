@@ -246,24 +246,21 @@ public class SessionTests : IDisposable
     }
 
     /// <summary>A directory whose answer the test sets.</summary>
-    private sealed class ScriptedDirectory : IAuthenticator
+    private sealed class ScriptedDirectory : IAccountStatus
     {
         public RevalidationResult Answer { get; set; } = RevalidationResult.Active(false);
         public int Calls { get; private set; }
-
-        public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
-            Task.FromResult<AuthResult?>(new AuthResult(username, username, false));
 
         public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct)
         {
             Calls++;
             return Answer == RevalidationResult.Unavailable && Calls % 2 == 0
-                ? throw new InvalidOperationException("an authenticator that throws counts as unavailable")
+                ? throw new InvalidOperationException("one that throws counts as unavailable")
                 : Task.FromResult(Answer);
         }
     }
 
-    private SessionService SessionsOver(IAuthenticator directory, AuthSessionOptions options) =>
+    private SessionService SessionsOver(IAccountStatus directory, AuthSessionOptions options) =>
         new(_site.Db, directory, Options.Create(options), _site.Time, NullLogger<SessionService>.Instance);
 
     [Fact]

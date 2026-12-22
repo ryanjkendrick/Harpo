@@ -79,7 +79,7 @@ public sealed class SessionService
     internal static readonly TimeSpan TouchInterval = TimeSpan.FromMinutes(1);
 
     private readonly IDbContextFactory<HarpoDbContext> _dbFactory;
-    private readonly IAuthenticator _authenticator;
+    private readonly IAccountStatus _accounts;
     private readonly AuthSessionOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<SessionService> _logger;
@@ -94,11 +94,11 @@ public sealed class SessionService
     private string GraceEndedReason => _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
 
     public SessionService(
-        IDbContextFactory<HarpoDbContext> dbFactory, IAuthenticator authenticator,
+        IDbContextFactory<HarpoDbContext> dbFactory, IAccountStatus accounts,
         IOptions<AuthSessionOptions> options, TimeProvider time, ILogger<SessionService> logger)
     {
         _dbFactory = dbFactory;
-        _authenticator = authenticator;
+        _accounts = accounts;
         _options = options.Value;
         _time = time;
         _logger = logger;
@@ -279,7 +279,7 @@ public sealed class SessionService
             RevalidationResult result;
             try
             {
-                result = await _authenticator.RevalidateAsync(account.Key, ct);
+                result = await _accounts.RevalidateAsync(account.Key, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
