@@ -207,8 +207,8 @@ running with an empty key.
 **Set `Auth__Ldap__AdminGroup` to the group's full DN.** A short name such as
 `Harpo Admins` matches a group of that name in any OU, so anyone who can create
 a group anywhere in the directory could make its members site admins. Short
-names still work, and `Harpo Admins` is the default if the setting is left out,
-but Harpo logs a warning at every start. A full DN has to match the directory's
+names still work, but Harpo logs a warning at every start. There is no default:
+if the setting is left out nobody is a site admin, which is also logged. A full DN has to match the directory's
 `memberOf` value exactly apart from case, so a stray space after a comma means
 nobody is an admin; check with `dsquery group -name "Harpo Admins"`. Only direct
 members count: AD's `memberOf` does not list groups nested inside the admin group
@@ -1231,6 +1231,13 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.8 to 0.9: set `Auth__Ldap__AdminGroup` if you never did.**
+  Up to 0.8 a site that left it out treated any AD group named `Harpo Admins` as
+  its site admins; from 0.9 it has none, and says so in the log at every start.
+  The shipped `docker-compose.yml` has always set it. Check yours before
+  upgrading, on every site, since each has its own settings. Nothing is lost if
+  you miss it: groups and their admins stay as they are, and site admins are back
+  after setting it, restarting and signing in again.
 - **Upgrading from 0.7 to 0.8 (.NET 11)** needs nothing beyond the new tag,
   and the x64 CPU floor above. There is no schema change and the database
   file keeps its format, encrypted or not, so changing the tag back to 0.7

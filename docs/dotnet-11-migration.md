@@ -362,7 +362,7 @@ fast-forwarded, throwaways removed, demo and AD lab moved to the release.
 
 ## Afterwards (each its own feature, none in 0.8.0)
 
-- Remove the `Auth:Ldap:AdminGroup` default in its own minor release (0.9.0):
+- *(Done for 0.9.0.)* Remove the `Auth:Ldap:AdminGroup` default in its own minor release:
   take `"AdminGroup": "Harpo Admins"` out of `src/Harpo/appsettings.json`,
   because a short name matches a group of that name in any OU, so nobody
   should get it without asking for it. Blank already means no site admins, and
