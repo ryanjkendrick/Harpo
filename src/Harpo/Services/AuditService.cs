@@ -12,6 +12,9 @@ public class AuditOptions
 
     /// <summary>Hard-delete events older than this. 0 keeps them forever.</summary>
     public int RetentionDays { get; set; } = 365;
+
+    /// <summary>Whether this site also records sign-ins, sign-outs and refused attempts (see <see cref="SignInAudit"/>). Needs <see cref="Enabled"/>.</summary>
+    public bool SignIns { get; set; } = true;
 }
 
 /// <summary>
@@ -46,9 +49,10 @@ public class AuditService
     public bool Enabled => _options.Enabled;
     public int RetentionDays => _options.RetentionDays;
 
+    /// <param name="occurredAtUtc">When it happened, if that was not just now.</param>
     public async Task RecordAsync(
         UserContext user, string action, string target,
-        string detail = "", Guid? groupId = null, Guid? entryId = null)
+        string detail = "", Guid? groupId = null, Guid? entryId = null, DateTime? occurredAtUtc = null)
     {
         if (!_options.Enabled)
         {
@@ -60,7 +64,7 @@ public class AuditService
             db.AuditEvents.Add(new AuditEvent
             {
                 Id = Guid.NewGuid(),
-                OccurredAtUtc = _time.GetUtcNow().UtcDateTime,
+                OccurredAtUtc = occurredAtUtc ?? _time.GetUtcNow().UtcDateTime,
                 Username = user.Username,
                 Action = action,
                 GroupId = groupId,
@@ -105,8 +109,8 @@ public class AuditService
 
     /// <summary>
     /// One numbered page of the trail, newest first, of one category and
-    /// matching <paramref name="search"/> (in the user, action, target or detail;
-    /// case-insensitive for ASCII letters, as SQLite's LIKE is). Both filters run
+    /// matching <paramref name="search"/> (in the user, action, target, detail
+    /// or address; case-insensitive for ASCII letters, as SQLite's LIKE is). Both filters run
     /// in the query, so the pages and the total cover every event, not only
     /// those already on screen. A page past the end gives the last page.
     /// </summary>
@@ -127,7 +131,8 @@ public class AuditService
                 EF.Functions.Like(e.Username, pattern, @"\")
                 || EF.Functions.Like(e.Action, pattern, @"\")
                 || EF.Functions.Like(e.Target, pattern, @"\")
-                || EF.Functions.Like(e.Detail, pattern, @"\"));
+                || EF.Functions.Like(e.Detail, pattern, @"\")
+                || EF.Functions.Like(e.ClientAddress, pattern, @"\"));
         }
         var total = await query.CountAsync(ct);
         var pageCount = Math.Max(1, (total + pageSize - 1) / pageSize);
@@ -143,12 +148,14 @@ public class AuditService
 
     private static IQueryable<AuditEvent> InCategory(IQueryable<AuditEvent> query, AuditCategory category)
     {
-        string[] named = [.. AuditActions.Reveals, .. AuditActions.Deletions, .. AuditActions.Background];
+        string[] named =
+            [.. AuditActions.Reveals, .. AuditActions.Deletions, .. AuditActions.Background, .. AuditActions.SignIns];
         return category switch
         {
             AuditCategory.Reveals => query.Where(e => AuditActions.Reveals.Contains(e.Action)),
             AuditCategory.Deletions => query.Where(e => AuditActions.Deletions.Contains(e.Action)),
             AuditCategory.Background => query.Where(e => AuditActions.Background.Contains(e.Action)),
+            AuditCategory.SignIns => query.Where(e => AuditActions.SignIns.Contains(e.Action)),
             AuditCategory.Changes => query.Where(e => !named.Contains(e.Action)),
             _ => query,
         };

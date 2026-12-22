@@ -9,6 +9,7 @@
 @inject IOptions<Harpo.Offline.OfflineOptions> OfflineConfig
 @inject GroupService Groups
 @inject AuditService Audit
+@inject SignInAudit SignIns
 @inject IconService Icons
 @inject Harpo.Security.CryptoService Crypto
 @inject VaultService Vault
@@ -166,7 +167,7 @@
     <section class="panel" id="audit">
         <h2>Audit log</h2>
         <p class="muted">
-            Who revealed, copied, or deleted what — recorded
+            Who signed in, and who revealed, copied, or deleted what — recorded
             @(Audit.Enabled ? "on this site" : "on other sites only") and replicated everywhere.
             @if (!Audit.Enabled)
             {
@@ -176,6 +177,10 @@
             {
                 <span class="badge badge-ok" title="Set Harpo__Audit__Enabled=false to stop recording on this site.">recording on</span>
                 <span class="badge">@(Audit.RetentionDays > 0 ? $"kept {Audit.RetentionDays}d" : "kept forever")</span>
+                @if (!SignIns.Enabled)
+                {
+                    <span class="badge" title="Set Harpo__Audit__SignIns=true to record sign-ins on this site.">sign-ins not recorded</span>
+                }
             }
         </p>
 
@@ -188,7 +193,7 @@
                             @onclick="() => SetAuditCategoryAsync(category)">@label</button>
                 }
             </div>
-            <input class="search" type="search" placeholder="Filter by user, action, or target…"
+            <input class="search" type="search" placeholder="Filter by user, action, target, or address…"
                    aria-label="Filter the events shown" @bind="_auditFilter" @bind:event="oninput"
                    @bind:after="OnAuditFilterTypedAsync" />
         </div>
@@ -215,7 +220,7 @@
                         @foreach (var row in AuditRows)
                         {
                             var e = row.Latest;
-                            <tr class="@(AuditActions.CategoryOf(e.Action) == AuditCategory.Background ? "audit-background" : "")">
+                            <tr class="@(AuditActions.IsRoutine(e.Action) ? "audit-background" : "")">
                                 <td title="@AuditWhenTitle(row)">
                                     @Relative(e.OccurredAtUtc)
                                     @if (row.Count > 1)
@@ -223,7 +228,7 @@
                                         <span class="badge audit-repeat">×@row.Count</span>
                                     }
                                 </td>
-                                <td class="mono">@e.Username</td>
+                                <td class="mono">@(e.Username.Length > 0 ? e.Username : "—")</td>
                                 <td><span class="badge @AuditBadgeClass(e.Action)">@e.Action</span></td>
                                 <td>
                                     @e.Target
@@ -831,39 +836,11 @@
         (AuditCategory.Reveals, "Reveals", "Passwords and 2FA codes shown or copied, vaults and all groups exported"),
         (AuditCategory.Changes, "Changes", "Memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
         (AuditCategory.Deletions, "Deletions", "Passwords, groups, members and icons removed"),
+        (AuditCategory.SignIns, "Sign-ins", "Sign-ins and sign-outs, refused and blocked attempts, sessions Harpo ended"),
         (AuditCategory.Background, "Background", "Routine activity: offline syncs, health report views"),
     ];
 
-    /// <summary>One line of the table: an event, plus how many identical ones directly preceded it.</summary>
-    private sealed record AuditRow(AuditEvent Latest, int Count, DateTime OldestUtc);
-
-    /// <summary>
-    /// Folds a run of the same person doing the same thing to the same object into
-    /// one row ("×4"), so a device syncing every few minutes or a page opened
-    /// repeatedly doesn't push everything else off the screen. Runs fold within
-    /// the page shown; one that spans two pages appears on both.
-    /// </summary>
-    private List<AuditRow> AuditRows
-    {
-        get
-        {
-            var rows = new List<AuditRow>();
-            foreach (var e in _auditEvents ?? [])
-            {
-                if (rows.Count > 0 && rows[^1].Latest is var previous
-                    && previous.Action == e.Action && previous.Username == e.Username
-                    && previous.Target == e.Target && previous.OriginSiteId == e.OriginSiteId)
-                {
-                    rows[^1] = rows[^1] with { Count = rows[^1].Count + 1, OldestUtc = e.OccurredAtUtc };
-                }
-                else
-                {
-                    rows.Add(new AuditRow(e, 1, e.OccurredAtUtc));
-                }
-            }
-            return rows;
-        }
-    }
+    private List<AuditRow> AuditRows => AuditRow.Fold(_auditEvents ?? []);
 
     private static string AuditWhenTitle(AuditRow row) =>
         row.Count == 1
@@ -928,6 +905,7 @@
     {
         _ when AuditActions.CategoryOf(action) == AuditCategory.Reveals => "badge-admin",
         _ when AuditActions.CategoryOf(action) == AuditCategory.Deletions => "badge-error",
+        AuditActions.LoginBlocked => "badge-error",
         _ => "",
     };
 

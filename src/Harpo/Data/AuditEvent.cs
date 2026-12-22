@@ -63,6 +63,15 @@ public static class AuditActions
     public const string VaultImport = "vault.import";
     /// <summary>A site admin downloaded every shared group as one archive (the largest bulk decrypt).</summary>
     public const string SiteExport = "site.export";
+    /// <summary>Someone signed in (see <see cref="Services.SignInAudit"/> for this and the next four).</summary>
+    public const string LoginSuccess = "login.success";
+    /// <summary>The directory refused a name and password. Names an account only if Harpo knows it.</summary>
+    public const string LoginFailure = "login.failure";
+    /// <summary>An account or a client address reached its limit of failed sign-ins (once per block).</summary>
+    public const string LoginBlocked = "login.blocked";
+    public const string Logout = "logout";
+    /// <summary>Harpo ended someone's sessions by itself; the target says why. Ordinary expiry is not recorded.</summary>
+    public const string SessionEnded = "session.ended";
 
     /// <summary>A secret left the vault: shown on screen, put on a clipboard, or written to an export file.</summary>
     public static readonly string[] Reveals =
@@ -78,10 +87,16 @@ public static class AuditActions
     /// </summary>
     public static readonly string[] Background = [OfflineSync, HealthReport];
 
+    public static readonly string[] SignIns = [LoginSuccess, LoginFailure, LoginBlocked, Logout, SessionEnded];
+
+    /// <summary>Shown dimmed among other events: the background ones, and people simply coming and going.</summary>
+    public static bool IsRoutine(string action) => Background.Contains(action) || action is LoginSuccess or Logout;
+
     public static AuditCategory CategoryOf(string action) =>
         Reveals.Contains(action) ? AuditCategory.Reveals
         : Deletions.Contains(action) ? AuditCategory.Deletions
         : Background.Contains(action) ? AuditCategory.Background
+        : SignIns.Contains(action) ? AuditCategory.SignIns
         : AuditCategory.Changes;
 }
 
@@ -92,5 +107,6 @@ public enum AuditCategory
     Reveals,
     Changes,
     Deletions,
+    SignIns,
     Background,
 }

@@ -61,7 +61,7 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   their own Harpo with their own database and continuously merge changes, AD-style.
 - **Encrypted at rest** — passwords, 2FA secrets and entry notes are
   AES-256-GCM encrypted under a master key that never lives in the database.
-- **Audit log** — who revealed, copied, or deleted what, when, from where;
+- **Audit log** — who signed in, and who revealed, copied, or deleted what, when, from where;
   append-only, replicated to every site, browsable by site admins, with
   configurable retention — and an admin kill switch.
 - **2FA codes (TOTP)** — entries can hold an authenticator secret and show the
@@ -600,16 +600,20 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
+| `login.success` / `logout` | someone signs in or out |
+| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below) |
+| `login.blocked` | an account or a client address reaches its limit of failed sign-ins; once per block, not per refused attempt |
+| `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
 renames, deletions and purges — the audit trail itself is never purged), the
 site it happened on, and a best-effort client address. Events are **append-only and replicate between sites** like password
 revisions, so every site's admins see the whole organisation's trail on the
 **Administration** page, newest first and 50 events a page. A search over the person,
-action, target and detail runs across the whole trail, not just the page shown. It can be narrowed to a category —
-*Reveals*, *Changes*, *Deletions*, or *Background* (routine events such as
+action, target, detail and address runs across the whole trail, not just the page shown. It can be narrowed to a category —
+*Reveals*, *Changes*, *Deletions*, *Sign-ins*, or *Background* (routine events such as
 offline syncs and health-report views) — and a run of the same person doing
-the same thing to the same object is folded into one row with a count, so
+the same thing to the same object from the same address is folded into one row with a count, so
 routine activity doesn't bury the events you are looking for.
 
 Controls:
@@ -617,7 +621,29 @@ Controls:
 ```yaml
 Harpo__Audit__Enabled: "false"     # stop recording on this site
 Harpo__Audit__RetentionDays: "90"  # hard-delete older events (default 365; 0 = keep forever)
+Harpo__Audit__SignIns: "false"     # record no sign-in events: none of the login.*, logout and session.ended rows above
 ```
+
+**Sign-ins are personal data.** With the default settings the log shows site
+admins when each person signed in and out and from which address, for a year.
+Tell people, and shorten the retention or turn sign-ins off if that is more than
+you need. Two limits apply to the attempts that fail, because anyone who can
+reach the sign-in page can cause them:
+
+- **What was typed is stored only if Harpo knows that account** (it has opened
+  Harpo, or has been added to a group). Anything else is recorded as
+  `(unknown account)`: people type their password into the username box, and
+  audit events are copied to every site and cannot be edited. The name is the one
+  typed, so it is a lead and not proof: someone who signs in with a UPN whose
+  prefix is not their account name shows as unknown when they mistype their
+  password. So does a name given with a domain other than `Auth__Ldap__UpnSuffix`
+  (or, as `DOMAIN\name`, its first label), since it may be someone else, but the
+  detail then says which account the name matches.
+- **Only so many are recorded per site and hour:** 10 failures and 10 blocks for
+  each account Harpo knows; 200 of each for attempts that match no account; and 200
+  blocks of addresses. One more event then says that the rest were left out; the
+  container log still has them, with account and address. Attempts with made-up
+  names therefore cannot hide those that give a real account's name. Successful sign-ins are never left out.
 
 The toggle governs *recording on that site*; events already recorded (or
 replicated from other sites) remain visible. Retention purges run daily per
@@ -951,7 +977,8 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__PreviousDatabaseKey` | — | Set for one start (with a new `DatabaseKey`) to rotate the file key |
 | `Harpo__RemoveDatabaseEncryption` | `false` | Set `true` for one start (with the current key) to decrypt the file |
 | `Harpo__DataProtectionKeysPath` | *(image: `/data/keys`)* | Where cookie/antiforgery keys persist; the ring is encrypted at rest with `Harpo__MasterKey` |
-| `Harpo__Audit__Enabled` | `true` | Record audit events (reveals, copies, deletions, membership changes) on this site |
+| `Harpo__Audit__Enabled` | `true` | Record audit events (reveals, copies, deletions, membership changes, sign-ins) on this site |
+| `Harpo__Audit__SignIns` | `true` | Also record sign-ins, sign-outs, refused or blocked attempts and sessions Harpo ended on this site (needs `Harpo__Audit__Enabled`) |
 | `Harpo__Health__Enabled` | `true` | Compute password fingerprints/strength and offer the vault health report |
 | `Harpo__Health__StalePasswordDays` | `365` | Age at which an unchanged password counts as stale |
 | `Harpo__Icons__ImportPath` | *(image: `/data/icons`)* | Folder of images imported into the icon catalogue at startup |

@@ -35,7 +35,12 @@ afterwards.
   without being shown the password, then must move to the sign-in page by
   itself within 30 seconds. The cookie, copied before the sign-out, is then
   replayed: it must get neither a page, nor an offline snapshot, nor a live
-  connection. Needs only a single site with offline access on; it adds one
+  connection. It then fails some sign-ins on purpose and reads the audit log:
+  the sign-out, the refused attempts, the block and the new sign-in must be
+  there, and a password typed into the username box must not. Each run leaves
+  six failures against your address, which is blocked for five minutes after 20
+  in 15 minutes, so allow at most three runs in that time.
+  Needs only a single site with offline access on; it adds one
   entry to the first account's personal vault and deletes it. A disabled
   directory account is not covered here (Development-mode users cannot be
   disabled without a restart): the unit tests cover it with a controllable
@@ -96,8 +101,8 @@ leaves the data behind.
 ```bash
 npm install
 npm test          # offline vault — expect 28/28 checks passed
-npm run test:ui   # interactive UI — expect 75/75 checks passed
-npm run test:session  # sign-out ends open tabs and copied cookies — expect 9/9 checks passed
+npm run test:ui   # interactive UI — expect 76/76 checks passed
+npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 12/12 checks passed
 npm run test:all  # all three
 ```
 
