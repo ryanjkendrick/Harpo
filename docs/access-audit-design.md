@@ -1,8 +1,8 @@
 # Sign-in auditing and the "passwords to rotate" report
 
 Status: design, written 2026-12-22 against 0.8.0, for 0.9.0 as two separate pull
-requests; neither needs the other. Part A is built on `feature/signin-audit`
-(what changed on the way is under "As built"). Part B is not started.
+requests; neither needs the other. Part A is built (what changed on the way is
+under "As built"). Part B is not started.
 
 ## Part A: sign-ins in the audit log
 
@@ -64,6 +64,10 @@ with `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, as for every other event.
   one shared cap, made-up names could have used it up and hidden the attempts
   against real accounts. Blocks are capped because random names tried five times
   each would otherwise write one block event for every five attempts.
+- **A daily cap bounds a long attack (A2).** With hourly caps alone, an attack on 100
+  known accounts could write some 67,000 events a day. Known accounts together get
+  2,000 a day and everything else 1,000. Past that, the first event against each known
+  account is still recorded, so using up the day cannot hide an account completely.
 - **A name with another domain is not held against the account (A1).**
   `OTHER\bob` and `bob@elsewhere` are recorded as unknown, not as `bob`. The
   directory may accept them as bob, though, so the detail says the name matches bob

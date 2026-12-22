@@ -232,6 +232,99 @@ public class SignInAuditTests : IDisposable
     }
 
     [Fact]
+    public async Task A_day_long_attack_is_bounded_and_still_shows_every_account_it_reaches()
+    {
+        var alice = TestSite.User("alice");
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        string[] accounts = [.. Enumerable.Range(0, 60).Select(i => $"user{i}"), "bob"];
+        _site.Directory.Unavailable = true; // added as typed
+        foreach (var account in accounts)
+        {
+            await _site.Groups.AddMemberAsync(alice, group.Id, account, "", GroupRole.Member);
+        }
+        var signIns = Create();
+        async Task<List<AuditEvent>> Recorded() =>
+            [.. (await EventsAsync()).Where(e => e.Action is AuditActions.LoginFailure or AuditActions.LoginBlocked)];
+
+        // Sixty accounts and any number of made-up names, hour after hour.
+        for (var hour = 0; hour < 8; hour++)
+        {
+            foreach (var account in accounts.SkipLast(1))
+            {
+                for (var i = 0; i <= SignInAudit.MaxPerAccountPerHour; i++)
+                {
+                    await signIns.FailedAsync(account, null, NoBlocks);
+                }
+            }
+            for (var i = 0; i <= SignInAudit.MaxUnnamedPerHour; i++)
+            {
+                await signIns.FailedAsync("guess", null, NoBlocks);
+            }
+            _site.Time.Advance(TimeSpan.FromHours(1));
+        }
+        // Each limit was reached, and noted once.
+        Assert.Equal(SignInAudit.MaxNamedPerDay + SignInAudit.MaxUnnamedPerDay + 2, (await Recorded()).Count);
+        Assert.Equal(2, (await Recorded()).Count(e => e.Detail.Contains("within a day")));
+
+        // An account the attack only now turns to is still seen, once.
+        await signIns.FailedAsync("bob", null, NoBlocks);
+        await signIns.FailedAsync("bob", null, NoBlocks);
+        Assert.Equal("", Assert.Single(await Recorded(), e => e.Username == "bob").Detail);
+
+        // And a successful sign-in is never left out.
+        await signIns.SucceededAsync(new AuthResult("bob", "Bob", false));
+        Assert.Single(await EventsAsync(), e => e.Action == AuditActions.LoginSuccess);
+
+        // The next day starts afresh, for accounts and for made-up names.
+        _site.Time.Advance(TimeSpan.FromHours(16));
+        var before = (await Recorded()).Count;
+        await signIns.FailedAsync("bob", null, NoBlocks);
+        await signIns.FailedAsync("bob", null, NoBlocks);
+        await signIns.FailedAsync("guess", null, NoBlocks);
+        Assert.Equal(before + 3, (await Recorded()).Count);
+    }
+
+    [Fact]
+    public async Task Made_up_names_do_not_use_up_the_day_for_known_accounts()
+    {
+        const int Hours = 5;
+        var alice = TestSite.User("alice");
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        string[] accounts = [.. Enumerable.Range(0, SignInAudit.MaxNamedPerDay / SignInAudit.MaxPerAccountPerHour / Hours).Select(i => $"user{i}")];
+        _site.Directory.Unavailable = true; // added as typed
+        foreach (var account in accounts)
+        {
+            await _site.Groups.AddMemberAsync(alice, group.Id, account, "", GroupRole.Member);
+        }
+        var signIns = Create();
+        for (var hour = 0; hour <= SignInAudit.MaxUnnamedPerDay / SignInAudit.MaxUnnamedPerHour; hour++)
+        {
+            for (var i = 0; i < SignInAudit.MaxUnnamedPerHour; i++)
+            {
+                await signIns.FailedAsync("guess", null, NoBlocks);
+            }
+            _site.Time.Advance(TimeSpan.FromHours(1));
+        }
+        Assert.Single(await EventsAsync(), e => e.Detail.Contains("within a day")); // the made-up names' day is used up
+
+        // Known accounts still have all of theirs.
+        for (var hour = 0; hour < Hours; hour++)
+        {
+            foreach (var account in accounts)
+            {
+                for (var i = 0; i < SignInAudit.MaxPerAccountPerHour; i++)
+                {
+                    await signIns.FailedAsync(account, null, NoBlocks);
+                }
+            }
+            _site.Time.Advance(TimeSpan.FromHours(1));
+        }
+        var events = await EventsAsync();
+        Assert.Equal(SignInAudit.MaxNamedPerDay, events.Count(e => e.Username.StartsWith("user") && e.Action == AuditActions.LoginFailure));
+        Assert.Single(events, e => e.Detail.Contains("within a day"));
+    }
+
+    [Fact]
     public async Task Every_sign_in_event_carries_the_client_address_which_can_be_searched()
     {
         var context = new DefaultHttpContext();
