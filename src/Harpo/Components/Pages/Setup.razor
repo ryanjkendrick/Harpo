@@ -1,0 +1,129 @@
+@page "/setup"
+@attribute [AllowAnonymous]
+@layout Harpo.Components.Layout.AuthLayout
+@inject SetupService SetUp
+@inject SignInService SignIn
+@inject AccountService Accounts
+@inject NavigationManager Navigation
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+
+<PageTitle>Set up Harpo</PageTitle>
+
+<div class="login-card">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>Set up Harpo</h1>
+    </div>
+
+    @if (_state == SetupState.WaitingForPeer)
+    {
+        <div class="alert alert-warning waiting-for-peer">
+            This site has replication peers, and may get its accounts from them. Setup starts once a peer has answered.
+        </div>
+        <p class="muted small">
+            If this is the first site, start another one, or take its peers out of the configuration until setup is done.
+            A peer on a version before 0.10 has to be upgraded first.
+        </p>
+        <a class="btn btn-primary btn-block" href="/setup">Check again</a>
+    }
+    else
+    {
+        <p class="muted small">
+            Create the first account. It will be a site administrator and can add everyone else.
+        </p>
+        <EditForm Model="Model" OnValidSubmit="HandleAsync" FormName="setup">
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <label class="field">
+                <span class="field-label">Setup code</span>
+                <InputText @bind-Value="Model!.Code" class="mono" autocomplete="off" spellcheck="false" required
+                           autofocus="@(_error is null)" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
+                <span class="field-help">In Harpo's log, for example with <code>docker logs</code>.</span>
+            </label>
+            <label class="field">
+                <span class="field-label">Username</span>
+                <InputText @bind-Value="Model.Username" autocomplete="username" spellcheck="false" autocapitalize="none" required placeholder="e.g. jsmith" />
+            </label>
+            <label class="field">
+                <span class="field-label">Your name</span>
+                <InputText @bind-Value="Model.DisplayName" autocomplete="name" placeholder="e.g. Jo Smith" />
+            </label>
+            <NewPasswordFields MinLength="Accounts.MinPasswordLength">
+                <Password><InputText type="password" @bind-Value="Model.Password" autocomplete="new-password" required /></Password>
+                <Repeat><InputText type="password" @bind-Value="Model.Repeat" autocomplete="new-password" required /></Repeat>
+            </NewPasswordFields>
+            @if (_inUse is not null)
+            {
+                <div class="alert alert-warning">
+                    @_inUse If you also sign in through a directory at another site, you will no longer be able to there:
+                    a username has one way in.
+                    <label class="check-line">
+                        <InputCheckbox @bind-Value="Model.ConfirmNameInUse" /> That is right: it is my own name.
+                    </label>
+                </div>
+            }
+            <button type="submit" class="btn btn-primary btn-block">Create the account</button>
+        </EditForm>
+    }
+</div>
+
+@code {
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromForm]
+    private SetupModel? Model { get; set; }
+
+    private SetupState _state;
+    private string? _error;
+    private string? _inUse;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Model ??= new SetupModel();
+        _state = await SetUp.GetStateAsync();
+        if (_state == SetupState.Done)
+        {
+            Navigation.NavigateTo("/login");
+        }
+    }
+
+    private async Task HandleAsync()
+    {
+        if (HttpContext is null)
+        {
+            return; // Only reachable during static server-side rendering.
+        }
+        try
+        {
+            NewPasswordFields.RequireSame(Model!.Password, Model.Repeat);
+            var result = await SetUp.CompleteAsync(
+                Model.Code, Model.Username, Model.DisplayName, Model.Password, Model.ConfirmNameInUse,
+                LoginThrottle.NormalizeAddress(HttpContext.Connection.RemoteIpAddress));
+            await HttpContext.SignInAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme, await SignIn.SignInAsync(result),
+                new AuthenticationProperties { IsPersistent = false });
+        }
+        catch (Exception ex) when (ex is VaultValidationException or NameInUseException)
+        {
+            _error = ex is NameInUseException ? null : ex.Message;
+            _inUse = ex is NameInUseException ? ex.Message + " Enter the password again and confirm." : null;
+            Model!.Password = Model.Repeat = ""; // never echoed back into the page
+            return;
+        }
+        Navigation.NavigateTo("/");
+    }
+
+    public sealed class SetupModel
+    {
+        public string Code { get; set; } = "";
+        public string Username { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string Password { get; set; } = "";
+        public string Repeat { get; set; } = "";
+        public bool ConfirmNameInUse { get; set; }
+    }
+}

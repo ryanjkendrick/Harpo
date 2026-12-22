@@ -1,0 +1,100 @@
+@page "/recover"
+@attribute [AllowAnonymous]
+@layout Harpo.Components.Layout.AuthLayout
+@inject SetupService SetUp
+@inject AccountService Accounts
+
+<PageTitle>Recover access · Harpo</PageTitle>
+
+<div class="login-card">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>Recover access</h1>
+    </div>
+
+    @if (_done)
+    {
+        <div class="alert alert-ok" role="status">
+            <strong>@SetUp.RecoverAdmin</strong> has a new password and is a site administrator.
+        </div>
+        <p class="muted small">Now remove <code>Auth__RecoverAdmin</code> from the configuration and restart Harpo.</p>
+        <a class="btn btn-primary btn-block" href="/login">Sign in</a>
+    }
+    else if (!Accounts.Enabled)
+    {
+        <p class="muted small">
+            Passwords are not kept in Harpo on this site, so there is nothing to recover here. Site administrators sign in
+            with the directory; <code>Auth__LocalAccounts</code> or <code>Auth__Mode</code> has to allow local accounts first.
+        </p>
+        <a class="btn btn-ghost btn-block" href="/login">Back to sign-in</a>
+    }
+    else if (!SetUp.CanRecover)
+    {
+        <p class="muted small">
+            For when no site administrator can sign in any more. Someone with access to the server sets
+            <code>Auth__RecoverAdmin</code> to the username of a local account and restarts Harpo, which then
+            writes a code for this page to its log.
+        </p>
+        <a class="btn btn-ghost btn-block" href="/login">Back to sign-in</a>
+    }
+    else
+    {
+        <p class="muted small">
+            Gives <strong>@SetUp.RecoverAdmin</strong> a new password, enables the account if it was disabled, and makes it
+            a site administrator.
+        </p>
+        <EditForm Model="Model" OnValidSubmit="HandleAsync" FormName="recover">
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <label class="field">
+                <span class="field-label">Recovery code</span>
+                <InputText @bind-Value="Model!.Code" class="mono" autocomplete="off" spellcheck="false" autofocus required
+                           placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
+                <span class="field-help">In Harpo's log, for example with <code>docker logs</code>.</span>
+            </label>
+            <NewPasswordFields MinLength="Accounts.MinPasswordLength">
+                <Password><InputText type="password" @bind-Value="Model.Password" autocomplete="new-password" required /></Password>
+                <Repeat><InputText type="password" @bind-Value="Model.Repeat" autocomplete="new-password" required /></Repeat>
+            </NewPasswordFields>
+            <button type="submit" class="btn btn-primary btn-block">Set the password</button>
+        </EditForm>
+    }
+</div>
+
+@code {
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromForm]
+    private RecoverModel? Model { get; set; }
+
+    private string? _error;
+    private bool _done;
+
+    protected override void OnInitialized() => Model ??= new RecoverModel();
+
+    private async Task HandleAsync()
+    {
+        try
+        {
+            NewPasswordFields.RequireSame(Model!.Password, Model.Repeat);
+            await SetUp.RecoverAsync(Model.Code, Model.Password,
+                LoginThrottle.NormalizeAddress(HttpContext?.Connection.RemoteIpAddress));
+            _done = true;
+        }
+        catch (VaultValidationException ex)
+        {
+            _error = ex.Message;
+            Model!.Password = Model.Repeat = "";
+        }
+    }
+
+    public sealed class RecoverModel
+    {
+        public string Code { get; set; } = "";
+        public string Password { get; set; } = "";
+        public string Repeat { get; set; } = "";
+    }
+}

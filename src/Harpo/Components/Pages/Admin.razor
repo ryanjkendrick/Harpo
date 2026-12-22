@@ -8,6 +8,7 @@
 @inject IOptions<ReplicationOptions> ReplicationConfig
 @inject IOptions<Harpo.Offline.OfflineOptions> OfflineConfig
 @inject GroupService Groups
+@inject AccountService Accounts
 @inject AuditService Audit
 @inject SignInAudit SignIns
 @inject IconService Icons
@@ -25,6 +26,10 @@
 
     <nav class="section-nav" aria-label="Sections of this page">
         <a href="/admin#site">This site</a>
+        @if (Accounts.Enabled)
+        {
+            <a href="/admin#accounts">Accounts</a>
+        }
         <a href="/admin#replication">Replication</a>
         <a href="/admin#audit">Audit log</a>
         <a href="/admin#icons">Icons</a>
@@ -72,6 +77,29 @@
             </div>
         }
     </section>
+
+    @if (Accounts.Enabled && _user is not null)
+    {
+        <AccountsPanel User="_user" OnChanged="LoadAuditAsync" />
+    }
+    else if (_elsewhere is { Usernames.Count: > 0 } elsewhere)
+    {
+        <section class="panel" id="accounts-elsewhere">
+            <h2>Accounts at other sites</h2>
+            <p class="muted">
+                These usernames belong to accounts kept in Harpo itself, made at a site this one syncs with or before this
+                one used only the directory. Anybody in the directory with one of them is refused here, because they would
+                open that account's vault. If they are two people, give one of them another username. If it is the same
+                person, remove the account at a site that uses accounts kept in Harpo (or set
+                <code>Auth__LocalAccounts=true</code> here for as long as that takes): their groups and vault stay with the username.
+            </p>
+            @if (elsewhere.RefusedHere.Count > 0)
+            {
+                <div class="alert alert-warning">Refused in the last 30 days: <strong>@string.Join(", ", elsewhere.RefusedHere)</strong></div>
+            }
+            <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
+        </section>
+    }
 
     <section class="panel" id="replication">
         <h2>Cross-site replication</h2>
@@ -834,7 +862,7 @@
     [
         (AuditCategory.All, "All", "Every recorded event"),
         (AuditCategory.Reveals, "Reveals", "Passwords and 2FA codes shown or copied, vaults and all groups exported"),
-        (AuditCategory.Changes, "Changes", "Memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
+        (AuditCategory.Changes, "Changes", "Accounts, memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
         (AuditCategory.Deletions, "Deletions", "Passwords, groups, members and icons removed"),
         (AuditCategory.SignIns, "Sign-ins", "Sign-ins and sign-outs, refused and blocked attempts, sessions Harpo ended"),
         (AuditCategory.Background, "Background", "Routine activity: offline syncs, report views"),
@@ -896,6 +924,7 @@
         await LoadAuditAsync();
     }
     private Timer? _refreshTimer;
+    private AccountsElsewhere? _elsewhere;
 
     private const int AuditPageSize = 50;
     private static readonly TimeSpan AuditFilterDebounce = TimeSpan.FromMilliseconds(250);
@@ -918,6 +947,7 @@
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
         _groups = await Groups.GetMyGroupsAsync(_user);
+        _elsewhere = await Accounts.GetElsewhereAsync(_user);
         _status = await Engine.GetStatusAsync();
         await LoadAuditAsync();
         await LoadDeletedGroupsAsync();

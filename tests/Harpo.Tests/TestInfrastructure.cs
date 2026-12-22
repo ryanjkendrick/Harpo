@@ -204,7 +204,8 @@ public sealed class TestSite : IDisposable
         }
 
         Crypto = new CryptoService(masterKey, previousMasterKeys);
-        Sessions = new SessionService(Db, new DevAuthenticator(Options.Create(DevDirectory)), Options.Create(SessionOptions),
+        Sessions = new SessionService(Db, new DevAuthenticator(Options.Create(DevDirectory)),
+            new SignInMethods(Directory: false, LocalAccounts: false, Development: true), Options.Create(SessionOptions),
             Time, NullLogger<SessionService>.Instance);
         Audit = new AuditService(Db, Options.Create(new AuditOptions()), Time, NullLogger<AuditService>.Instance, Sessions);
         Directory = new SwitchableDirectory(new DevAuthenticator(Options.Create(DevDirectory)));

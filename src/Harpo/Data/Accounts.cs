@@ -84,6 +84,27 @@ public class SecondFactor : IReplicatedRow
 }
 
 /// <summary>
+/// That a site admin made a reset link for an account that already had a
+/// password. With such a link the admin could sign in as that person, so the
+/// person is told. One row for each link: reading about one on this site must not
+/// hide another made on a different site in the meantime.
+/// </summary>
+public class AccountNotice : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public Guid AccountId { get; set; }
+    public string LinkMadeBy { get; set; } = "";
+    public DateTime LinkMadeAtUtc { get; set; }
+    /// <summary>Set once someone signed in as the person says they have read it. Their account page goes on listing it.</summary>
+    public bool Seen { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
 /// A one-time link for choosing a password. Site-local and never replicated:
 /// two sites holding the same link could each accept it once.
 /// </summary>
@@ -92,6 +113,12 @@ public class AccountLink
     /// <summary>Hash of the link's secret; the secret itself is not stored.</summary>
     public string Id { get; set; } = "";
     public Guid AccountId { get; set; }
+    /// <summary>
+    /// Which versions of the account and of its maker's account the link was made
+    /// for (AccountService.IssuedFor). Compared, not re-judged: once either has
+    /// changed, on whichever site, the link is void, and stays so if the change is undone.
+    /// </summary>
+    public string IssuedFor { get; set; } = "";
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAtUtc { get; set; }
     public DateTime ExpiresAtUtc { get; set; }

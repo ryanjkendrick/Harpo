@@ -102,10 +102,32 @@ public class ReplicationEngine
             .Concat(db.AccountStates.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.AccountPasswords.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.SecondFactors.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.AccountNotices.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .MaxAsync(seq => (long?)seq, ct);
         vector[_siteId] = Math.Max(vector.GetValueOrDefault(_siteId), own ?? 0);
         return vector;
     }
+
+    /// <summary>
+    /// Remembers whether a configured peer's version has accounts, so that a restart
+    /// or an outage of that peer does not make Harpo forget that it is older.
+    /// </summary>
+    public async Task RememberPeerAsync(string peer, bool knowsAccounts, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var id = PeerSettingPrefix + peer;
+        var setting = await db.SiteSettings.SingleOrDefaultAsync(s => s.Id == id, ct);
+        if (setting is null)
+        {
+            db.SiteSettings.Add(setting = new SiteSetting { Id = id });
+        }
+        setting.Value = knowsAccounts ? PeerKnowsAccounts : PeerIsOlder;
+        await db.SaveChangesAsync(ct);
+    }
+
+    internal const string PeerSettingPrefix = "peer-accounts:";
+    internal const string PeerKnowsAccounts = "yes";
+    internal const string PeerIsOlder = "no";
 
     /// <summary>What this site asks a peer for.</summary>
     public async Task<PullRequest> BuildRequestAsync(CancellationToken ct = default) => new()
@@ -216,6 +238,7 @@ public class ReplicationEngine
             .Union(db.AccountStates.Select(x => x.OriginSiteId))
             .Union(db.AccountPasswords.Select(x => x.OriginSiteId))
             .Union(db.SecondFactors.Select(x => x.OriginSiteId))
+            .Union(db.AccountNotices.Select(x => x.OriginSiteId))
             .ToListAsync(ct);
         foreach (var origin in origins.Where(o => o.Length > 0).Order(StringComparer.Ordinal))
         {
@@ -225,6 +248,7 @@ public class ReplicationEngine
             rows.AddRange(await NewerAsync(db.AccountStates));
             rows.AddRange(await NewerAsync(db.AccountPasswords));
             rows.AddRange(await NewerAsync(db.SecondFactors));
+            rows.AddRange(await NewerAsync(db.AccountNotices));
             rows.Sort((a, b) => a.OriginSeq.CompareTo(b.OriginSeq));
             if (rows.Count > limit)
             {
@@ -236,6 +260,7 @@ public class ReplicationEngine
             response.AccountStates.AddRange(rows.OfType<AccountState>());
             response.AccountPasswords.AddRange(rows.OfType<AccountPassword>());
             response.SecondFactors.AddRange(rows.OfType<SecondFactor>());
+            response.AccountNotices.AddRange(rows.OfType<AccountNotice>());
 
             Task<List<T>> NewerAsync<T>(IQueryable<T> table) where T : class, IReplicatedRow =>
                 table.AsNoTracking().Where(x => x.OriginSiteId == origin && x.OriginSeq > since)
@@ -655,6 +680,13 @@ public class ReplicationEngine
                 to.EncryptedSecret = from.EncryptedSecret;
                 to.RecoveryCodeHashes = from.RecoveryCodeHashes;
                 to.SetAtUtc = from.SetAtUtc;
+            })
+            + await MergeAsync(db.AccountNotices, response.AccountNotices, (from, to) =>
+            {
+                to.AccountId = from.AccountId;
+                to.LinkMadeBy = from.LinkMadeBy;
+                to.LinkMadeAtUtc = from.LinkMadeAtUtc;
+                to.Seen = from.Seen;
             });
 
         async Task<int> MergeAsync<T>(DbSet<T> table, List<T> rows, Action<T, T> copy) where T : class, IReplicatedRow
@@ -792,7 +824,8 @@ public class ReplicationEngine
             .Concat(r.Accounts)
             .Concat(r.AccountStates)
             .Concat(r.AccountPasswords)
-            .Concat(r.SecondFactors);
+            .Concat(r.SecondFactors)
+            .Concat(r.AccountNotices);
 
     private static void Track(Dictionary<string, long> highWater, IReplicatedRow row)
     {

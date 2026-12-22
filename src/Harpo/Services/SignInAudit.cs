@@ -126,6 +126,15 @@ public sealed class SignInAudit
         }
     }
 
+    /// <summary>The right password, but no session: see <see cref="SessionRefusedException"/>.</summary>
+    public async Task RefusedAsync(string username, string reason)
+    {
+        if (Enabled)
+        {
+            await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", reason, null, recordAs: username);
+        }
+    }
+
     /// <summary>Sessions Harpo ended by itself, as collected by <see cref="SessionService.TakeEnded"/>.</summary>
     public async Task SessionsEndedAsync(IEnumerable<EndedSessions> ended)
     {
@@ -236,8 +245,8 @@ public sealed class SignInAudit
 
     /// <summary>
     /// The account name behind what was typed, if Harpo knows it: it owns a
-    /// personal vault (everyone who has opened Harpo does) or has, or had, a
-    /// membership anywhere. Otherwise <see cref="UnknownAccount"/>.
+    /// personal vault (everyone who has opened Harpo does), has a local account, or
+    /// has, or had, a membership anywhere. Otherwise <see cref="UnknownAccount"/>.
     /// </summary>
     private async Task<string> KnownAccountAsync(string typedUsername)
     {
@@ -249,10 +258,11 @@ public sealed class SignInAudit
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync();
-            // Both are always asked, so a known name takes no fewer queries.
+            // All are always asked, so a known name takes no fewer queries.
             var isMember = await db.GroupMembers.AnyAsync(m => m.Username == username);
             var ownsVault = await db.Groups.AnyAsync(g => g.OwnerUsername == username);
-            return isMember || ownsVault ? username : UnknownAccount;
+            var hasAccount = await db.Accounts.AnyAsync(a => a.Username == username);
+            return isMember || ownsVault || hasAccount ? username : UnknownAccount;
         }
         catch (Exception ex)
         {

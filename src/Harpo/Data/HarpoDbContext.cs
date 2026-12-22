@@ -20,6 +20,9 @@ public class HarpoDbContext : DbContext
     private readonly TimeProvider _time;
     private readonly string _siteId;
 
+    /// <summary>This site's id, which every row written here carries.</summary>
+    internal string SiteId => _siteId;
+
     public HarpoDbContext(DbContextOptions<HarpoDbContext> options, TimeProvider time, IOptions<SiteOptions> site)
         : base(options)
     {
@@ -41,6 +44,7 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountState> AccountStates => Set<AccountState>();
     public DbSet<AccountPassword> AccountPasswords => Set<AccountPassword>();
     public DbSet<SecondFactor> SecondFactors => Set<SecondFactor>();
+    public DbSet<AccountNotice> AccountNotices => Set<AccountNotice>();
     public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
 
@@ -163,6 +167,12 @@ public class HarpoDbContext : DbContext
 
         modelBuilder.Entity<SecondFactor>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
+        modelBuilder.Entity<AccountNotice>(b =>
+        {
+            b.HasIndex(x => x.AccountId);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
         modelBuilder.Entity<AccountLink>(b => b.HasIndex(x => x.AccountId));
 
         modelBuilder.Entity<AccountCursor>(b => b.HasKey(x => x.OriginSiteId));
@@ -220,7 +230,7 @@ public class HarpoDbContext : DbContext
     {
         var rows = ChangeTracker.Entries()
             .Where(e => e.Entity is IReplicatedRow && e.State is EntityState.Added or EntityState.Modified)
-            .Select(e => (IReplicatedRow)e.Entity)
+            .Select(e => (Row: (IReplicatedRow)e.Entity, IsEdit: e.State == EntityState.Modified))
             .ToList();
         if (rows.Count == 0)
         {
@@ -235,11 +245,13 @@ public class HarpoDbContext : DbContext
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
-        foreach (var row in rows)
+        foreach (var (row, isEdit) in rows)
         {
             row.OriginSiteId = _siteId;
             row.OriginSeq = counter.NextSeq++;
-            row.UpdatedAtUtc = now;
+            // The newest row wins on every site, so an edit must be newer than what
+            // it replaces even if that came from a site whose clock is ahead.
+            row.UpdatedAtUtc = isEdit && row.UpdatedAtUtc >= now ? row.UpdatedAtUtc.AddTicks(1) : now;
         }
     }
 }

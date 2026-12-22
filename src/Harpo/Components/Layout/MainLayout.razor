@@ -44,9 +44,9 @@
             <div class="topbar-spacer"></div>
             <AuthorizeView>
                 <Authorized>
-                    <span class="user-chip" title="@context.User.Identity?.Name">
+                    <a class="user-chip" href="/account" title="@($"Your account ({context.User.Identity?.Name})")">
                         @(context.User.FindFirst(HarpoClaims.DisplayName)?.Value ?? context.User.Identity?.Name)
-                    </span>
+                    </a>
                     <form method="post" action="logout" class="logout-form">
                         <AntiforgeryToken />
                         <button type="submit" class="btn btn-ghost">Sign out</button>
@@ -55,6 +55,7 @@
             </AuthorizeView>
         </header>
         <main class="content">
+            <ResetNotice />
             @Body
         </main>
     </div>

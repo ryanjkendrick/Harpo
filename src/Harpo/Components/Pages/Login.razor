@@ -2,6 +2,8 @@
 @attribute [AllowAnonymous]
 @layout Harpo.Components.Layout.AuthLayout
 @inject SignInService SignIn
+@inject SignInMethods Methods
+@inject SetupService Setup
 @inject NavigationManager Navigation
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Authentication.Cookies
@@ -23,14 +25,18 @@
         <label class="field">
             <span class="field-label">Username</span>
             <InputText @bind-Value="Model!.Username" autocomplete="username" autofocus required
-                       placeholder="AD account, e.g. jsmith" />
+                       placeholder="@(Methods.OnlyLocalAccounts ? "e.g. jsmith" : "AD account, e.g. jsmith")" />
         </label>
         <label class="field">
             <span class="field-label">Password</span>
             <InputText type="password" @bind-Value="Model!.Password" autocomplete="current-password" required />
         </label>
         <button type="submit" class="btn btn-primary btn-block">Sign in</button>
-        <p class="login-hint">Sign in with your Active Directory account.</p>
+        <p class="login-hint">
+            @(Methods.OnlyLocalAccounts ? "Forgotten your password? Ask a site administrator for a link to choose another."
+                : Methods.LocalAccounts ? "Sign in with your Active Directory account, or with one made in Harpo."
+                : "Sign in with your Active Directory account.")
+        </p>
     </EditForm>
 </div>
 
@@ -55,7 +61,10 @@
             Navigation.NavigateTo(SafeReturnUrl());
             return;
         }
-        await Task.CompletedTask;
+        if (await Setup.GetStateAsync() != SetupState.Done)
+        {
+            Navigation.NavigateTo("/setup"); // nobody can sign in yet
+        }
     }
 
     private async Task HandleLoginAsync()
@@ -63,6 +72,10 @@
         if (HttpContext is null)
         {
             return; // Only reachable during static server-side rendering.
+        }
+        if (await Setup.GetStateAsync() != SetupState.Done)
+        {
+            return; // the redirect in OnInitializedAsync does not stop a posted form
         }
 
         var outcome = await SignIn.WithPasswordAsync(

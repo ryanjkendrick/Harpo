@@ -44,7 +44,7 @@ public sealed class SignInService
         var gate = _throttle.Check(username, address);
         if (!gate.Allowed)
         {
-            return SignInOutcome.Refused($"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.");
+            return SignInOutcome.Refused(TooManyAttempts(gate));
         }
 
         AuthResult? result;
@@ -62,15 +62,35 @@ public sealed class SignInService
             await _audit.FailedAsync(username, address, blocks);
             return SignInOutcome.Refused("Invalid username or password.");
         }
-        _throttle.RecordSuccess(username);
+        try
+        {
+            var principal = await SignInAsync(result);
+            _throttle.RecordSuccess(username);
+            return new SignInOutcome(principal, null);
+        }
+        catch (SessionRefusedException ex)
+        {
+            // The password was right, so this does not count towards the limits.
+            await _audit.RefusedAsync(result.Username, ex.Reason);
+            return SignInOutcome.Refused(ex.Reason == EndedSessions.NameTaken
+                ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to sort it out."
+                : "Your account was changed just now. Try again.");
+        }
+    }
 
+    /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>
+    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result)
+    {
         // From here on a closed connection changes nothing: a correct password
         // must not be confirmed (its failure count is cleared) and go unrecorded.
         var sessionId = await _sessions.CreateAsync(result, CancellationToken.None);
         await _audit.SucceededAsync(result);
         _logger.LogInformation("{User} signed in", result.Username);
-        return new SignInOutcome(HarpoClaims.CreatePrincipal(result, sessionId), null);
+        return HarpoClaims.CreatePrincipal(result, sessionId);
     }
+
+    public static string TooManyAttempts(LoginGate gate) =>
+        $"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.";
 
     private static string FormatRetry(TimeSpan retryAfter) =>
         retryAfter.TotalMinutes >= 1.5

@@ -261,7 +261,7 @@ public class SessionTests : IDisposable
     }
 
     private SessionService SessionsOver(IAccountStatus directory, AuthSessionOptions options) =>
-        new(_site.Db, directory, Options.Create(options), _site.Time, NullLogger<SessionService>.Instance);
+        new(_site.Db, directory, new SignInMethods(Directory: true, LocalAccounts: false), Options.Create(options), _site.Time, NullLogger<SessionService>.Instance);
 
     [Fact]
     public async Task An_unreachable_directory_keeps_sessions_for_the_grace_period_then_ends_them()

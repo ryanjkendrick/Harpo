@@ -40,6 +40,8 @@ builder.Services.Configure<ReplicationOptions>(builder.Configuration.GetSection(
 builder.Services.Configure<LdapOptions>(builder.Configuration.GetSection("Auth:Ldap"));
 builder.Services.Configure<DevAuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<AuthSessionOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<LocalPasswordOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<RecoveryOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<LoginThrottleOptions>(builder.Configuration.GetSection("Auth:Lockout"));
 
 // ---- Data ----
@@ -68,12 +70,27 @@ builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
 
-// ---- Authentication: LDAP bind against Active Directory (or dev users for local testing) ----
-var authMode = builder.Configuration["Auth:Mode"] ?? "Ldap";
-var devAuth = authMode.Equals("Development", StringComparison.OrdinalIgnoreCase);
+// ---- Authentication: local accounts, an LDAP bind against Active Directory, both, or dev users for local testing ----
+var signInMethods = SignInMethods.Resolve(builder.Configuration);
+var devAuth = signInMethods.Development;
+builder.Services.AddSingleton(signInMethods);
+builder.Services.AddSingleton<LocalPasswords>();
+builder.Services.AddSingleton<AccountService>();
+builder.Services.AddSingleton<SetupService>();
+builder.Services.AddHostedService<SetupCodeLogger>();
 if (devAuth)
 {
     AddSignInMethod<DevAuthenticator>();
+}
+else if (signInMethods is { Directory: true, LocalAccounts: true })
+{
+    builder.Services.AddSingleton<LocalAuthenticator>();
+    builder.Services.AddSingleton<LdapAuthenticator>();
+    AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
+}
+else if (signInMethods.LocalAccounts)
+{
+    AddSignInMethod<LocalAuthenticator>();
 }
 else
 {
@@ -197,6 +214,9 @@ await Purging.FinishAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(),
     app.Services.GetRequiredService<DatabaseScrubber>(),
     app.Logger);
+
+// Before the first request: how people sign in may have been changed since the last start.
+await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
 
 // Server-level icon catalogue: import whatever the admin mounted into the icons folder.
 await app.Services.GetRequiredService<IconService>().ImportFromDirectoryAsync();

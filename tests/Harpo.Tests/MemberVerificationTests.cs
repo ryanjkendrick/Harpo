@@ -65,7 +65,7 @@ public class MemberVerificationTests : IDisposable
         var ex = await Assert.ThrowsAsync<VaultValidationException>(
             () => _site.Groups.AddMemberAsync(_alice, group.Id, "carol", "", GroupRole.Member));
 
-        Assert.Equal("'carol' is disabled in the directory.", ex.Message);
+        Assert.Equal("'carol' is disabled.", ex.Message);
         Assert.Null(await MemberAsync(group.Id, "carol"));
         Assert.Empty(await MemberAddDetailsAsync());
     }
@@ -78,7 +78,7 @@ public class MemberVerificationTests : IDisposable
         var ex = await Assert.ThrowsAsync<VaultValidationException>(
             () => _site.Groups.AddMemberAsync(_alice, group.Id, "Nobody", "No One", GroupRole.Member));
 
-        Assert.Equal("No account named 'nobody' in the directory.", ex.Message);
+        Assert.Equal("There is no account named 'nobody'.", ex.Message);
         Assert.Null(await MemberAsync(group.Id, "nobody"));
         Assert.Empty(await MemberAddDetailsAsync());
     }

@@ -9,6 +9,8 @@ public sealed class PeerSyncStatus
     public DateTime? LastAttemptUtc { get; set; }
     public DateTime? LastSuccessUtc { get; set; }
     public string? LastError { get; set; }
+    /// <summary>Whether the peer's version has local accounts, as of the last sync.</summary>
+    public bool KnowsAccounts { get; set; }
     public int LastPulledRows { get; set; }
     public long TotalPulledRows { get; set; }
     /// <summary>Peer clock minus ours at the last sync (positive = peer ahead). Includes network latency, so treat as coarse.</summary>

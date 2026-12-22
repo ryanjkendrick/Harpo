@@ -1029,7 +1029,10 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__Export__AllGroupsEnabled` | `false` | Allow site admins to download every shared group as one plain-text zip archive (never personal vaults); also needs `Harpo__Export__Enabled` — see "Import and export" |
 | `Harpo__Export__MinSecondsBetweenAllGroupsExports` | `60` | Per-user cooldown between all-groups archives |
 | `Harpo__Connections__MaxPerUser` | `20` | Interactive connections (roughly: open Harpo tabs) one account may hold at once; `0` = no limit |
-| `Auth__Mode` | `Ldap` | `Ldap` or `Development` |
+| `Auth__Mode` | *(empty)* | `Local` (accounts kept in Harpo), `Ldap` or `Development`. Empty means `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
+| `Auth__LocalAccounts` | `false` | With `Ldap`: also allow accounts kept in Harpo, for example an emergency one for when the directory is down |
+| `Auth__MinPasswordLength` | `15` | Shortest password accepted for accounts kept in Harpo; not below `8` |
+| `Auth__RecoverAdmin` | *(empty)* | Username of a Harpo account to let back in: at the next start the log has a code for `/recover`, which sets a new password and makes it an enabled site admin. Remove it afterwards |
 | `Auth__DevUsers__N__*` | — | Dev-mode users (`Username`, `Password`, `DisplayName`, `IsSiteAdmin`, `Disabled`) |
 | `Auth__SessionHours` | `8` | How long a sign-in lasts: idle time when sliding, total time otherwise. Also the cookie's lifetime |
 | `Auth__SlidingExpiration` | `true` | Activity extends the session; `false` ends it `SessionHours` after sign-in however busy |
@@ -1082,8 +1085,11 @@ All settings can be given as environment variables (`Section__Key` form).
 - **Personal vaults are private from colleagues and site admins, not from the
   operator.** The owner-only rule is an access check like group membership;
   the entries are encrypted under the same master key as everything else.
-  A site admin's one power over a personal vault — converting it into a group
-  — is one-way, audited, and visible to the owner.
+  A site admin can convert one into a group, which is one-way, audited, and
+  visible to the owner. With accounts kept in Harpo they can also make a link
+  that resets someone's password, and could use it to sign in as them: making
+  and using it are audited, and the owner is told. (Whoever can reset AD
+  passwords can do the same on an AD site.)
 - The AD bind sends the user's password to the DC — use LDAPS (`UseSsl=true`).
   Failed logins are logged; invalid and unreachable-DC cases are distinguished.
 - **Who signed in is decided by the directory, not by what was typed.** After

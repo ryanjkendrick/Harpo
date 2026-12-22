@@ -3,7 +3,8 @@ using System.Security.Claims;
 namespace Harpo.Security;
 
 /// <summary>Result of a successful credential check.</summary>
-public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin);
+/// <param name="CredentialStamp">For a local account, which version of its password was used; see <see cref="Harpo.Data.UserSession.CredentialStamp"/>.</param>
+public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "");
 
 /// <summary>Thrown when the directory itself is unreachable (as opposed to bad credentials).</summary>
 public sealed class AuthenticationUnavailableException : Exception
