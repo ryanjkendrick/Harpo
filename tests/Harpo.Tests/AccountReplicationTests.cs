@@ -37,8 +37,11 @@ public class AccountReplicationTests : IDisposable
         db.SecondFactors.Add(new SecondFactor
         {
             Id = DeterministicGuid.For("second-factor", username), Username = username,
-            EncryptedSecret = site.Crypto.Encrypt($"secret of {username}"), RecoveryCodeHashes = "a\nb",
+            EncryptedSecret = site.Crypto.Encrypt($"secret of {username}"), KeyId = Guid.NewGuid(),
         });
+        db.RecoveryCodeSets.Add(new RecoveryCodeSet { Id = Guid.NewGuid(), Username = username, Hashes = "a\nb" });
+        db.UsedRecoveryCodes.Add(new UsedRecoveryCode { Id = Guid.NewGuid(), Username = username });
+        db.CodeRemovals.Add(new CodeRemoval { Id = Guid.NewGuid(), Username = username, RemovedBy = "ada", RemovedAtUtc = site.Time.GetUtcNow().UtcDateTime });
         await db.SaveChangesAsync();
         return id;
     }
@@ -69,6 +72,9 @@ public class AccountReplicationTests : IDisposable
         rows.AddRange(await db.AccountStates.ToListAsync());
         rows.AddRange(await db.AccountPasswords.ToListAsync());
         rows.AddRange(await db.SecondFactors.ToListAsync());
+        rows.AddRange(await db.RecoveryCodeSets.ToListAsync());
+        rows.AddRange(await db.UsedRecoveryCodes.ToListAsync());
+        rows.AddRange(await db.CodeRemovals.ToListAsync());
         return rows.Select(r => r.GetType().Name + System.Text.Json.JsonSerializer.Serialize(r, r.GetType())).Order().ToList();
     }
 
@@ -96,7 +102,7 @@ public class AccountReplicationTests : IDisposable
         await _branch.PullFromAsync(_hq, viaJson: true);
 
         var held = await DumpAsync(_branch);
-        Assert.Equal(4, held.Count);
+        Assert.Equal(7, held.Count);
         Assert.Equal(await DumpAsync(_hq), held);
         Assert.Equal(0, (await _hq.Engine.BuildResponseAsync(await _branch.Engine.BuildRequestAsync())).RowCount);
     }
@@ -194,7 +200,7 @@ public class AccountReplicationTests : IDisposable
         await _branch.PullFromAsync(middle);
 
         Assert.Equal(await DumpAsync(_hq), await DumpAsync(_branch));
-        Assert.Equal(3, (await DumpAsync(_branch)).Count);
+        Assert.Equal(6, (await DumpAsync(_branch)).Count);
     }
 
     [Fact]

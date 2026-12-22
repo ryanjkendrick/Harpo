@@ -149,7 +149,13 @@ public static class HarpoClaims
     /// </summary>
     public const string SessionId = "harpo:sid";
 
-    public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId)
+    /// <summary>
+    /// The username as it was typed. A directory may not accept a password for the
+    /// bare account name, so asking for it again later takes the same form.
+    /// </summary>
+    public const string TypedName = "harpo:typed";
+
+    public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId, string typedName = "")
     {
         var claims = new List<Claim>
         {
@@ -157,6 +163,7 @@ public static class HarpoClaims
             new(ClaimTypes.Name, result.Username),
             new(DisplayName, result.DisplayName),
             new(SessionId, sessionId),
+            new(TypedName, typedName.Length > 0 ? typedName : result.Username),
         };
         if (result.IsSiteAdmin)
         {

@@ -11,6 +11,7 @@ x-env: &env
   Replication__Key: "e2e-accounts-replication-key"
   Replication__IntervalSeconds: "2"
   Auth__RecoverAdmin: "${HARPO_RECOVER_ADMIN:-}"
+  Auth__SecondFactor: "${HARPO_SECOND_FACTOR:-}"
 
 services:
   hq:

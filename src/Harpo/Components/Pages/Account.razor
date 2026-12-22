@@ -1,6 +1,7 @@
 @page "/account"
 @attribute [Authorize]
 @inject AccountService Accounts
+@inject SecondFactorService Codes
 
 <PageTitle>Your account · Harpo</PageTitle>
 
@@ -13,6 +14,79 @@
             You are signed in as <span class="mono">@_user.Username</span>@(_user.IsSiteAdmin ? ", a site administrator." : ".")
         </p>
     </section>
+
+    @if (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removals.Count > 0)
+    {
+        <section class="panel" id="codes">
+            <h2>One-time codes</h2>
+            @{
+                var newRemovals = _removals.Where(r => !r.Seen).ToList();
+                // Always listed, as links are below: whoever signed in as this person could have marked it as read.
+                var oldRemovals = _removals.Where(r => r.Seen).Take(10).ToList();
+            }
+            @if (newRemovals.Count > 0)
+            {
+                <div class="alert alert-warning codes-removed">
+                    @foreach (var removal in newRemovals)
+                    {
+                        <div><strong>@removal.RemovedBy</strong> removed your one-time codes on @When(removal.RemovedAtUtc).</div>
+                    }
+                    If you did not ask for that, find out why: together with a new password it is enough to sign in as you, your
+                    personal vault included.
+                    <EditForm Model="Removals" OnSubmit="DismissRemovalsAsync" FormName="dismiss-removal">
+                        <input type="hidden" name="Removals.Shown" value="@string.Join(',', newRemovals.Select(r => r.Id))" />
+                        <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
+                    </EditForm>
+                </div>
+            }
+            @if (oldRemovals.Count > 0)
+            {
+                <div class="alert alert-quiet codes-removed-history">
+                    Earlier removals of your codes. If you did not mark one as read yourself, someone else was signed in as you.
+                    <ul>
+                        @foreach (var removal in oldRemovals)
+                        {
+                            <li>by <strong>@removal.RemovedBy</strong> on @When(removal.RemovedAtUtc), marked as read on @When(removal.UpdatedAtUtc)</li>
+                        }
+                    </ul>
+                </div>
+            }
+            @if (_codes is { } codes)
+            {
+                <p class="muted">
+                    On since @When(codes.SetAtUtc). Signing in takes a code from your authenticator app as well as your password.
+                    @(codes.RecoveryCodesLeft == 1 ? "1 recovery code is" : $"{codes.RecoveryCodesLeft} recovery codes are") left.
+                </p>
+                @if (Codes.Policy == SecondFactorPolicy.Off)
+                {
+                    <div class="alert alert-warning">They are switched off on this site: here your password alone is enough.</div>
+                }
+                else if (codes.RecoveryCodesLeft < 3)
+                {
+                    <div class="alert alert-warning">Make new recovery codes soon. Without one, only a site administrator can let you in if you lose your phone.</div>
+                }
+                <a class="btn btn-ghost" href="/account/codes">Manage</a>
+            }
+            else
+            {
+                <p class="muted">
+                    Off. With them, signing in also takes a code from an app on your phone, so your password alone is of no use to
+                    whoever finds it out.
+                </p>
+                <a class="btn btn-primary" href="/account/codes">Set up one-time codes</a>
+            }
+        </section>
+    }
+
+    @* Never shown: "I have read this" clicked twice needs a form of its name here, or the answer is a bare error page. *@
+    @if (_loaded && _removals.All(r => r.Seen))
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-removal"></form>
+    }
+    @if (_loaded && _mine?.Unread.Any() != true)
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-notice"></form>
+    }
 
     @if (_mine is null)
     {
@@ -90,9 +164,13 @@
     [SupplyParameterFromForm(FormName = "change-password")] private ChangeModel? Model { get; set; }
 
     [SupplyParameterFromForm(FormName = "dismiss-notice")] private ReadModel? Read { get; set; }
+    [SupplyParameterFromForm(FormName = "dismiss-removal")] private ReadModel? Removals { get; set; }
 
     private UserContext? _user;
     private MyAccount? _mine;
+    private SecondFactorSummary? _codes;
+    private List<CodeRemoval> _removals = [];
+    private bool _loaded;
     private string? _error;
     private bool _changed;
 
@@ -100,8 +178,12 @@
     {
         Model ??= new ChangeModel();
         Read ??= new ReadModel();
+        Removals ??= new ReadModel();
         _user = UserContext.FromPrincipal((await AuthState).User);
         _mine = await Accounts.GetMineAsync(_user);
+        _codes = await Codes.GetMineAsync(_user);
+        _removals = await Codes.GetRemovalsAsync(_user);
+        _loaded = true;
     }
 
     private async Task ChangeAsync()
@@ -123,10 +205,18 @@
 
     private async Task DismissAsync()
     {
-        var shown = Read!.Shown.Split(',').Select(id => Guid.TryParse(id, out var parsed) ? parsed : Guid.Empty).ToList();
-        await Accounts.DismissNoticesAsync(_user!, shown);
+        await Accounts.DismissNoticesAsync(_user!, Ids(Read!));
         _mine = await Accounts.GetMineAsync(_user!);
     }
+
+    private async Task DismissRemovalsAsync()
+    {
+        await Codes.DismissRemovalsAsync(_user!, Ids(Removals!));
+        _removals = await Codes.GetRemovalsAsync(_user!);
+    }
+
+    private static List<Guid> Ids(ReadModel read) =>
+        read.Shown.Split(',').Select(id => Guid.TryParse(id, out var parsed) ? parsed : Guid.Empty).ToList();
 
     private static string When(DateTime utc) => utc.ToString("d MMMM yyyy 'at' HH:mm") + " UTC";
 

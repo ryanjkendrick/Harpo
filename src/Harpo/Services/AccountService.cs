@@ -62,6 +62,7 @@ public sealed class AccountService
     private readonly LocalPasswords _passwords;
     private readonly SessionService _sessions;
     private readonly AuditService _audit;
+    private readonly SignInAudit _signInAudit;
     private readonly LoginThrottle _throttle;
     private readonly IDirectory _directory;
     private readonly ReplicationStatusTracker _tracker;
@@ -71,7 +72,7 @@ public sealed class AccountService
 
     public AccountService(
         IDbContextFactory<HarpoDbContext> dbFactory, SignInMethods methods, LocalPasswords passwords,
-        SessionService sessions, AuditService audit, LoginThrottle throttle, IDirectory directory,
+        SessionService sessions, AuditService audit, SignInAudit signInAudit, LoginThrottle throttle, IDirectory directory,
         ReplicationStatusTracker tracker, IOptions<ReplicationOptions> replication, TimeProvider time, ILogger<AccountService> logger)
     {
         _dbFactory = dbFactory;
@@ -79,6 +80,7 @@ public sealed class AccountService
         _passwords = passwords;
         _sessions = sessions;
         _audit = audit;
+        _signInAudit = signInAudit;
         _throttle = throttle;
         _directory = directory;
         _tracker = tracker;
@@ -425,7 +427,8 @@ public sealed class AccountService
         }
         if (!_passwords.Verify(account.Password!.EncryptedHash, current))
         {
-            _throttle.RecordFailure(user.Username, address);
+            await _signInAudit.WrongOnAccountPageAsync(user.Username, AuditActions.AccountPassword, "wrong current password given to change it",
+                address, _throttle.RecordFailure(user.Username, address));
             throw new VaultValidationException("That is not your current password.", "current");
         }
         RequireGoodPassword(password, user.Username);
@@ -503,6 +506,7 @@ public sealed class AccountService
         RequireGoodPassword(password, username);
         var stored = _passwords.Protect(password);
         int removed;
+        bool hadCodes;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
@@ -520,13 +524,16 @@ public sealed class AccountService
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
             await SetPasswordAsync(db, kept.Id, stored, "recovery from the server", ct);
+            // Whoever is locked out may have lost their phone as well.
+            hadCodes = await SecondFactorService.ClearAsync(db, username, "", Now, ct);
             await db.SaveChangesAsync(ct);
         }
         await _sessions.EndAllForUserAsync(username, ct);
         _throttle.RecordSuccess(username);
         await _audit.RecordAsync(new UserContext(username, username, true), AuditActions.AccountRecover, username,
             "new password, enabled, site admin; with the code from the server's log"
-            + (removed > 0 ? $"; removed {removed} other account(s) of the same name" : ""));
+            + (removed > 0 ? $"; removed {removed} other account(s) of the same name" : "")
+            + (hadCodes ? "; one-time codes removed" : ""));
     }
 
     // ---- shared steps ----
@@ -623,7 +630,11 @@ public sealed class AccountService
             var entries = await db.PasswordEntries.CountAsync(e => !e.IsDeleted && vaults.Contains(e.GroupId), ct);
             parts.Add($"a personal vault with {(entries == 1 ? "1 password" : $"{entries} passwords")}");
         }
-        return string.Join(" and ", parts);
+        if (await SecondFactorService.FindAsync(db, username, ct) is not null)
+        {
+            parts.Add("one-time codes for signing in");
+        }
+        return parts.Count < 3 ? string.Join(" and ", parts) : $"{parts[0]}, {parts[1]} and {parts[2]}";
     }
 
     private async Task SetPasswordAsync(HarpoDbContext db, Guid accountId, string stored, string setBy, CancellationToken ct)

@@ -49,7 +49,9 @@ afterwards.
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing
   and resetting the password, disabling, which must close open pages on both
-  sites, and recovery. No link secret or password may be in a server log. It
+  sites, one-time codes (set up, asked for on the other site, a recovery code,
+  removal by a site admin, and required ones on the way in), and recovery. No
+  link secret, password, key or recovery code may be in a server log. It
   starts two throwaway sites from `accounts-compose.yml` on ports 8087 and 8088
   and removes them with their data, so it needs only an image: `harpo:latest`,
   or `HARPO_IMAGE`. `HARPO_HQ_PORT` and `HARPO_BRANCH_PORT` change the ports,

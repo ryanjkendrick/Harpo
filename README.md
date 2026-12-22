@@ -26,6 +26,9 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   from directory suggestions and checked before they are added — an unknown or
   disabled account is refused, and the directory's display name is stored
   (see "Active Directory settings" for what that needs).
+- **One-time codes for signing in** — a code from an authenticator app on top of
+  the password, for everybody or for those who want it, with recovery codes for
+  a lost phone.
 - **Personal vaults** — everyone also gets a vault of their own, created the
   first time they open Harpo, for the passwords that are theirs alone. Only
   its owner can open it: site admins' see-everything right stops at it, and
@@ -303,6 +306,63 @@ creator (and a site admin taking over a personal vault) is never marked: their
 identity came from their own sign-in. In Development mode the configured
 `Auth__DevUsers` are the directory (`Auth__DevUsers__N__Disabled=true` stands in
 for a disabled account).
+
+## One-time codes
+
+A stolen or guessed password is not enough to get in as someone who has set up
+**one-time codes**: signing in then also takes the six digits an authenticator
+app on their phone shows. They work the same for Active Directory accounts and
+for accounts kept in Harpo. (Not to be confused with the codes an *entry* can
+hold, see "2FA codes (TOTP)": these protect Harpo itself.)
+
+| `Auth__SecondFactor` | Who is asked for a code |
+| --- | --- |
+| `Optional` *(default)* | Those who have set codes up, on their account page (their name, top right). Site admins who have not are reminded on the Administration page |
+| `Required` | Everybody. Those without codes set them up at their next sign-in, before they get in |
+| `Off` | Nobody on this site, whatever they have set up. Harpo logs a warning at the start if anybody has |
+
+- **Setting up**: scan the QR code, or type in the key, and enter the code the
+  app shows and your password. Your other sessions on that site end. Harpo then
+  shows **ten recovery codes**, once. Each signs in once in place of the app. Keep
+  them away from the phone, and neither them nor the key in Harpo: they are what
+  gets you in.
+- **Lost the phone**: sign in with a recovery code, then move the codes to
+  another app on the account page.
+- **Lost the recovery codes too**: a site admin removes the codes under
+  *Administration → One-time codes*, for anybody but themselves. Make sure it is
+  really that person who asks: until they set codes up again, their password is
+  enough. They are told who removed them, on every page until they have read it,
+  and their account page goes on listing it.
+  A locked-out admin of a site with its own accounts can use
+  `Auth__RecoverAdmin`, which removes the codes as well. If the only site admin of
+  an Active Directory site is locked out, put a second person in the
+  `Auth__Ldap__AdminGroup` group and have them remove the codes.
+- **Limits**: a wrong code counts as a failed sign-in. Wrong codes are also counted
+  on their own, even with `Auth__Lockout__Enabled=false`, and only a right
+  one, a recovery code or a restart clears that count: after the fifth no code from
+  the app is accepted for 5 minutes, and every further one doubles that, up to an
+  hour. Recovery codes are too long to guess, so this limit does not apply to them.
+  The one on failed sign-ins does, so whoever knows the password can still block
+  the account for a few minutes at a time, as anybody can with wrong passwords.
+- **Timing**: after the password there are five minutes to give the code. A code
+  counts for 30 seconds before and after its own, so the clocks of server and
+  phone must agree roughly. It works once.
+- **Sessions already open**: turning codes on ends the person's others on that site
+  only, not at other sites, and setting `Required` ends nobody's. Those go on
+  without a code until they expire or the person signs out.
+- **Audited**: `account.codes` when codes are set up, moved, renewed, turned off or
+  removed, or a wrong code or password is given to do so. `login.success` says
+  when a code or recovery code was used, and `login.failure` when the password was
+  right and the code wrong, which can mean that somebody else knows the password.
+- **Several sites**: codes set up at one site count at all of them, and the key is
+  encrypted with the master key like every other secret. The setting is per site,
+  so set it alike everywhere. **A site older than 0.10 never asks for a code**, so
+  until it is upgraded a password alone still opens Harpo there. The
+  Administration page names such sites.
+
+Resetting someone's password leaves their codes in place. What they do not stop is
+phishing: someone lured to a false sign-in page can be made to give away the code
+along with the password.
 
 ## Offline access (PWA)
 
@@ -602,9 +662,10 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
-| `login.success` / `logout` | someone signs in or out |
-| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below) |
-| `login.blocked` | an account or a client address reaches its limit of failed sign-ins; once per block, not per refused attempt |
+| `account.codes` | someone's one-time codes for signing in are set up, moved to another app, turned off or removed, or get new recovery codes; or a wrong code or password is given to do that |
+| `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
+| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
+| `login.blocked` | an account or a client address reaches its limit of failed sign-ins, or someone's one-time codes that of wrong ones; once per block, not per refused attempt |
 | `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
@@ -1032,6 +1093,7 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Auth__Mode` | *(empty)* | `Local` (accounts kept in Harpo), `Ldap` or `Development`. Empty means `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
 | `Auth__LocalAccounts` | `false` | With `Ldap`: also allow accounts kept in Harpo, for example an emergency one for when the directory is down |
 | `Auth__MinPasswordLength` | `15` | Shortest password accepted for accounts kept in Harpo; not below `8` |
+| `Auth__SecondFactor` | `Optional` | One-time codes when signing in: `Off`, `Optional` or `Required`. See "One-time codes" |
 | `Auth__RecoverAdmin` | *(empty)* | Username of a Harpo account to let back in: at the next start the log has a code for `/recover`, which sets a new password and makes it an enabled site admin. Remove it afterwards |
 | `Auth__DevUsers__N__*` | — | Dev-mode users (`Username`, `Password`, `DisplayName`, `IsSiteAdmin`, `Disabled`) |
 | `Auth__SessionHours` | `8` | How long a sign-in lasts: idle time when sliding, total time otherwise. Also the cookie's lifetime |
@@ -1039,7 +1101,7 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Auth__RevalidateMinutes` | `15` | How often each signed-in account is re-checked against the directory (disabled? admin role changed?); `0` = never |
 | `Auth__RevalidateGraceMinutes` | `240` | While the directory cannot be reached, how long past a missed re-check a session survives before it ends |
 | `Auth__Ldap__ServiceUser` / `ServicePassword` | *(empty)* | Optional read-only account that makes LDAP re-checks and verified member selection possible — see "Active Directory settings" |
-| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form |
+| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form. One-time codes have a limit of their own that stays on |
 | `Auth__Lockout__MaxFailuresPerAccount` | `5` | Failures against one account before it is blocked |
 | `Auth__Lockout__MaxFailuresPerIp` | `20` | Failures from one address (any accounts) before it is blocked |
 | `Auth__Lockout__WindowMinutes` | `15` | How long failures keep counting |

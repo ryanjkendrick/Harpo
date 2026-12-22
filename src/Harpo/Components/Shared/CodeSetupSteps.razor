@@ -1,0 +1,26 @@
+@* How to put a new key into an authenticator app: the same during a sign-in and on the account page. *@
+<ol class="code-steps">
+    <li>Get an authenticator app on your phone, if you have none. Any will do. Do not keep this key in Harpo itself: you need it to get in.</li>
+    <li>
+        @if (Setup.Modules is { } modules)
+        {
+            var size = modules.GetLength(0) + 8;
+            <text>In the app, add an account and scan this:</text>
+            <svg class="qr" viewBox="0 0 @size @size" role="img" aria-label="QR code with the key below" shape-rendering="crispEdges">
+                <rect width="@size" height="@size" fill="#fff" />
+                <path d="@QrCode.ToSvgPath(modules)" fill="#000" />
+            </svg>
+            <text>or type in this key:</text>
+        }
+        else
+        {
+            <text>In the app, add an account and type in this key:</text>
+        }
+        <code class="code-key">@Setup.Key</code>
+    </li>
+    <li>Enter the code the app shows now.</li>
+</ol>
+
+@code {
+    [Parameter, EditorRequired] public CodeSetup Setup { get; set; } = default!;
+}

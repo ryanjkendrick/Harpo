@@ -197,11 +197,13 @@ public class LoginThrottleTests
         (await SoonAsync(throttle.BeginAsync("elsewhere", "10.0.0.2", default))).Dispose();
 
         running.ForEach(a => a.Dispose());
-        foreach (var attempt in waiting)
+        // Each leaves as soon as it is in: they come in in any order, and whoever is not
+        // awaited yet would keep the place that the one being awaited needs.
+        await Task.WhenAll(waiting.Select(async attempt =>
         {
             using var allowed = await SoonAsync(attempt);
             Assert.True(allowed.Gate.Allowed);
-        }
+        }));
     }
 
     [Fact]

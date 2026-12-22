@@ -64,6 +64,14 @@ A few things to know:
   (eight hours by default). When it ends, or when your directory account is
   disabled, any Harpo page you still have open sends you back to the sign-in
   page by itself.
+- **One-time codes** make your password useless to anybody who finds it out:
+  signing in then also takes the six digits an authenticator app on your phone
+  shows. Click your name at the top right, then **Set up one-time codes**, scan
+  the picture with the app and enter the code it shows, with your password. Harpo then shows ten
+  **recovery codes**, once: print them or write them down, since each lets you in
+  once if the phone is lost. If both are gone, ask a site administrator. Your
+  organisation may require codes; Harpo then leads you through this when you sign
+  in.
 - **Sign out** is at the top right. It ends your session everywhere: another
   tab you left open is signed out too.
 

@@ -9,6 +9,7 @@
 @inject IOptions<Harpo.Offline.OfflineOptions> OfflineConfig
 @inject GroupService Groups
 @inject AccountService Accounts
+@inject SecondFactorService Codes
 @inject AuditService Audit
 @inject SignInAudit SignIns
 @inject IconService Icons
@@ -30,12 +31,21 @@
         {
             <a href="/admin#accounts">Accounts</a>
         }
+        <a href="/admin#one-time-codes">One-time codes</a>
         <a href="/admin#replication">Replication</a>
         <a href="/admin#audit">Audit log</a>
         <a href="/admin#icons">Icons</a>
         <a href="/admin#groups">Groups</a>
         <a href="/admin#export">Export</a>
     </nav>
+
+    @if (_remindOfCodes)
+    {
+        <div class="alert alert-warning codes-reminder">
+            You are a site administrator and sign in with only a password. <a href="/account/codes">Set up one-time codes</a>,
+            so that finding it out is not enough to get in as you.
+        </div>
+    }
 
     <section class="panel" id="site">
         <h2>This site</h2>
@@ -99,6 +109,11 @@
             }
             <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
         </section>
+    }
+
+    @if (_user is not null)
+    {
+        <SecondFactorsPanel User="_user" OnChanged="LoadAuditAsync" />
     }
 
     <section class="panel" id="replication">
@@ -754,6 +769,7 @@
     }
 
     private UserContext? _user;
+    private bool _remindOfCodes;
     private ReplicationStatusResponse? _status;
     private List<GroupSummary>? _groups;
     private List<AuditEvent>? _auditEvents;
@@ -946,6 +962,7 @@
     protected override async Task OnInitializedAsync()
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
+        _remindOfCodes = Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
         _groups = await Groups.GetMyGroupsAsync(_user);
         _elsewhere = await Accounts.GetElsewhereAsync(_user);
         _status = await Engine.GetStatusAsync();

@@ -235,8 +235,8 @@ input:focus, select:focus, textarea:focus {
 .alert-warning { background: #fdf1d7; color: #7a4d00; }
 .alert-ok { background: var(--ok-soft); color: var(--ok); }
 .alert-quiet { background: var(--bg); color: var(--muted); }
-.reset-history { margin-bottom: 1rem; }
-.reset-history ul { margin: .4rem 0 0; }
+.reset-history, .codes-removed-history { margin-bottom: 1rem; }
+.reset-history ul, .codes-removed-history ul { margin: .4rem 0 0; }
 
 .badge {
     display: inline-block;
@@ -304,6 +304,17 @@ input:focus, select:focus, textarea:focus {
 .check-line { display: flex; gap: .5rem; align-items: baseline; font-size: .92rem; }
 .account-link-row { display: flex; gap: .5rem; }
 .account-link { flex: 1; min-width: 0; font-size: .85rem; }
+
+/* ---------- one-time codes ---------- */
+
+.sign-in-code { max-width: 440px; }
+.code-steps { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .7rem; font-size: .92rem; }
+.qr { display: block; width: 200px; height: 200px; margin: .6rem 0; border-radius: 8px; }
+.code-key { display: block; margin-top: .4rem; font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+.recovery-codes { margin: .8rem 0; font-family: var(--mono); font-size: 1rem; line-height: 1.7; user-select: all; }
+.sign-in-code .recovery-codes { margin: 0; text-align: center; }
+.codes-reminder { margin-bottom: 1rem; }
+.codes-form { margin-top: 1rem; }
 
 /* ---------- vault ---------- */
 

@@ -115,7 +115,7 @@ jobs:
         run: node session.e2e.js
 
       # Starts and removes two sites of its own, from the image built above.
-      - name: Accounts kept in Harpo (38 checks)
+      - name: Accounts kept in Harpo (67 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         env:

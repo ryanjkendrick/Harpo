@@ -102,6 +102,9 @@ public class ReplicationEngine
             .Concat(db.AccountStates.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.AccountPasswords.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.SecondFactors.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.RecoveryCodeSets.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.UsedRecoveryCodes.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.CodeRemovals.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.AccountNotices.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .MaxAsync(seq => (long?)seq, ct);
         vector[_siteId] = Math.Max(vector.GetValueOrDefault(_siteId), own ?? 0);
@@ -238,6 +241,9 @@ public class ReplicationEngine
             .Union(db.AccountStates.Select(x => x.OriginSiteId))
             .Union(db.AccountPasswords.Select(x => x.OriginSiteId))
             .Union(db.SecondFactors.Select(x => x.OriginSiteId))
+            .Union(db.RecoveryCodeSets.Select(x => x.OriginSiteId))
+            .Union(db.UsedRecoveryCodes.Select(x => x.OriginSiteId))
+            .Union(db.CodeRemovals.Select(x => x.OriginSiteId))
             .Union(db.AccountNotices.Select(x => x.OriginSiteId))
             .ToListAsync(ct);
         foreach (var origin in origins.Where(o => o.Length > 0).Order(StringComparer.Ordinal))
@@ -248,6 +254,9 @@ public class ReplicationEngine
             rows.AddRange(await NewerAsync(db.AccountStates));
             rows.AddRange(await NewerAsync(db.AccountPasswords));
             rows.AddRange(await NewerAsync(db.SecondFactors));
+            rows.AddRange(await NewerAsync(db.RecoveryCodeSets));
+            rows.AddRange(await NewerAsync(db.UsedRecoveryCodes));
+            rows.AddRange(await NewerAsync(db.CodeRemovals));
             rows.AddRange(await NewerAsync(db.AccountNotices));
             rows.Sort((a, b) => a.OriginSeq.CompareTo(b.OriginSeq));
             if (rows.Count > limit)
@@ -260,6 +269,9 @@ public class ReplicationEngine
             response.AccountStates.AddRange(rows.OfType<AccountState>());
             response.AccountPasswords.AddRange(rows.OfType<AccountPassword>());
             response.SecondFactors.AddRange(rows.OfType<SecondFactor>());
+            response.RecoveryCodeSets.AddRange(rows.OfType<RecoveryCodeSet>());
+            response.UsedRecoveryCodes.AddRange(rows.OfType<UsedRecoveryCode>());
+            response.CodeRemovals.AddRange(rows.OfType<CodeRemoval>());
             response.AccountNotices.AddRange(rows.OfType<AccountNotice>());
 
             Task<List<T>> NewerAsync<T>(IQueryable<T> table) where T : class, IReplicatedRow =>
@@ -678,8 +690,21 @@ public class ReplicationEngine
             {
                 to.Username = from.Username;
                 to.EncryptedSecret = from.EncryptedSecret;
-                to.RecoveryCodeHashes = from.RecoveryCodeHashes;
+                to.KeyId = from.KeyId;
                 to.SetAtUtc = from.SetAtUtc;
+            })
+            + await MergeAsync(db.RecoveryCodeSets, response.RecoveryCodeSets, (from, to) =>
+            {
+                to.Username = from.Username;
+                to.Hashes = from.Hashes;
+            })
+            + await MergeAsync(db.UsedRecoveryCodes, response.UsedRecoveryCodes, (from, to) => to.Username = from.Username)
+            + await MergeAsync(db.CodeRemovals, response.CodeRemovals, (from, to) =>
+            {
+                to.Username = from.Username;
+                to.RemovedBy = from.RemovedBy;
+                to.RemovedAtUtc = from.RemovedAtUtc;
+                to.Seen = from.Seen;
             })
             + await MergeAsync(db.AccountNotices, response.AccountNotices, (from, to) =>
             {
@@ -825,6 +850,9 @@ public class ReplicationEngine
             .Concat(r.AccountStates)
             .Concat(r.AccountPasswords)
             .Concat(r.SecondFactors)
+            .Concat(r.RecoveryCodeSets)
+            .Concat(r.UsedRecoveryCodes)
+            .Concat(r.CodeRemovals)
             .Concat(r.AccountNotices);
 
     private static void Track(Dictionary<string, long> highWater, IReplicatedRow row)

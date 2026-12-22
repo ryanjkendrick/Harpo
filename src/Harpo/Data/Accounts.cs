@@ -73,9 +73,65 @@ public class SecondFactor : IReplicatedRow
     public string Username { get; set; } = "";
     /// <summary>The shared secret, encrypted with the master key. Blank once removed.</summary>
     public string EncryptedSecret { get; set; } = "";
-    /// <summary>Hashes of the unused recovery codes, one per line.</summary>
-    public string RecoveryCodeHashes { get; set; } = "";
+    /// <summary>A new one each time codes are set up; says which <see cref="RecoveryCodeSet"/> goes with the secret.</summary>
+    public Guid KeyId { get; set; }
     public DateTime SetAtUtc { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// The recovery codes that go with one secret. Were they in the row with the secret,
+/// making new ones at one site could bring back, on every site, a secret that was
+/// replaced or removed at another shortly before.
+/// </summary>
+public class RecoveryCodeSet : IReplicatedRow
+{
+    /// <summary>Derived from <see cref="SecondFactor.KeyId"/>, so the codes of an earlier secret are never looked at again.</summary>
+    public Guid Id { get; set; }
+    public string Username { get; set; } = "";
+    /// <summary>One per line, used ones included: see <see cref="UsedRecoveryCode"/>.</summary>
+    public string Hashes { get; set; } = "";
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// That a recovery code was used. <see cref="Id"/> is derived from the code, so finding
+/// the row is all there is to know. Rows are only ever added, so codes used at two
+/// sites before they sync are both used up.
+/// </summary>
+public class UsedRecoveryCode : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public string Username { get; set; } = "";
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// That a site admin removed someone's one-time codes. Together with a reset link or a
+/// new password in the directory the admin could then sign in as that person, so the
+/// person is told. One row for each time, kept whatever happens to the codes later:
+/// whoever signed in as them could also set codes up and turn them off again.
+/// </summary>
+public class CodeRemoval : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public string Username { get; set; } = "";
+    public string RemovedBy { get; set; } = "";
+    public DateTime RemovedAtUtc { get; set; }
+    /// <summary>As <see cref="AccountNotice.Seen"/>: read, but still listed on their account page.</summary>
+    public bool Seen { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

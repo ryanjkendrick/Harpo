@@ -140,15 +140,37 @@ true of anyone who can reset AD passwords.
 accounts alike. With `Optional`, site admins who have none are reminded to set one up.
 
 - **Signing in:** after a correct password Harpo asks for the six-digit code. Until it is
-  right there is no session, only a pending sign-in that lasts 5 minutes.
-- **Limits:** wrong codes count as failed sign-ins, and the count is cleared only when both
-  steps succeed. A wrong code after a correct password gets its own audit detail, since
-  it may mean the password is known to someone else.
-- **Each code works once** per site.
+  right there is no session, only a pending sign-in that lasts 5 minutes, or 15 where codes
+  must be set up first.
+- **Limits:** wrong codes have a count of their own, per person and site, which applies even
+  where the sign-in lockout is switched off. Only a right code or a recovery
+  code clears it. After the fifth wrong one no code from the app is accepted for 5 minutes,
+  doubling with each further one up to an hour, which leaves someone who knows the password
+  about 25 guesses a day. This limit does not apply to recovery codes. Wrong codes count as
+  failed sign-ins too, which the right password alone does not clear. A wrong code after a correct password
+  gets its own audit detail, since it may mean the password is known to someone else.
+- **Each code works once** per site, and so does no earlier one. A code counts for the 30
+  seconds before and after its own.
 - **Setting it up:** scan a QR code or type the key, then confirm with a code. With
   `Required`, people without one do this at their next sign-in, before they get in.
-- **Ten recovery codes** are shown once and stored as hashes.
-- **Lost phone and codes:** a site admin can remove the factor, which is audited.
+- **Ten recovery codes** are shown once and stored as hashes. The same browser can load the
+  page again for five minutes, or 15 while signing in, so that a double click or a reload
+  doesn't lose them. While signing in, the browser gets its session only when the person says
+  they have saved the codes. Otherwise signing out would leave them on view behind it.
+- **The key, the recovery codes and each used one are separate rows.** If making or using
+  recovery codes changed the row with the key, it could bring back a key that was replaced or
+  removed at another site moments earlier. Recovery codes belong to one key, so those made
+  for an earlier one never count again.
+- **Turning them on** takes the current password, or somebody at an unlocked computer could
+  put their own phone on the account. It ends the person's other sessions on that site.
+- **Changing them** (another app, new recovery codes, turning them off) takes a code or a
+  recovery code, so an unlocked computer is not enough.
+- **Lost phone and codes:** a site admin can remove the factor, which is audited. The person
+  is told, as for a reset link, and their account page goes on listing it whatever happens to
+  the codes later. An admin can't remove their own that way: it takes a code like everybody else's.
+- **Recovery from the server** (`Auth__RecoverAdmin`) removes the factor of that account too.
+- **Removing an account** leaves the factor with the username, like groups and the personal
+  vault, and says so first: it may be the same person moving to the directory.
 - The page advises against keeping Harpo's own code in Harpo.
 
 The QR code is drawn by a small encoder of our own. The usual library, QRCoder, now brings
@@ -179,7 +201,10 @@ Offline copies already on a device keep working until they expire, as today.
 | `Accounts` | Name, display name, site admin | Yes |
 | `AccountStates` | Whether the account is disabled | Yes |
 | `AccountPasswords` | Encrypted hash, when and by whom it was set | Yes |
-| `SecondFactors` | Encrypted secret, recovery code hashes, by username | Yes |
+| `SecondFactors` | Encrypted secret, by username | Yes |
+| `RecoveryCodeSets` | The hashes of the recovery codes that go with one secret | Yes |
+| `UsedRecoveryCodes` | One row for each recovery code that was used | Yes |
+| `CodeRemovals` | One row for each time a site admin removed someone's codes, and whether it was marked as read | Yes |
 | `AccountNotices` | One row for each reset link: who made it and when, and whether it was marked as read | Yes |
 | `AccountLinks` | Hash, expiry, who made it, what it was made for | No |
 
@@ -211,8 +236,10 @@ It would never ask for them again, and would pass that gap on to sites that sync
 - **Set up Harpo**, **Choose a password** and **Enter your code**: plain forms, like the
   sign-in page.
 - **Your account** (from the name in the top bar): change password, second factor.
-- **Administration → Accounts:** add, disable, site admin, reset link, remove factor, name
-  clashes. Paged and searchable like the other lists.
+- **Administration → Accounts:** add, disable, site admin, reset link, name clashes. Paged
+  and searchable like the other lists.
+- **Administration → One-time codes:** who has them, and removing them. Not under Accounts,
+  because people from the directory are not listed there.
 - **Adding group members** suggests local accounts, so they are never "unverified".
 - "AD username" and "Sign in with your Active Directory account" change to suit the mode.
 
@@ -222,7 +249,21 @@ admin; links made and used; passwords changed; second factors added, removed; re
 ## Known limits
 
 - Someone who can read the container log before setup finishes can claim the site.
-- Two sites that are out of contact can each accept the same one-time code while it is valid.
+- Two sites can each accept the same one-time code while it is valid, and a site that
+  restarts in that minute can accept it again. Two sites out of contact can each accept the
+  same recovery code. Each site also keeps its own count of wrong codes, in memory.
+- Someone's codes changed at two sites before they sync: the later change wins. So whoever
+  has the old phone can still move or turn off the codes at a site that has not yet heard of
+  the new one.
+- Someone who knows the password can block the account for a few minutes at a time with wrong
+  codes, recovery codes included, as anybody can with wrong passwords. From ten addresses or
+  more they can also push the owner's sign-in out of the 50 per person that may wait for a
+  code. The owner then has to start again.
+- Turning codes on ends the person's other sessions on that site only, and `Required` ends
+  nobody's. Sessions opened without a code go on until they expire.
+- With `Required`, whoever first signs in as someone without codes sets them up. The person
+  notices at their next sign-in, and a site admin can remove them.
+- A site older than 0.10 does not ask for codes. The Administration page says which.
 - A session at another site can still change a password in the seconds before a reset
   reaches it, and the newer change wins.
 - If someone from the directory first uses Harpo while two sites are out of contact, and the
@@ -251,7 +292,8 @@ This is smaller than the plan in one way: matching full names containing `@` mov
 - **Unit:** each rule above, especially name clashes, disabling against a later password
   change, links used twice or late, and codes used twice.
 - **End to end, new suite:** empty install, setup code, invitation, sign-in with a code,
-  reset, disable. The QR code is read back by an independent decoder.
+  reset, disable. The QR code was read back by an independent decoder (Apple's) for every
+  length it can have, and a unit test holds on to what was drawn then.
 - **Two and three sites:** accounts arriving, a name clash, a peer on 0.9 and then upgraded,
   including one that syncs through it.
 - **AD:** the Samba lab with an emergency account and codes for an AD user, and an
