@@ -35,16 +35,19 @@ the domain controller is down, or for a contractor who isn't in AD.
 2. The operator enters the code, a username, a display name and a password.
 3. That creates a site admin, signs them in and closes the setup page for good.
 
-The code changes at every start, and wrong attempts count towards the sign-in limits.
+The code changes at every start, and wrong attempts count towards the sign-in limits, per
+address: nobody can block setup for everyone else.
 Without it, whoever reached a new server first would own it.
 
 **A site with replication peers** waits before offering setup, or a second site would
 get its own unrelated admin. It must first have pulled from a peer and found no accounts.
-If a peer already has accounts, they arrive and setup never opens.
+If a peer already has accounts, they arrive and setup never opens. A peer older than 0.10
+doesn't count, because it can't say whether there are any.
 
 **Locked out:** starting once with `Auth__RecoverAdmin=<username>` logs a code that lets
 the holder set a new password for that account and makes it an enabled site admin. This is
-audited. Harpo warns at each start until the setting is removed.
+audited. Harpo warns at each start until the setting is removed. If two accounts share that
+name, the older one is kept: both are blocked, and there may be nobody else left to choose.
 
 ## Accounts
 
@@ -57,7 +60,7 @@ switched on, `sam@corp.example.com` already means an AD account.
   it can't take a name Harpo already knows.
 - A name with a local account is never tried against AD.
 - Taking a name that already has a vault or memberships (moving off AD, for example) is
-  allowed only in `Local` mode. It shows what the person will get, and is audited.
+  allowed only in `Local` mode, the first site admin's own included. It shows what the person will get, and is audited.
 
 **Two sites create the same name before they sync.** These could be two different people,
 so neither may win by being newer. Both accounts are blocked until a site admin removes
@@ -67,7 +70,8 @@ one. Each account has a random id, so both rows survive and the clash is always 
 inherit the old person's passwords.
 
 **Site admin** becomes a switch on the account. The last enabled one can't be switched
-off or disabled.
+off or disabled. One who hasn't chosen a password yet doesn't count. With AD on this rule
+doesn't apply, because the directory has site admins of its own.
 
 ## Passwords
 
@@ -101,7 +105,8 @@ reset link and uses it themselves can sign in as that person. No rule in the sof
 fully prevents this, so Harpo makes it visible:
 
 - Making and using a link are both audited.
-- At their next sign-in the person sees who made a reset link, and when.
+- The person sees who made a reset link and when, on every page until they say they have
+  read it. It shows as soon as the link is made, used or not, and stays on their account page.
 - A reset leaves the second factor in place. Removing that is a separate audited action.
 
 An admin willing to do both still gets in, and the README will say so. The same is already
@@ -135,6 +140,9 @@ in a Windows drawing package that Harpo doesn't need.
 | Site admin switched on or off | Same, and they sign in again | Same |
 | Password changed or reset | Other sessions end at once | Same |
 
+Each session records which version of the password it was opened with, by the site and
+sequence number of that row. Comparing times instead would trust two sites' clocks.
+
 Offline copies already on a device keep working until they expire, as today.
 
 ## What gets stored
@@ -145,6 +153,7 @@ Offline copies already on a device keep working until they expire, as today.
 | `AccountStates` | Whether the account is disabled | Yes |
 | `AccountPasswords` | Encrypted hash, when and by whom it was set | Yes |
 | `SecondFactors` | Encrypted secret, recovery code hashes, by username | Yes |
+| `AccountNotices` | Who last made a reset link and when, and whether the person has read it | Yes |
 | `AccountLinks` | Hash, expiry, who made it | No |
 
 They are separate because the newest version of a row wins. In a single table, changing a

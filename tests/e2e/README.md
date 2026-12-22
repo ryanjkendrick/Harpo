@@ -1,7 +1,7 @@
 # Harpo end-to-end tests
 
-Four scripts, all driving the live two-site demo with a real headless Chrome.
-Each creates its own throwaway entries (and groups) and deletes them
+Five scripts, all with a real headless Chrome. Four drive the live two-site
+demo; `accounts.e2e.js` starts two sites of its own. Each creates its own throwaway entries (and groups) and deletes them
 afterwards.
 
 - **`offline-vault.e2e.js`** — the PWA offline vault. Registers the service
@@ -45,6 +45,16 @@ afterwards.
   directory account is not covered here (Development-mode users cannot be
   disabled without a restart): the unit tests cover it with a controllable
   clock, and it was checked by hand against the Samba AD lab.
+- **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
+  with the code from the log (and not before the peer has answered), an
+  invitation link opened in another browser, signing in on both sites, changing
+  and resetting the password, disabling, which must close open pages on both
+  sites, and recovery. No link secret or password may be in a server log. It
+  starts two throwaway sites from `accounts-compose.yml` on ports 8087 and 8088
+  and removes them with their data, so it needs only an image: `harpo:latest`,
+  or `HARPO_IMAGE`. `HARPO_HQ_PORT` and `HARPO_BRANCH_PORT` change the ports,
+  and `HARPO_SHOTS` names a folder for screenshots. About 100 seconds, most of
+  it waiting for open pages to notice.
 - **`ui.e2e.js`** — the interactive UI: dialog keyboard behaviour (focus moves
   in, Tab stays in, Escape closes, focus returns), validation shown at the
   field it concerns, the password and 2FA controls, notes through the editor,
@@ -103,7 +113,8 @@ npm install
 npm test          # offline vault — expect 28/28 checks passed
 npm run test:ui   # interactive UI — expect 78/78 checks passed
 npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 12/12 checks passed
-npm run test:all  # all three
+npm run test:accounts  # accounts kept in Harpo, on two sites of its own — expect 34/34 checks passed
+npm run test:all  # all four
 ```
 
 Environment overrides: `HARPO_BASE_URL`, `HARPO_CONTAINER`, `HARPO_USER`

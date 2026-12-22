@@ -281,6 +281,15 @@ public class SetupTests : IDisposable
     }
 
     [Fact]
+    public async Task A_first_admin_is_refused_if_another_was_created_after_the_code_was_checked()
+    {
+        await _site.Accounts.CreateFirstAdminAsync("ada", "", LocalSite.Password, false, default);
+        var ex = await Assert.ThrowsAsync<VaultValidationException>(
+            () => _site.Accounts.CreateFirstAdminAsync("eve", "", LocalSite.Password, false, default));
+        Assert.Contains("set up already", ex.Message);
+    }
+
+    [Fact]
     public async Task Taking_a_name_that_is_in_use_has_to_be_confirmed()
     {
         await _site.Site.Groups.CreateGroupAsync(TestSite.User("ada"), "Old group", "");
