@@ -18,11 +18,19 @@ public partial class AddAccountNotices : Migration
             nullable: false,
             defaultValue: "");
 
+        migrationBuilder.AddColumn<string>(
+            name: "PasswordStamp",
+            table: "AccountLinks",
+            type: "TEXT",
+            nullable: false,
+            defaultValue: "");
+
         migrationBuilder.CreateTable(
             name: "AccountNotices",
             columns: table => new
             {
                 Id = table.Column<Guid>(type: "TEXT", nullable: false),
+                AccountId = table.Column<Guid>(type: "TEXT", nullable: false),
                 LinkMadeBy = table.Column<string>(type: "TEXT", nullable: false),
                 LinkMadeAtUtc = table.Column<DateTime>(type: "TEXT", nullable: false),
                 Seen = table.Column<bool>(type: "INTEGER", nullable: false),
@@ -35,6 +43,11 @@ public partial class AddAccountNotices : Migration
             {
                 table.PrimaryKey("PK_AccountNotices", x => x.Id);
             });
+
+        migrationBuilder.CreateIndex(
+            name: "IX_AccountNotices_AccountId",
+            table: "AccountNotices",
+            column: "AccountId");
 
         migrationBuilder.CreateIndex(
             name: "IX_AccountNotices_OriginSiteId_OriginSeq",
@@ -51,5 +64,9 @@ public partial class AddAccountNotices : Migration
         migrationBuilder.DropColumn(
             name: "CredentialStamp",
             table: "UserSessions");
+
+        migrationBuilder.DropColumn(
+            name: "PasswordStamp",
+            table: "AccountLinks");
     }
 }

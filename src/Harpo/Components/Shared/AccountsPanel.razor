@@ -7,8 +7,8 @@
     <h2>Accounts</h2>
     <p class="muted">
         The accounts kept in Harpo itself. A new one comes with a link its owner opens to choose a password;
-        nobody else ever needs to know it. Accounts are disabled rather than deleted, so that a name is
-        never given to someone else along with what belongs to it.
+        nobody else ever needs to know it. When someone leaves, disable their account. It can be removed only once
+        nothing belongs to its name any more, so that nobody else is ever given that along with the name.
     </p>
 
     @if (_accounts is null)
@@ -17,11 +17,23 @@
     }
     else
     {
-        if (_older.Count > 0)
+        if (_blocking.Count > 0)
         {
             <div class="alert alert-warning older-sites">
-                <strong>@string.Join(", ", _older)</strong> @(_older.Count == 1 ? "runs" : "run") a version of Harpo without local
-                accounts. Upgrade @(_older.Count == 1 ? "it" : "them") before adding any here.
+                @if (_blocking.Where(s => s.IsOlder).Select(s => s.Name).ToList() is { Count: > 0 } older)
+                {
+                    <div>
+                        <strong>@string.Join(", ", older)</strong> @(older.Count == 1 ? "runs" : "run") a version of Harpo without local
+                        accounts. Upgrade @(older.Count == 1 ? "it" : "them") before adding any here.
+                    </div>
+                }
+                @if (_blocking.Where(s => !s.IsOlder).Select(s => s.Name).ToList() is { Count: > 0 } silent)
+                {
+                    <div>
+                        Harpo has never heard from <strong>@string.Join(", ", silent)</strong>. Accounts can be added once
+                        @(silent.Count == 1 ? "it has" : "they have") synced with this site.
+                    </div>
+                }
             </div>
         }
         if (_accounts.Any(a => a.Clashes))
@@ -40,7 +52,7 @@
                 <input class="search list-filter accounts-filter" type="search" placeholder="Find an account by username or name…"
                        aria-label="Filter the accounts shown" @bind="_filter" @bind:event="oninput" @bind:after="() => _page = 1" />
             }
-            <button class="btn btn-primary btn-sm add-account" disabled="@(_older.Count > 0)" @onclick="OpenAdd">Add an account…</button>
+            <button class="btn btn-primary btn-sm add-account" disabled="@(_blocking.Count > 0)" @onclick="OpenAdd">Add an account…</button>
         </div>
         @if (_accounts.Count == 0)
         {
@@ -91,6 +103,10 @@
                                         <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsDisabled ? Change.Enable : Change.Disable, account)">
                                             @(account.IsDisabled ? "Enable…" : "Disable…")
                                         </button>
+                                        @if (account.IsDisabled)
+                                        {
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Remove, account)">Remove…</button>
+                                        }
                                     }
                                 </td>
                             </tr>
@@ -179,7 +195,7 @@
 
     private const int PageSize = 25;
     private List<AccountSummary>? _accounts;
-    private IReadOnlyList<string> _older = [];
+    private IReadOnlyList<BlockingSite> _blocking = [];
     private string _filter = "";
     private int _page = 1;
 
@@ -223,8 +239,8 @@
                     + $"{name} is told that you made it.", "Make a link", false),
                 Change.Link => ($"New link for {name}?", "The earlier link stops working.", "Make a link", false),
                 Change.Promote => ($"Make {name} a site admin?",
-                    "Site admins manage every account and group. They cannot open other people's personal vaults without taking them over, "
-                    + "which is recorded. " + SignedOut(name), "Make a site admin", false),
+                    "Site admins manage every account and group. They can take over a personal vault, or reset its owner's password; "
+                    + "both are recorded and shown to the owner. " + SignedOut(name), "Make a site admin", false),
                 Change.Demote => ($"Remove {name} as a site admin?", SignedOut(name), "Remove as admin", true),
                 Change.Disable => ($"Disable {name}?",
                     $"{name} is signed out everywhere and cannot sign in until you enable the account again. Their groups and personal vault stay as they are.",
@@ -245,12 +261,14 @@
     private async Task LoadAsync()
     {
         _accounts = await Accounts.GetAccountsAsync(User);
-        _older = Accounts.SitesWithoutAccounts;
+        _blocking = await Accounts.GetBlockingSitesAsync();
     }
 
     private static RenderFragment Status(AccountSummary account) =>
         account.Clashes ? @<span class="badge badge-error">name clash</span>
         : account.IsDisabled ? @<span class="badge">disabled</span>
+        : account.HasPassword && account.LinkExpiresAtUtc is { } until
+            ? @<span class="badge badge-ok" title="A reset link made on this site works until @until.ToString("yyyy-MM-dd HH:mm") UTC. Disabling the account, or its owner changing the password, cancels it.">active, reset link out</span>
         : account.HasPassword ? @<span class="badge badge-ok">active</span>
         : account.LinkExpiresAtUtc is { } expires
             ? @<span class="badge" title="The link expires @expires.ToString("yyyy-MM-dd HH:mm") UTC">no password yet</span>
@@ -295,7 +313,7 @@
                 await Accounts.SetDisabledAsync(User, id, _asked == Change.Disable);
                 break;
             case Change.Remove:
-                await Accounts.RemoveClashingAsync(User, id);
+                await Accounts.RemoveAsync(User, id);
                 break;
         }
         _asked = null;

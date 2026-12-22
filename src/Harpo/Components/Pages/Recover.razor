@@ -20,6 +20,14 @@
         <p class="muted small">Now remove <code>Auth__RecoverAdmin</code> from the configuration and restart Harpo.</p>
         <a class="btn btn-primary btn-block" href="/login">Sign in</a>
     }
+    else if (!Accounts.Enabled)
+    {
+        <p class="muted small">
+            Passwords are not kept in Harpo on this site, so there is nothing to recover here. Site administrators sign in
+            with the directory; <code>Auth__LocalAccounts</code> or <code>Auth__Mode</code> has to allow local accounts first.
+        </p>
+        <a class="btn btn-ghost btn-block" href="/login">Back to sign-in</a>
+    }
     else if (!SetUp.CanRecover)
     {
         <p class="muted small">

@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222050840_AddAccountNotices";
+    public override string LastMigrationId => "20261222054226_AddAccountNotices";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -99,6 +99,10 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("ExpiresAtUtc")
                     .HasColumnType("TEXT");
 
+                b.Property<string>("PasswordStamp")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
                 b.HasKey("Id");
 
                 b.HasIndex("AccountId");
@@ -110,6 +114,9 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid>("AccountId")
                     .HasColumnType("TEXT");
 
                 b.Property<bool>("IsDeleted")
@@ -136,6 +143,8 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT");
 
                 b.HasKey("Id");
+
+                b.HasIndex("AccountId");
 
                 b.HasIndex("OriginSiteId", "OriginSeq");
 

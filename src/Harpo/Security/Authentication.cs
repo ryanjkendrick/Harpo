@@ -6,9 +6,6 @@ namespace Harpo.Security;
 /// <param name="CredentialStamp">For a local account, which version of its password was used; see <see cref="Harpo.Data.UserSession.CredentialStamp"/>.</param>
 public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "");
 
-/// <summary>A session that must end, and why (one of the <see cref="Harpo.Services.EndedSessions"/> constants).</summary>
-public sealed record OutdatedSession(Harpo.Data.UserSession Session, string Reason);
-
 /// <summary>Thrown when the directory itself is unreachable (as opposed to bad credentials).</summary>
 public sealed class AuthenticationUnavailableException : Exception
 {
@@ -72,16 +69,6 @@ public interface IAccountStatus
     /// Directory trouble is reported as <see cref="DirectoryAccountStatus.Unavailable"/>, not thrown.
     /// </summary>
     Task<RevalidationResult> RevalidateAsync(string username, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Which of these sessions no longer match what Harpo itself stores about
-    /// their account. Asked at every sweep, unlike <see cref="RevalidateAsync"/>:
-    /// it costs no question to a directory, and it is how a change made on another
-    /// site takes effect here soon after it arrives.
-    /// </summary>
-    Task<IReadOnlyList<OutdatedSession>> FindOutdatedAsync(
-        IReadOnlyList<Harpo.Data.UserSession> sessions, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<OutdatedSession>>([]);
 }
 
 /// <summary>An account as the directory describes it.</summary>

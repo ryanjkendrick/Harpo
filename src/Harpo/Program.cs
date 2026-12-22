@@ -86,7 +86,7 @@ else if (signInMethods is { Directory: true, LocalAccounts: true })
 {
     builder.Services.AddSingleton<LocalAuthenticator>();
     builder.Services.AddSingleton<LdapAuthenticator>();
-    AddSignInMethod<DirectoryAndLocalAuthenticator>();
+    AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
 }
 else if (signInMethods.LocalAccounts)
 {
@@ -214,6 +214,9 @@ await Purging.FinishAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(),
     app.Services.GetRequiredService<DatabaseScrubber>(),
     app.Logger);
+
+// Before the first request: how people sign in may have been changed since the last start.
+await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
 
 // Server-level icon catalogue: import whatever the admin mounted into the icons folder.
 await app.Services.GetRequiredService<IconService>().ImportFromDirectoryAsync();

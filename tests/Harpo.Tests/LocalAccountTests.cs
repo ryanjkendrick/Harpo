@@ -12,7 +12,42 @@ using Microsoft.Extensions.Options;
 
 namespace Harpo.Tests;
 
-/// <summary>A site whose people sign in with accounts kept in Harpo, wired as Program.cs does.</summary>
+/// <summary>A directory with "bob" in it, able to do all that LDAP does, and to be down.</summary>
+public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
+{
+    private readonly DevAuthenticator _inner;
+
+    public DevAuthOptions Users { get; } = new()
+    {
+        DevUsers = { new DevAuthOptions.DevUser { Username = "bob", Password = "bob", DisplayName = "Bob of the directory" } },
+    };
+
+    public FakeDirectory() => _inner = new DevAuthenticator(Options.Create(Users));
+
+    public bool Down { get; set; }
+    public List<string> Asked { get; } = [];
+
+    private bool Ask(string username)
+    {
+        Asked.Add(username);
+        return !Down;
+    }
+
+    public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
+        Ask(username) ? _inner.AuthenticateAsync(username.Split('\\')[^1].Split('@')[0], password, ct)
+            : throw new AuthenticationUnavailableException("The directory is down.");
+
+    public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct) =>
+        Ask(username) ? _inner.RevalidateAsync(username, ct) : Task.FromResult(RevalidationResult.Unknown);
+
+    public Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct) =>
+        Ask(username) ? _inner.LookupAccountAsync(username, ct) : Task.FromResult(DirectoryLookup.Unavailable);
+
+    public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken ct) =>
+        Down ? Task.FromResult(DirectorySearchResult.Unavailable) : _inner.SearchAccountsAsync(term, limit, ct);
+}
+
+/// <summary>A site wired as Program.cs does: accounts kept in Harpo, a directory, or both.</summary>
 public sealed class LocalSite : IDisposable
 {
     public const string Password = "correct horse battery";
@@ -21,7 +56,6 @@ public sealed class LocalSite : IDisposable
     public TestSite Site { get; }
     public SignInMethods Methods { get; }
     public LocalPasswords Passwords { get; }
-    public LocalAuthenticator Local { get; }
     public ReplicationStatusTracker Tracker { get; } = new();
     public ReplicationOptions Replication { get; } = new() { Key = "test-key" };
     public LoginThrottle Throttle { get; }
@@ -31,23 +65,30 @@ public sealed class LocalSite : IDisposable
     public SignInService SignIn { get; }
     public string RecoverAdmin { get; set; } = "";
 
-    public LocalSite(string siteId = "hq", ManualTime? time = null, IDirectory? alsoDirectory = null, string masterKey = TestSite.MasterKey)
+    public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
+        string? databasePath = null, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
-        Site = new TestSite(siteId, time, masterKey);
-        Methods = new SignInMethods(Directory: alsoDirectory is not null, LocalAccounts: true);
+        Site = new TestSite(siteId, time, databasePath: databasePath, interceptors: interceptors);
+        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts);
         Passwords = new LocalPasswords(Site.Crypto, Options.Create(new LocalPasswordOptions()));
-        Local = new LocalAuthenticator(Site.Db, Passwords);
+        var local = new LocalAuthenticator(Site.Db, Passwords);
+        var combined = directory is null ? null : new DirectoryAndLocalAuthenticator<FakeDirectory>(local, directory);
+        IAuthenticator authenticator = directory is null ? local : localAccounts ? combined! : directory;
         Throttle = new LoginThrottle(Options.Create(new LoginThrottleOptions { MaxFailuresPerAccount = 3, MaxFailuresPerIp = 6 }),
             Site.Time, NullLogger<LoginThrottle>.Instance);
-        Sessions = new SessionService(Site.Db, Local, Options.Create(Site.SessionOptions), Site.Time, NullLogger<SessionService>.Instance);
+        Sessions = SessionsWith((IAccountStatus)authenticator, Methods);
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
-        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, Local);
-        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, Throttle, alsoDirectory ?? Local, Tracker,
-            Site.Time, NullLogger<AccountService>.Instance);
+        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
+        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, Throttle, (IDirectory)authenticator, Tracker,
+            Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        SignIn = new SignInService(Local, Throttle, Sessions, signInAudit, NullLogger<SignInService>.Instance);
+        SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, NullLogger<SignInService>.Instance);
     }
+
+    /// <summary>The sessions of this site as seen after a restart with other settings.</summary>
+    public SessionService SessionsWith(IAccountStatus accounts, SignInMethods methods) => new(
+        Site.Db, accounts, methods, Options.Create(Site.SessionOptions), Site.Time, NullLogger<SessionService>.Instance);
 
     /// <summary>As after a restart: codes and "already done" are kept in memory only.</summary>
     public SetupService NewSetup(ILogger<SetupService>? logger = null) => new(
@@ -167,6 +208,8 @@ public class LocalPasswordsTests
     [InlineData("correct horse battery")]
     [InlineData("nothing but lower case")]
     [InlineData("Tr7$kQ9!mZ2@wX5")]
+    [InlineData("dragon under a winter moon")]
+    [InlineData("jsmith likes long walks")]
     public void Good_passwords_need_no_symbols(string password) => Assert.Null(_passwords.Problem(password, "jsmith"));
 
     [Theory]
@@ -179,6 +222,12 @@ public class LocalPasswordsTests
     [InlineData("abcabcabcabcabcabc")]
     [InlineData("jsmithjsmith2026")]
     [InlineData("harpo-harpo-harpo")]
+    [InlineData("abcdefghijklmnop")]
+    [InlineData("123456789abcdef")]
+    [InlineData("passwordpassword1")]
+    [InlineData("letmeinletmein1")]
+    [InlineData("mypassword12345")]
+    [InlineData("Summer2026Summer2026!")]
     public void Short_or_predictable_ones_are_refused(string password) => Assert.NotNull(_passwords.Problem(password, "jsmith"));
 
     [Fact]
@@ -188,6 +237,17 @@ public class LocalPasswordsTests
         Assert.NotNull(_passwords.Problem(endless, "jsmith"));
         Assert.False(_passwords.Verify(_passwords.Protect(endless), endless));
     }
+
+    [Theory]
+    [InlineData("asdfqwer")]
+    [InlineData("summer26")]
+    [InlineData("jsmith99")]
+    [InlineData("87654321")]
+    public void Predictable_short_ones_are_refused_where_eight_characters_do(string password) =>
+        Assert.NotNull(With(8).Problem(password, "jsmith"));
+
+    [Fact]
+    public void Eight_random_characters_do_where_that_is_the_minimum() => Assert.Null(With(8).Problem("Tr7$kQ9!", "jsmith"));
 
     [Theory]
     [InlineData(8, 8)]
@@ -359,6 +419,41 @@ public class SetupTests : IDisposable
     }
 
     [Fact]
+    public async Task Recovery_makes_links_for_the_account_worthless()
+    {
+        var ada = await _site.SetUpAsync();
+        await _site.AddAsync(ada, "mallory", siteAdmin: true);
+        var mallory = (await _site.TrySignInAsync("mallory"))!;
+        var adaId = (await _site.Accounts.GetAccountsAsync(mallory)).Single(a => a.Username == "ada").Id;
+        var link = await _site.Accounts.CreateLinkAsync(mallory, adaId);
+        _site.RecoverAdmin = "ada";
+        var setup = _site.NewSetup();
+        await setup.RecoverAsync(setup.RecoveryCode, "another good password", null);
+        await Assert.ThrowsAsync<VaultValidationException>(() => _site.Accounts.UseLinkAsync(link.Secret, "a third good password", null));
+    }
+
+    [Fact]
+    public async Task Failed_sign_ins_with_no_name_do_not_close_setup_for_others()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            await _site.SignIn.WithPasswordAsync("@x", "wrong", IPAddress.Parse("198.51.100.1"), default);
+        }
+        Assert.NotNull(await _site.SetUpAsync());
+    }
+
+    [Fact]
+    public async Task A_site_left_without_an_admin_is_noticed()
+    {
+        Assert.False(await _site.NewSetup().LacksAdminAsync()); // empty: that is setup's business
+        var admin = TestSite.User("root", siteAdmin: true);
+        await _site.AddAsync(admin, "bob");
+        Assert.True(await _site.NewSetup().LacksAdminAsync());
+        await _site.AddAsync(admin, "ada", siteAdmin: true);
+        Assert.False(await _site.NewSetup().LacksAdminAsync());
+    }
+
+    [Fact]
     public async Task Recovery_is_off_unless_asked_for_and_needs_an_existing_account()
     {
         await _site.SetUpAsync();
@@ -521,14 +616,14 @@ public class LocalAccountTests : IDisposable
         var ada = await _site.SetUpAsync();
         var id = await _site.AddAsync(ada, "bob");
         var bob = (await _site.TrySignInAsync("bob"))!;
-        Assert.Null((await _site.Accounts.GetMineAsync(bob))!.Notice);
+        Assert.Empty((await _site.Accounts.GetMineAsync(bob))!.Notices);
 
         var link = await _site.Accounts.CreateLinkAsync(ada, id);
         Assert.Equal(_site.Site.Time.GetUtcNow().UtcDateTime.AddDays(1), link.ExpiresAtUtc);
         Assert.True(await _site.IsLiveAsync(bob));
         Assert.NotNull(await _site.TrySignInAsync("bob"));
         // Told even before it is used, and even if it never is.
-        var notice = (await _site.Accounts.GetMineAsync(bob))!.Notice!;
+        var notice = Assert.Single((await _site.Accounts.GetMineAsync(bob))!.Unread);
         Assert.Equal(("ada", false), (notice.LinkMadeBy, notice.Seen));
 
         await _site.Accounts.UseLinkAsync(link.Secret, Other, null);
@@ -536,13 +631,15 @@ public class LocalAccountTests : IDisposable
         Assert.Null(await _site.TrySignInAsync("bob"));
         bob = (await _site.TrySignInAsync("bob", Other))!;
         var mine = (await _site.Accounts.GetMineAsync(bob))!;
-        Assert.Equal(("a link made by ada", false), (mine.PasswordSetBy, mine.Notice!.Seen));
+        Assert.Equal("a link made by ada", mine.PasswordSetBy);
+        Assert.Single(mine.Unread);
 
-        await _site.Accounts.DismissNoticeAsync(bob);
-        Assert.True((await _site.Accounts.GetMineAsync(bob))!.Notice!.Seen);
-        _site.Site.Time.Advance(TimeSpan.FromMinutes(1));
+        // Another link is made after the page was drawn: only the one shown is marked as read.
         await _site.Accounts.CreateLinkAsync(ada, id);
-        Assert.False((await _site.Accounts.GetMineAsync(bob))!.Notice!.Seen);
+        await _site.Accounts.DismissNoticesAsync(bob, [notice.Id]);
+        mine = (await _site.Accounts.GetMineAsync(bob))!;
+        Assert.Equal(2, mine.Notices.Count);
+        Assert.NotEqual(notice.Id, Assert.Single(mine.Unread).Id);
     }
 
     [Fact]
@@ -644,7 +741,7 @@ public class LocalAccountTests : IDisposable
         [
             u => _site.Accounts.GetAccountsAsync(u), u => _site.Accounts.CreateAsync(u, "eve", "", true),
             u => _site.Accounts.CreateLinkAsync(u, id), u => _site.Accounts.SetDisabledAsync(u, id, true),
-            u => _site.Accounts.SetSiteAdminAsync(u, id, true), u => _site.Accounts.RemoveClashingAsync(u, id),
+            u => _site.Accounts.SetSiteAdminAsync(u, id, true), u => _site.Accounts.RemoveAsync(u, id), u => _site.Accounts.GetElsewhereAsync(u),
         ];
         foreach (var action in all)
         {
@@ -686,7 +783,120 @@ public class LocalAccountTests : IDisposable
         var id = await _site.AddAsync(ada, "bob");
         await _site.Accounts.SetDisabledAsync(ada, id, true);
         Assert.Contains("already an account", await RefusedAsync(() => _site.Accounts.CreateAsync(ada, "BOB", "", false)));
-        Assert.Contains("Disable this one", await RefusedAsync(() => _site.Accounts.RemoveClashingAsync(ada, id)));
+    }
+
+    [Fact]
+    public async Task An_account_is_removed_only_when_disabled_and_nothing_belongs_to_its_name()
+    {
+        var ada = await _site.SetUpAsync();
+        var id = await _site.AddAsync(ada, "bob");
+        var bob = (await _site.TrySignInAsync("bob"))!;
+        var group = await _site.Groups.CreateGroupAsync(bob, "Bob's", "");
+        Assert.Contains("Disable the account first", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
+        await _site.Accounts.SetDisabledAsync(ada, id, true);
+        Assert.Contains("still has 1 group membership", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
+
+        // In the bin it can still be restored, with bob in it.
+        await _site.Groups.DeleteGroupAsync(ada, group.Id);
+        Assert.Contains("still has 1 group membership", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
+
+        var typo = await _site.AddAsync(ada, "bobb");
+        await _site.Accounts.SetDisabledAsync(ada, typo, true);
+        await _site.Accounts.RemoveAsync(ada, typo);
+        Assert.Equal((AuditActions.AccountRemove, "bobb"), ((await _site.AuditAsync())[^1].Action, (await _site.AuditAsync())[^1].Target));
+        Assert.Null(await _site.TrySignInAsync("bobb"));
+        await _site.Accounts.CreateAsync(ada, "bobb", "Someone new", false);
+        Assert.Null(await _site.TrySignInAsync("bobb"));
+    }
+
+    [Fact]
+    public async Task Changing_the_password_makes_an_unused_reset_link_worthless()
+    {
+        var ada = await _site.SetUpAsync();
+        var id = await _site.AddAsync(ada, "bob");
+        var bob = (await _site.TrySignInAsync("bob"))!;
+        var link = await _site.Accounts.CreateLinkAsync(ada, id);
+        Assert.NotNull((await GetAsync(ada, "bob")).LinkExpiresAtUtc);
+
+        await _site.Accounts.ChangePasswordAsync(bob, LocalSite.Password, Other, null);
+
+        Assert.Null((await GetAsync(ada, "bob")).LinkExpiresAtUtc);
+        await RefusedAsync(() => _site.Accounts.UseLinkAsync(link.Secret, "yet another passphrase", null));
+        Assert.NotNull(await _site.TrySignInAsync("bob", Other));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Links_an_admin_made_for_others_end_with_their_being_one(bool disable)
+    {
+        var ada = await _site.SetUpAsync();
+        var id = await _site.AddAsync(ada, "mallory", siteAdmin: true);
+        var mallory = (await _site.TrySignInAsync("mallory"))!;
+        var link = await _site.Accounts.CreateAsync(mallory, "eve", "", siteAdmin: true);
+        await (disable ? _site.Accounts.SetDisabledAsync(ada, id, true) : _site.Accounts.SetSiteAdminAsync(ada, id, false));
+        await RefusedAsync(() => _site.Accounts.UseLinkAsync(link.Secret, Other, null));
+        await (disable ? _site.Accounts.SetDisabledAsync(ada, id, false) : _site.Accounts.SetSiteAdminAsync(ada, id, true));
+        await RefusedAsync(() => _site.Accounts.UseLinkAsync(link.Secret, Other, null));
+    }
+
+    [Fact]
+    public async Task Names_that_are_no_account_block_neither_links_nor_each_other()
+    {
+        var ada = await _site.SetUpAsync();
+        var link = await _site.Accounts.CreateAsync(ada, "bob", "", false);
+        foreach (var name in new[] { "@x", "", "CORP\\", "@y", " " })
+        {
+            await _site.SignIn.WithPasswordAsync(name, "wrong", IPAddress.Parse("198.51.100.1"), default);
+        }
+        await _site.Accounts.UseLinkAsync(link.Secret, Other, LocalSite.Address);
+        // The address that sent them is still limited.
+        await _site.SignIn.WithPasswordAsync("@z", "wrong", IPAddress.Parse("198.51.100.1"), default);
+        Assert.StartsWith("Too many", await RefusedAsync(() => _site.Accounts.UseLinkAsync("x", Other, "198.51.100.1")));
+    }
+
+    [Theory]
+    [InlineData("disable")]
+    [InlineData("reset")]
+    [InlineData("promote")]
+    public async Task A_change_during_a_sign_in_leaves_no_session(string change)
+    {
+        var ada = await _site.SetUpAsync();
+        var id = await _site.AddAsync(ada, "bob");
+        var stamp = (await new LocalAuthenticator(_site.Site.Db, _site.Passwords).FindAsync("bob", default))!.Stamp;
+        var vouchedFor = new AuthResult("bob", "bob", false, stamp); // the password has just been found right
+        await (change switch
+        {
+            "disable" => _site.Accounts.SetDisabledAsync(ada, id, true),
+            "promote" => _site.Accounts.SetSiteAdminAsync(ada, id, true),
+            _ => _site.Accounts.UseLinkAsync((await _site.Accounts.CreateLinkAsync(ada, id)).Secret, Other, null),
+        });
+        await Assert.ThrowsAsync<SessionRefusedException>(() => _site.Sessions.CreateAsync(vouchedFor));
+    }
+
+    [Fact]
+    public async Task A_sweep_that_overlaps_a_password_change_spares_the_session_that_made_it()
+    {
+        var hook = new CommandHook();
+        var path = Path.Combine(Path.GetTempPath(), $"harpo-sweep-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var file = new LocalSite(databasePath: path, interceptors: hook);
+            var ada = await file.SetUpAsync();
+            // Between the sweep's reading the sessions and its reading the accounts.
+            hook.Before(sql => sql.Contains("FROM \"Accounts\""),
+                () => file.Accounts.ChangePasswordAsync(ada, LocalSite.Password, Other, null));
+            await file.Sessions.EndOutdatedAsync();
+            Assert.True(await file.IsLiveAsync(ada));
+            Assert.NotNull(await file.TrySignInAsync("ada", Other)); // the change did happen
+        }
+        finally
+        {
+            foreach (var left in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + "*"))
+            {
+                File.Delete(left);
+            }
+        }
     }
 
     [Fact]
@@ -710,10 +920,25 @@ public class LocalAccountTests : IDisposable
     {
         var ada = await _site.SetUpAsync();
         _site.Tracker.NoteSite("branch", knowsAccounts: false);
-        Assert.Equal(["branch"], _site.Accounts.SitesWithoutAccounts);
+        Assert.Equal([new BlockingSite("branch", IsOlder: true)], await _site.Accounts.GetBlockingSitesAsync());
         Assert.StartsWith("Upgrade branch first.", await RefusedAsync(() => _site.Accounts.CreateAsync(ada, "bob", "", false)));
 
         _site.Tracker.NoteSite("branch", knowsAccounts: true);
+        await _site.Accounts.CreateAsync(ada, "bob", "", false);
+    }
+
+    [Fact]
+    public async Task A_peer_that_is_down_counts_as_it_was_last_seen()
+    {
+        var ada = await _site.SetUpAsync();
+        _site.Replication.Peers.Add(new ReplicationOptions.Peer { Name = "branch", Url = "http://branch" });
+        Assert.Contains("never heard from the peer 'branch'", await RefusedAsync(() => _site.Accounts.CreateAsync(ada, "bob", "", false)));
+
+        await _site.Site.Engine.RememberPeerAsync("branch", knowsAccounts: false);
+        Assert.Equal([new BlockingSite("branch", IsOlder: true)], await _site.Accounts.GetBlockingSitesAsync());
+
+        await _site.Site.Engine.RememberPeerAsync("branch", knowsAccounts: true);
+        Assert.Empty(await _site.Accounts.GetBlockingSitesAsync());
         await _site.Accounts.CreateAsync(ada, "bob", "", false);
     }
 
@@ -754,7 +979,7 @@ public class LocalAccountTests : IDisposable
         var passwords = new LocalPasswords(site.Crypto, Options.Create(new LocalPasswordOptions()));
         var accounts = new AccountService(site.Db, new SignInMethods(true, false), passwords, site.Sessions, site.Audit,
             new LoginThrottle(Options.Create(new LoginThrottleOptions()), site.Time, NullLogger<LoginThrottle>.Instance),
-            site.Directory, tracker, site.Time, NullLogger<AccountService>.Instance);
+            site.Directory, tracker, Options.Create(new ReplicationOptions()), site.Time, NullLogger<AccountService>.Instance);
         var admin = TestSite.User("root", siteAdmin: true);
         Assert.Contains("switched off", await RefusedAsync(() => accounts.CreateAsync(admin, "bob", "", false)));
         Assert.Contains("switched off", await RefusedAsync(() => accounts.UseLinkAsync("x", Other, null)));
@@ -839,6 +1064,55 @@ public class LocalAccountSitesTests : IDisposable
     }
 
     [Fact]
+    public async Task An_unused_invitation_from_one_site_is_void_once_the_other_sites_was_used()
+    {
+        var ada = await _hq.SetUpAsync();
+        var used = await _hq.Accounts.CreateAsync(ada, "bob", "", false);
+        await SyncAsync();
+        var there = (await _branch.TrySignInAsync("ada"))!;
+        var id = (await _branch.Accounts.GetAccountsAsync(there)).Single(a => a.Username == "bob").Id;
+        var unused = await _branch.Accounts.CreateLinkAsync(there, id);
+        await _hq.Accounts.UseLinkAsync(used.Secret, LocalSite.Password, null);
+        await SyncAsync();
+        await Assert.ThrowsAsync<VaultValidationException>(() => _branch.Accounts.UseLinkAsync(unused.Secret, Other, null));
+    }
+
+    [Fact]
+    public async Task A_link_is_void_once_another_site_has_disabled_the_admin_who_made_it()
+    {
+        var ada = await _hq.SetUpAsync();
+        var id = await _hq.AddAsync(ada, "mallory", siteAdmin: true);
+        await SyncAsync();
+        var link = await _branch.Accounts.CreateAsync((await _branch.TrySignInAsync("mallory"))!, "eve", "", siteAdmin: true);
+        await _hq.Accounts.SetDisabledAsync(ada, id, true);
+        await SyncAsync();
+        await Assert.ThrowsAsync<VaultValidationException>(() => _branch.Accounts.UseLinkAsync(link.Secret, Other, null));
+    }
+
+    [Fact]
+    public async Task Disabling_wins_over_an_earlier_change_from_a_site_whose_clock_is_ahead()
+    {
+        var ahead = new ManualTime();
+        ahead.Advance(TimeSpan.FromMinutes(2));
+        using var fast = new LocalSite("fast", ahead);
+        using var slow = new LocalSite("slow", _clock);
+        var ada = await fast.SetUpAsync();
+        var id = await fast.AddAsync(ada, "bob");
+        await fast.Accounts.SetDisabledAsync(ada, id, true);
+        await fast.Accounts.SetDisabledAsync(ada, id, false);
+        await slow.Site.PullFromAsync(fast.Site);
+        ahead.Advance(TimeSpan.FromMinutes(1));
+        _clock.Advance(TimeSpan.FromMinutes(1));
+
+        await slow.Accounts.SetDisabledAsync((await slow.TrySignInAsync("ada"))!, id, true);
+        await fast.Site.PullFromAsync(slow.Site);
+        await slow.Site.PullFromAsync(fast.Site);
+
+        Assert.Null(await fast.TrySignInAsync("bob"));
+        Assert.Null(await slow.TrySignInAsync("bob"));
+    }
+
+    [Fact]
     public async Task A_link_stops_working_once_the_other_sites_disabling_arrives()
     {
         var ada = await _hq.SetUpAsync();
@@ -873,7 +1147,7 @@ public class LocalAccountSitesTests : IDisposable
         Assert.Equal([true, true], clashing.Select(a => a.Clashes));
         await Assert.ThrowsAsync<VaultValidationException>(() => _hq.Accounts.CreateLinkAsync(ada, clashing[0].Id));
 
-        await _hq.Accounts.RemoveClashingAsync(ada, clashing[0].Id); // the older one, made here
+        await _hq.Accounts.RemoveAsync(ada, clashing[0].Id); // the older one, made here
         await SyncAsync();
         _clock.Advance(TimeSpan.FromMinutes(20)); // the refusals above count towards the sign-in limit
         foreach (var site in new[] { _hq, _branch })
@@ -909,10 +1183,17 @@ public class LocalAccountSitesTests : IDisposable
         await _hq.Accounts.CreateLinkAsync(ada, id);
         await SyncAsync();
         var bob = (await _branch.TrySignInAsync("bob"))!;
-        Assert.False((await _branch.Accounts.GetMineAsync(bob))!.Notice!.Seen);
-        await _branch.Accounts.DismissNoticeAsync(bob);
+        var shown = Assert.Single((await _branch.Accounts.GetMineAsync(bob))!.Unread);
+        await _hq.Accounts.CreateLinkAsync(ada, id); // branch has not heard of this one
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await _branch.Accounts.DismissNoticesAsync(bob, [shown.Id]);
         await SyncAsync();
-        Assert.True((await _hq.Accounts.GetMineAsync((await _hq.TrySignInAsync("bob"))!))!.Notice!.Seen);
+        foreach (var site in new[] { _hq, _branch })
+        {
+            var mine = (await site.Accounts.GetMineAsync((await site.TrySignInAsync("bob"))!))!;
+            Assert.NotEqual(shown.Id, Assert.Single(mine.Unread).Id);
+            Assert.Equal(2, mine.Notices.Count);
+        }
     }
 
     [Fact]
@@ -931,19 +1212,14 @@ public class LocalAccountSitesTests : IDisposable
     }
 }
 
-/// <summary>Local accounts next to a directory (alice, bob and carol).</summary>
+/// <summary>Local accounts next to a directory that has "bob", and sites that use only the directory.</summary>
 public class LocalAccountsBesideDirectoryTests : IDisposable
 {
-    private readonly SwitchableDirectory _directory;
+    private readonly FakeDirectory _directory = new();
     private readonly LocalSite _site;
     private readonly UserContext _admin = TestSite.User("alice", siteAdmin: true);
 
-    public LocalAccountsBesideDirectoryTests()
-    {
-        var users = new DevAuthOptions { DevUsers = { new DevAuthOptions.DevUser { Username = "bob", Password = "bob" } } };
-        _directory = new SwitchableDirectory(new DevAuthenticator(Options.Create(users)));
-        _site = new LocalSite(alsoDirectory: _directory);
-    }
+    public LocalAccountsBesideDirectoryTests() => _site = new LocalSite(directory: _directory);
 
     public void Dispose() => _site.Dispose();
 
@@ -953,6 +1229,7 @@ public class LocalAccountsBesideDirectoryTests : IDisposable
         Assert.Equal(SetupState.Done, await _site.NewSetup().GetStateAsync());
         await _site.AddAsync(_admin, "emergency", siteAdmin: true);
         Assert.NotNull(await _site.TrySignInAsync("emergency"));
+        Assert.NotNull(await _site.TrySignInAsync("bob", "bob"));
     }
 
     [Fact]
@@ -973,17 +1250,128 @@ public class LocalAccountsBesideDirectoryTests : IDisposable
     [InlineData(false)]
     public async Task A_name_harpo_knows_is_refused_whether_or_not_the_directory_answers(bool answers)
     {
-        _directory.Unavailable = !answers;
+        _directory.Down = !answers;
         await _site.Site.Groups.CreateGroupAsync(TestSite.User("dave"), "Dave's", "");
         Assert.Contains("may belong to someone from the directory", (await Assert.ThrowsAsync<VaultValidationException>(
             () => _site.Accounts.CreateAsync(_admin, "dave", "", false, confirmNameInUse: true))).Message);
     }
 
     [Fact]
-    public async Task A_new_name_can_be_added_while_the_directory_is_down()
+    public async Task With_the_directory_down_local_accounts_can_be_added_sign_in_and_stay_signed_in()
     {
-        _directory.Unavailable = true;
+        _directory.Down = true;
         await _site.AddAsync(_admin, "emergency", siteAdmin: true);
-        Assert.NotNull(await _site.TrySignInAsync("emergency"));
+        var emergency = (await _site.TrySignInAsync("emergency"))!;
+        Assert.Equal("The directory is down.",
+            (await _site.SignIn.WithPasswordAsync("bob", "bob", IPAddress.Loopback, default)).Error);
+
+        for (var hour = 0; hour < 7; hour++) // past the grace a directory account gets
+        {
+            _site.Site.Time.Advance(TimeSpan.FromHours(1));
+            Assert.True(await _site.IsLiveAsync(emergency));
+            await _site.Sessions.RevalidateDueAsync();
+        }
+        Assert.True(await _site.IsLiveAsync(emergency));
+    }
+
+    [Theory]
+    [InlineData("ann")]
+    [InlineData("ANN")]
+    [InlineData("CORP\\ann")]
+    [InlineData("ann@corp.example.com")]
+    public async Task A_name_with_a_local_account_is_never_that_of_someone_in_the_directory(string typed)
+    {
+        await _site.AddAsync(_admin, "ann");
+        _directory.Users.DevUsers.Add(new DevAuthOptions.DevUser { Username = "ann", Password = "the directory's one" });
+        _directory.Asked.Clear();
+
+        Assert.Null(await _site.TrySignInAsync(typed, "the directory's one"));
+        if (typed.Equals("ann", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Empty(_directory.Asked); // that password did not even leave for the directory
+            Assert.NotNull(await _site.TrySignInAsync(typed));
+        }
+    }
+
+    [Fact]
+    public async Task Each_kind_of_account_is_re_checked_where_it_belongs()
+    {
+        await _site.AddAsync(_admin, "ann");
+        var ann = (await _site.TrySignInAsync("ann"))!;
+        var bob = (await _site.TrySignInAsync("bob", "bob"))!;
+        _directory.Users.DevUsers.Clear();
+        _directory.Asked.Clear();
+        _site.Site.Time.Advance(TimeSpan.FromMinutes(20));
+        await _site.Sessions.RevalidateDueAsync();
+        Assert.Equal(["bob"], _directory.Asked);
+        Assert.True(await _site.IsLiveAsync(ann));
+        Assert.False(await _site.IsLiveAsync(bob));
+    }
+
+    [Fact]
+    public async Task Members_are_found_in_both()
+    {
+        await _site.AddAsync(_admin, "bobby");
+        var group = await _site.Groups.CreateGroupAsync(_admin, "Network", "");
+        Assert.Equal(["bob", "bobby"],
+            (await _site.Groups.SearchAccountsAsync(_admin, group.Id, "bob")).Accounts.Select(a => a.Username).Order());
+        await _site.Groups.AddMemberAsync(_admin, group.Id, "bobby", "", GroupRole.Member);
+        await _site.Groups.AddMemberAsync(_admin, group.Id, "bob", "", GroupRole.Member);
+
+        _directory.Down = true;
+        var found = await _site.Groups.SearchAccountsAsync(_admin, group.Id, "bob");
+        Assert.True(found.Available);
+        Assert.Equal("bobby", Assert.Single(found.Accounts).Username);
+    }
+
+    [Fact]
+    public async Task Switching_local_accounts_off_ends_their_sessions_and_no_others()
+    {
+        await _site.AddAsync(_admin, "ann", siteAdmin: true);
+        var ann = (await _site.TrySignInAsync("ann"))!;
+        var bob = (await _site.TrySignInAsync("bob", "bob"))!;
+        var after = _site.SessionsWith(_directory, new SignInMethods(Directory: true, LocalAccounts: false));
+        Assert.Equal(1, await after.EndOutdatedAsync());
+        Assert.Equal((false, true), (await after.IsLiveAsync(ann.SessionId), await after.IsLiveAsync(bob.SessionId)));
+        Assert.Equal(EndedSessions.MethodOff, Assert.Single(after.TakeEnded()).Reason);
+    }
+
+    [Fact]
+    public async Task Switching_the_directory_off_ends_its_sessions_and_no_others()
+    {
+        await _site.AddAsync(_admin, "ann");
+        var ann = (await _site.TrySignInAsync("ann"))!;
+        var bob = (await _site.TrySignInAsync("bob", "bob"))!;
+        var after = _site.SessionsWith(_directory, new SignInMethods(Directory: false, LocalAccounts: true));
+        Assert.Equal(1, await after.EndOutdatedAsync());
+        Assert.Equal((true, false), (await after.IsLiveAsync(ann.SessionId), await after.IsLiveAsync(bob.SessionId)));
+    }
+
+    [Fact]
+    public async Task Where_only_the_directory_is_used_nobody_gets_the_name_of_another_sites_account()
+    {
+        using var branch = new LocalSite("branch");
+        var ada = await branch.SetUpAsync();
+        await branch.AddAsync(ada, "bob");
+        await branch.Groups.EnsurePersonalVaultAsync((await branch.TrySignInAsync("bob"))!);
+
+        using var hq = new LocalSite("hq", directory: _directory, localAccounts: false);
+        var before = (await hq.TrySignInAsync("bob", "bob"))!; // the branch's bob has not arrived yet
+        await hq.Site.PullFromAsync(branch.Site);
+
+        await hq.Sessions.EndOutdatedAsync();
+        Assert.False(await hq.IsLiveAsync(before));
+        var refused = await hq.SignIn.WithPasswordAsync("bob", "bob", IPAddress.Loopback, default);
+        Assert.Null(refused.Principal);
+        Assert.Contains("another person's", refused.Error);
+        Assert.Null(await hq.TrySignInAsync("bob")); // nor does the branch's password work here
+        var elsewhere = await hq.Accounts.GetElsewhereAsync(_admin);
+        Assert.Equal(["ada", "bob"], elsewhere.Usernames);
+        Assert.Equal(["bob"], elsewhere.RefusedHere);
+
+        // Settled where the account is, and not before the vault is dealt with.
+        var id = (await branch.Accounts.GetAccountsAsync(ada)).Single(a => a.Username == "bob").Id;
+        await branch.Accounts.SetDisabledAsync(ada, id, true);
+        Assert.Contains("a personal vault", (await Assert.ThrowsAsync<VaultValidationException>(() => branch.Accounts.RemoveAsync(ada, id))).Message);
     }
 }

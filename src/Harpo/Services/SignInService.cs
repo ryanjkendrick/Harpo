@@ -62,8 +62,20 @@ public sealed class SignInService
             await _audit.FailedAsync(username, address, blocks);
             return SignInOutcome.Refused("Invalid username or password.");
         }
-        _throttle.RecordSuccess(username);
-        return new SignInOutcome(await SignInAsync(result), null);
+        try
+        {
+            var principal = await SignInAsync(result);
+            _throttle.RecordSuccess(username);
+            return new SignInOutcome(principal, null);
+        }
+        catch (SessionRefusedException ex)
+        {
+            // The password was right, so this does not count towards the limits.
+            await _audit.RefusedAsync(result.Username, ex.Reason);
+            return SignInOutcome.Refused(ex.Reason == EndedSessions.NameTaken
+                ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to sort it out."
+                : "Your account was changed just now. Try again.");
+        }
     }
 
     /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>

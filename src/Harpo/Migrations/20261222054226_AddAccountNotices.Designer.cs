@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261222050840_AddAccountNotices")]
+[Migration("20261222054226_AddAccountNotices")]
 partial class AddAccountNotices
 {
     /// <inheritdoc />
@@ -97,6 +97,10 @@ partial class AddAccountNotices
                 b.Property<DateTime>("ExpiresAtUtc")
                     .HasColumnType("TEXT");
 
+                b.Property<string>("PasswordStamp")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
                 b.HasKey("Id");
 
                 b.HasIndex("AccountId");
@@ -108,6 +112,9 @@ partial class AddAccountNotices
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid>("AccountId")
                     .HasColumnType("TEXT");
 
                 b.Property<bool>("IsDeleted")
@@ -134,6 +141,8 @@ partial class AddAccountNotices
                     .HasColumnType("TEXT");
 
                 b.HasKey("Id");
+
+                b.HasIndex("AccountId");
 
                 b.HasIndex("OriginSiteId", "OriginSeq");
 

@@ -164,7 +164,11 @@ public class HarpoDbContext : DbContext
 
         modelBuilder.Entity<SecondFactor>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
-        modelBuilder.Entity<AccountNotice>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+        modelBuilder.Entity<AccountNotice>(b =>
+        {
+            b.HasIndex(x => x.AccountId);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
 
         modelBuilder.Entity<AccountLink>(b => b.HasIndex(x => x.AccountId));
 
@@ -223,7 +227,7 @@ public class HarpoDbContext : DbContext
     {
         var rows = ChangeTracker.Entries()
             .Where(e => e.Entity is IReplicatedRow && e.State is EntityState.Added or EntityState.Modified)
-            .Select(e => (IReplicatedRow)e.Entity)
+            .Select(e => (Row: (IReplicatedRow)e.Entity, IsEdit: e.State == EntityState.Modified))
             .ToList();
         if (rows.Count == 0)
         {
@@ -238,11 +242,13 @@ public class HarpoDbContext : DbContext
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
-        foreach (var row in rows)
+        foreach (var (row, isEdit) in rows)
         {
             row.OriginSiteId = _siteId;
             row.OriginSeq = counter.NextSeq++;
-            row.UpdatedAtUtc = now;
+            // The newest row wins on every site, so an edit must be newer than what
+            // it replaces even if that came from a site whose clock is ahead.
+            row.UpdatedAtUtc = isEdit && row.UpdatedAtUtc >= now ? row.UpdatedAtUtc.AddTicks(1) : now;
         }
     }
 }

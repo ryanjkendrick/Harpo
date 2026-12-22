@@ -6,7 +6,7 @@
 {
     <div class="alert alert-warning reset-notice" role="status">
         <strong>@notice.LinkMadeBy</strong> made a link to reset your password on
-        @notice.LinkMadeAtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC. If you did not ask for one, find out why.
+        @notice.LinkMadeAtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC@(_more > 0 ? $", and {_more} more {(_more == 1 ? "was" : "were")} made before that" : ""). If you did not ask for one, find out why.
         <a href="/account">See your account</a>
     </div>
 }
@@ -15,6 +15,7 @@
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private AccountNotice? _notice;
+    private int _more;
 
     protected override async Task OnInitializedAsync()
     {
@@ -24,7 +25,8 @@
         }
         try
         {
-            _notice = (await Accounts.GetMineAsync(UserContext.FromPrincipal(user)))?.Notice is { Seen: false } unread ? unread : null;
+            var unread = (await Accounts.GetMineAsync(UserContext.FromPrincipal(user)))?.Unread.ToList() ?? [];
+            (_notice, _more) = (unread.FirstOrDefault(), unread.Count - 1);
         }
         catch (VaultAccessDeniedException)
         {

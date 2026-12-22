@@ -28,14 +28,23 @@
             <p class="muted password-set">
                 Set on @When(_mine.PasswordSetAtUtc)@(_mine.PasswordSetBy.Length > 0 ? $", with {_mine.PasswordSetBy}" : "").
             </p>
-            @if (_mine.Notice is { } notice)
+            @{
+                var unread = _mine.Unread.ToList();
+                var shown = unread.Count > 0 ? unread : _mine.Notices.Take(1).ToList();
+            }
+            @if (shown.Count > 0)
             {
-                <div class="alert @(notice.Seen ? "alert-quiet" : "alert-warning") reset-detail">
-                    <strong>@notice.LinkMadeBy</strong> made a link to reset your password on @When(notice.LinkMadeAtUtc).
-                    Whoever had it could sign in as you, your personal vault included. If you did not ask for it, find out why.
-                    @if (!notice.Seen)
+                <div class="alert @(unread.Count > 0 ? "alert-warning" : "alert-quiet") reset-detail">
+                    @foreach (var notice in shown)
                     {
-                        <EditForm Model="_nothing" OnSubmit="DismissAsync" FormName="dismiss-notice">
+                        <div><strong>@notice.LinkMadeBy</strong> made a link to reset your password on @When(notice.LinkMadeAtUtc).</div>
+                    }
+                    Whoever had it could sign in as you, your personal vault included. If you did not ask for it, find out why.
+                    Changing your password here makes any link that was not used worthless.
+                    @if (unread.Count > 0)
+                    {
+                        <EditForm Model="Read" OnSubmit="DismissAsync" FormName="dismiss-notice">
+                            <input type="hidden" name="Read.Shown" value="@string.Join(',', unread.Select(n => n.Id))" />
                             <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
                         </EditForm>
                     }
@@ -70,7 +79,8 @@
     [CascadingParameter] public HttpContext? HttpContext { get; set; }
     [SupplyParameterFromForm(FormName = "change-password")] private ChangeModel? Model { get; set; }
 
-    private readonly object _nothing = new();
+    [SupplyParameterFromForm(FormName = "dismiss-notice")] private ReadModel? Read { get; set; }
+
     private UserContext? _user;
     private MyAccount? _mine;
     private string? _error;
@@ -79,6 +89,7 @@
     protected override async Task OnInitializedAsync()
     {
         Model ??= new ChangeModel();
+        Read ??= new ReadModel();
         _user = UserContext.FromPrincipal((await AuthState).User);
         _mine = await Accounts.GetMineAsync(_user);
     }
@@ -102,11 +113,17 @@
 
     private async Task DismissAsync()
     {
-        await Accounts.DismissNoticeAsync(_user!);
+        var shown = Read!.Shown.Split(',').Select(id => Guid.TryParse(id, out var parsed) ? parsed : Guid.Empty).ToList();
+        await Accounts.DismissNoticesAsync(_user!, shown);
         _mine = await Accounts.GetMineAsync(_user!);
     }
 
     private static string When(DateTime utc) => utc.ToString("d MMMM yyyy 'at' HH:mm") + " UTC";
+
+    public sealed class ReadModel
+    {
+        public string Shown { get; set; } = "";
+    }
 
     public sealed class ChangeModel
     {

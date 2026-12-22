@@ -23,6 +23,7 @@ const SHOTS = process.env.HARPO_SHOTS; // a folder for screenshots of the new pa
 const FIRST = "correct horse battery";
 const SECOND = "a different passphrase";
 const THIRD = "yet another passphrase";
+const FOURTH = "the fourth one so far";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -150,8 +151,17 @@ async function takeLink(page) {
         await submit(ada, "form", admin);
         check("a wrong setup code is refused, and the password is not sent back", (await text(ada)).includes("That is not the code")
             && await ada.evaluate(() => document.querySelector('input[type="password"]').value === ""), await text(ada));
+        // Someone else posts failed sign-ins without a name, which used to block setup for everybody.
+        const form = await fetch(`${HQ}/setup`);
+        const token = (await form.text()).match(/name="__RequestVerificationToken" value="([^"]+)"/)[1];
+        for (let i = 0; i < 6; i++) {
+            await fetch(`${HQ}/login`, {
+                method: "POST", redirect: "manual", headers: { cookie: form.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") },
+                body: new URLSearchParams({ _handler: "login", __RequestVerificationToken: token, "Model.Username": "@x", "Model.Password": "x" }),
+            });
+        }
         await submit(ada, "form", { ...admin, Code: code });
-        check("the code from the log creates the first admin, signed in", at(ada) === "/" && (await text(ada, ".user-chip")) === "Ada Lovelace", ada.url());
+        check("the code from the log creates the first admin, signed in, whatever others post meanwhile", at(ada) === "/" && (await text(ada, ".user-chip")) === "Ada Lovelace", ada.url());
         await ada.goto(`${HQ}/setup`, { waitUntil: "networkidle2" });
         check("setup is closed afterwards", at(ada) !== "/setup", ada.url());
         await until("the account on branch", async () => new URL((await fetch(`${BRANCH}/setup`)).url).pathname === "/login");
@@ -227,15 +237,28 @@ async function takeLink(page) {
         await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
         check("using the link signs them out", at(bob) === "/login", bob.url());
 
+        await openAccounts(ada, HQ);
+        await change(ada, "bob", "Reset password");
+        const unused = await takeLink(ada);
+        await until("the link in the list", async () => (await statusOf(ada, "bob")) === "active, reset link out");
+        check("an unused reset link shows in the list", true);
         await signIn(bob, HQ, "bob", THIRD);
-        await until("bob on branch again", () => signIn(bobThere, BRANCH, "bob", THIRD), 15000).catch(() => { });
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        await submit(bob, ".account-form", { Current: THIRD, Password: FOURTH, Repeat: FOURTH });
+        await bobThere.goto(unused, { waitUntil: "networkidle2" }); // this tab still shows how the last link went
+        await bobThere.waitForSelector('input[name="Model.Password"]');
+        await until("the link to be read", () => !bobThere.url().includes("#"), 5000);
+        await submit(bobThere, "form", { Password: FIRST, Repeat: FIRST });
+        check("and is worthless once they change their password", (await text(bobThere)).includes("was replaced") || (await text(bobThere)).includes("has expired"), await text(bobThere));
+        await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" });
+        await until("bob on branch again", () => signIn(bobThere, BRANCH, "bob", FOURTH), 15000).catch(() => { });
         check("the new password works on both sites", at(bob) === "/" && at(bobThere) === "/");
         await change(ada, "bob", "Disable");
         await until("the disabled row", async () => (await statusOf(ada, "bob")) === "disabled");
         await shot(ada, "accounts");
         await until("both pages to close", () => at(bob) === "/login" && at(bobThere) === "/login", 75000).catch(() => { });
         check("disabling closes the open pages on both sites", at(bob) === "/login" && at(bobThere) === "/login", `${bob.url()} ${bobThere.url()}`);
-        check("a disabled account cannot sign in on either", !(await signIn(bob, HQ, "bob", THIRD)) && !(await signIn(bobThere, BRANCH, "bob", THIRD)));
+        check("a disabled account cannot sign in on either", !(await signIn(bob, HQ, "bob", FOURTH)) && !(await signIn(bobThere, BRANCH, "bob", FOURTH)));
 
         await change(ada, "ada", "Disable");
         await until("a refusal", async () => (await text(ada, ".modal-panel .alert-error")).includes("only site admin"), 5000).catch(() => { });

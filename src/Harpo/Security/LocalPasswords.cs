@@ -25,7 +25,13 @@ public sealed class LocalPasswords
     /// <summary>Long enough for any passphrase; without a limit, someone not signed in could make the server hash megabytes.</summary>
     public const int MaxLength = 256;
 
-    private const string KeyboardRows = "qwertyuiopasdfghjklzxcvbnm";
+    private static readonly string[] KeyboardRows = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "poiuytrewq", "lkjhgfdsa", "mnbvcxz"];
+
+    private static readonly string[] Predictable =
+    [
+        .. PasswordStrength.CommonWords, "harpo", "spring", "summer", "autumn", "winter", "january", "february", "march", "april",
+        "june", "july", "august", "september", "october", "november", "december", "monday", "friday", "company", "hello", "love",
+    ];
 
     private readonly PasswordHasher<Account> _hasher =
         new(Options.Create(new PasswordHasherOptions { IterationCount = Iterations }));
@@ -75,16 +81,71 @@ public sealed class LocalPasswords
         {
             return $"Use at most {MaxLength} characters.";
         }
-        var lower = password.ToLowerInvariant();
-        var rest = lower.Replace("harpo", "");
-        if (username.Length >= 3)
+        return Substance(password, username) < LocalPasswordOptions.LowestMinimum || PasswordStrength.Score(Unit(password)) < 2
+            ? "That password is too easy to guess. Avoid common passwords, patterns and your own username."
+            : null;
+    }
+
+    /// <summary>
+    /// How many characters are left once every predictable piece counts for two and a
+    /// repeat of one for nothing: well-known passwords, the username, runs like
+    /// "3456", "aaaa" and "asdf", and years. Knows the commonest only; it is not a
+    /// list of leaked passwords.
+    /// </summary>
+    internal static int Substance(string password, string username)
+    {
+        var text = password.ToLowerInvariant();
+        var words = Predictable.Append(username.ToLowerInvariant()).Where(w => w.Length >= 3).OrderByDescending(w => w.Length).ToList();
+        var seen = new HashSet<string>();
+        var count = 0;
+        for (var i = 0; i < text.Length;)
         {
-            rest = rest.Replace(username.ToLowerInvariant(), "");
+            var rest = text.AsSpan(i);
+            var length = 0;
+            foreach (var word in words)
+            {
+                if (rest.StartsWith(word, StringComparison.Ordinal))
+                {
+                    length = word.Length;
+                    break;
+                }
+            }
+            length = Math.Max(length, RunLength(rest));
+            if (length == 0 && rest.Length >= 4 && (rest.StartsWith("19") || rest.StartsWith("20"))
+                && char.IsAsciiDigit(rest[2]) && char.IsAsciiDigit(rest[3]))
+            {
+                length = 4;
+            }
+            count += length == 0 ? 1 : seen.Add(text.Substring(i, length)) ? 2 : 0;
+            i += Math.Max(length, 1);
         }
-        return rest.Length < LocalPasswordOptions.LowestMinimum
-            || KeyboardRows.Contains(lower) || PasswordStrength.Score(Unit(password)) < 2
-                ? "That password is too easy to guess. Avoid common passwords, patterns and your own username."
-                : null;
+        return count;
+    }
+
+    /// <summary>The length of the run the text starts with, if it is at least four characters: the same, counting up or down, or along the keyboard.</summary>
+    private static int RunLength(ReadOnlySpan<char> text)
+    {
+        var longest = 1;
+        foreach (var step in (ReadOnlySpan<int>)[-1, 0, 1])
+        {
+            var length = 1;
+            while (length < text.Length && text[length] - text[length - 1] == step)
+            {
+                length++;
+            }
+            longest = Math.Max(longest, length);
+        }
+        foreach (var row in KeyboardRows)
+        {
+            var length = 0;
+            var at = row.IndexOf(text[0]);
+            while (at >= 0 && length < text.Length && at + length < row.Length && text[length] == row[at + length])
+            {
+                length++;
+            }
+            longest = Math.Max(longest, length);
+        }
+        return longest >= 4 ? longest : 0;
     }
 
     /// <summary>"passwordpassword" is no harder to guess than "password": the shortest piece that, repeated, makes the whole.</summary>

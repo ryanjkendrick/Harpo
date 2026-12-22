@@ -126,6 +126,15 @@ public sealed class SignInAudit
         }
     }
 
+    /// <summary>The right password, but no session: see <see cref="SessionRefusedException"/>.</summary>
+    public async Task RefusedAsync(string username, string reason)
+    {
+        if (Enabled)
+        {
+            await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", reason, null, recordAs: username);
+        }
+    }
+
     /// <summary>Sessions Harpo ended by itself, as collected by <see cref="SessionService.TakeEnded"/>.</summary>
     public async Task SessionsEndedAsync(IEnumerable<EndedSessions> ended)
     {

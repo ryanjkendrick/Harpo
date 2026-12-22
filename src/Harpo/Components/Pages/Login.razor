@@ -73,6 +73,10 @@
         {
             return; // Only reachable during static server-side rendering.
         }
+        if (await Setup.GetStateAsync() != SetupState.Done)
+        {
+            return; // the redirect in OnInitializedAsync does not stop a posted form
+        }
 
         var outcome = await SignIn.WithPasswordAsync(
             Model!.Username, Model.Password, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);

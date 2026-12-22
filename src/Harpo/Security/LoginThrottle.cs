@@ -64,6 +64,10 @@ public class LoginThrottle
     private TimeSpan Lockout => TimeSpan.FromMinutes(Math.Max(1, _options.LockoutMinutes));
 
     /// <summary>Must be consulted before attempting authentication.</summary>
+    /// <remarks>
+    /// A name that comes down to nothing ("", "@x", "CORP\") is no account: it
+    /// neither counts nor blocks as one, or a few of them would block everybody.
+    /// </remarks>
     public LoginGate Check(string username, string? address)
     {
         if (!_options.Enabled)
@@ -74,7 +78,7 @@ public class LoginThrottle
         PruneIfDue(now);
 
         var retryAfter = TimeSpan.Zero;
-        if (_byAccount.TryGetValue(NormalizeUsername(username), out var account))
+        if (NormalizeUsername(username) is { Length: > 0 } name && _byAccount.TryGetValue(name, out var account))
         {
             retryAfter = Max(retryAfter, Remaining(account, now));
         }
@@ -85,6 +89,9 @@ public class LoginThrottle
         return retryAfter > TimeSpan.Zero ? new LoginGate(false, retryAfter) : new LoginGate(true, TimeSpan.Zero);
     }
 
+    /// <summary>For attempts that name no account: a setup code or a link.</summary>
+    public LoginGate Check(string? address) => Check("", address);
+
     /// <summary>Counts a failed attempt. Returns the blocks this attempt started — usually none.</summary>
     public IReadOnlyList<LoginBlock> RecordFailure(string username, string? address)
     {
@@ -93,7 +100,7 @@ public class LoginThrottle
             return [];
         }
         var started = new List<LoginBlock>();
-        if (Fail(_byAccount, NormalizeUsername(username), _options.MaxFailuresPerAccount, LoginBlock.Account))
+        if (NormalizeUsername(username) is { Length: > 0 } name && Fail(_byAccount, name, _options.MaxFailuresPerAccount, LoginBlock.Account))
         {
             started.Add(new LoginBlock(LoginBlock.Account, Lockout));
         }

@@ -28,7 +28,14 @@ const harpoReadLink = () => {
 };
 harpoReadLink();
 // Another link opened in the same tab changes only the part after the "#".
-window.addEventListener("hashchange", harpoReadLink);
+// Without the form (the page still shows how the last one went), start afresh.
+window.addEventListener("hashchange", () => {
+    if (document.getElementById("link-secret")) {
+        harpoReadLink();
+    } else if (location.pathname === "/choose-password" && location.hash.includes(":")) {
+        location.reload();
+    }
+});
 
 // Small per-browser preference store (e.g. password generator settings).
 window.harpoPrefsGet = (key) => {

@@ -136,8 +136,10 @@ public class SignInAuditTests : IDisposable
         }
 
         var events = await EventsAsync();
-        Assert.Equal(6, events.Count);
-        Assert.Equal(AuditActions.LoginBlocked, events[^1].Action);
+        // Blank is no account, so there is none to block (the address has a limit of its own).
+        var blocked = typed.Trim().Length > 0;
+        Assert.Equal(blocked ? 6 : 5, events.Count);
+        Assert.Equal(blocked ? AuditActions.LoginBlocked : AuditActions.LoginFailure, events[^1].Action);
         Assert.All(events, e =>
         {
             Assert.Equal(SignInAudit.UnknownAccount, e.Username);
@@ -383,7 +385,7 @@ public class SignInAuditTests : IDisposable
     public async Task An_unreachable_directory_is_recorded_whichever_check_ends_the_session(bool pageFirst)
     {
         var directory = new UnavailableDirectory();
-        var sessions = new SessionService(_site.Db, directory,
+        var sessions = new SessionService(_site.Db, directory, new SignInMethods(Directory: true, LocalAccounts: false),
             Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
             _site.Time, NullLogger<SessionService>.Instance);
         var id = await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
@@ -405,7 +407,7 @@ public class SignInAuditTests : IDisposable
     public async Task Sessions_whose_grace_ends_while_a_slow_directory_is_being_asked_are_all_reported()
     {
         var directory = new UnavailableDirectory();
-        var sessions = new SessionService(_site.Db, directory,
+        var sessions = new SessionService(_site.Db, directory, new SignInMethods(Directory: true, LocalAccounts: false),
             Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
             _site.Time, NullLogger<SessionService>.Instance);
         for (var i = 0; i < 20; i++)
@@ -440,7 +442,7 @@ public class SignInAuditTests : IDisposable
     public async Task A_directory_that_has_recovered_is_not_blamed_later()
     {
         var directory = new UnavailableDirectory();
-        var sessions = new SessionService(_site.Db, directory,
+        var sessions = new SessionService(_site.Db, directory, new SignInMethods(Directory: true, LocalAccounts: false),
             Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
             _site.Time, NullLogger<SessionService>.Instance);
         var id = await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
@@ -461,7 +463,7 @@ public class SignInAuditTests : IDisposable
     public async Task A_session_that_had_already_run_out_is_not_reported_when_the_sweep_finds_it(bool unavailable)
     {
         var directory = new UnavailableDirectory { Answer = unavailable ? RevalidationResult.Unavailable : RevalidationResult.Disabled };
-        var sessions = new SessionService(_site.Db, directory, Options.Create(new AuthSessionOptions()),
+        var sessions = new SessionService(_site.Db, directory, new SignInMethods(Directory: true, LocalAccounts: false), Options.Create(new AuthSessionOptions()),
             _site.Time, NullLogger<SessionService>.Instance);
         await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
         _site.Time.Advance(TimeSpan.FromHours(20));

@@ -84,16 +84,18 @@ public class SecondFactor : IReplicatedRow
 }
 
 /// <summary>
-/// The last reset link a site admin made for an account that already had a
+/// That a site admin made a reset link for an account that already had a
 /// password. With such a link the admin could sign in as that person, so the
-/// person is told. <see cref="Id"/> is the account's.
+/// person is told. One row for each link: reading about one on this site must not
+/// hide another made on a different site in the meantime.
 /// </summary>
 public class AccountNotice : IReplicatedRow
 {
     public Guid Id { get; set; }
+    public Guid AccountId { get; set; }
     public string LinkMadeBy { get; set; } = "";
     public DateTime LinkMadeAtUtc { get; set; }
-    /// <summary>Set once the person says they have read it. Their account page goes on showing it.</summary>
+    /// <summary>Set once the person says they have read it. Their account page goes on showing the latest.</summary>
     public bool Seen { get; set; }
 
     public string OriginSiteId { get; set; } = "";
@@ -111,6 +113,11 @@ public class AccountLink
     /// <summary>Hash of the link's secret; the secret itself is not stored.</summary>
     public string Id { get; set; } = "";
     public Guid AccountId { get; set; }
+    /// <summary>
+    /// The password the account had when the link was made (<see cref="Harpo.Security.LocalAccount.Stamp"/>;
+    /// empty if none). Once it has another one, however that came about, the link is void.
+    /// </summary>
+    public string PasswordStamp { get; set; } = "";
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAtUtc { get; set; }
     public DateTime ExpiresAtUtc { get; set; }

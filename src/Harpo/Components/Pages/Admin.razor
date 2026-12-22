@@ -82,6 +82,22 @@
     {
         <AccountsPanel User="_user" OnChanged="LoadAuditAsync" />
     }
+    else if (_elsewhere is { Usernames.Count: > 0 } elsewhere)
+    {
+        <section class="panel" id="accounts-elsewhere">
+            <h2>Accounts at other sites</h2>
+            <p class="muted">
+                Sites this one syncs with keep accounts in Harpo itself. A username means one person everywhere, so
+                anybody here with one of these usernames is refused: they would open the other person's vault. If that
+                happens, give one of the two another username. An account is removed where it was made.
+            </p>
+            @if (elsewhere.RefusedHere.Count > 0)
+            {
+                <div class="alert alert-warning">Refused in the last 30 days: <strong>@string.Join(", ", elsewhere.RefusedHere)</strong></div>
+            }
+            <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
+        </section>
+    }
 
     <section class="panel" id="replication">
         <h2>Cross-site replication</h2>
@@ -906,6 +922,7 @@
         await LoadAuditAsync();
     }
     private Timer? _refreshTimer;
+    private AccountsElsewhere? _elsewhere;
 
     private const int AuditPageSize = 50;
     private static readonly TimeSpan AuditFilterDebounce = TimeSpan.FromMilliseconds(250);
@@ -928,6 +945,7 @@
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
         _groups = await Groups.GetMyGroupsAsync(_user);
+        _elsewhere = await Accounts.GetElsewhereAsync(_user);
         _status = await Engine.GetStatusAsync();
         await LoadAuditAsync();
         await LoadDeletedGroupsAsync();

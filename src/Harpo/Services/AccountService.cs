@@ -5,6 +5,7 @@ using Harpo.Replication;
 using Harpo.Security;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Harpo.Services;
 
@@ -25,7 +26,17 @@ public sealed record NewAccountLink(string Username, string Secret, DateTime Exp
 }
 
 /// <summary>What someone sees about their own local account.</summary>
-public sealed record MyAccount(string Username, DateTime PasswordSetAtUtc, string PasswordSetBy, AccountNotice? Notice);
+public sealed record MyAccount(string Username, DateTime PasswordSetAtUtc, string PasswordSetBy, IReadOnlyList<AccountNotice> Notices)
+{
+    /// <summary>Reset links they have not said they know about, latest first.</summary>
+    public IEnumerable<AccountNotice> Unread => Notices.Where(n => !n.Seen);
+}
+
+/// <summary>A site that keeps accounts from being added: one on an older version, or one that was never heard from.</summary>
+public sealed record BlockingSite(string Name, bool IsOlder);
+
+/// <summary>For a site without local accounts: those of the sites it syncs with, and who was refused here for having one's name.</summary>
+public sealed record AccountsElsewhere(IReadOnlyList<string> Usernames, IReadOnlyList<string> RefusedHere);
 
 /// <summary>
 /// The name already means something in Harpo: whoever gets an account of that name
@@ -54,13 +65,14 @@ public sealed class AccountService
     private readonly LoginThrottle _throttle;
     private readonly IDirectory _directory;
     private readonly ReplicationStatusTracker _tracker;
+    private readonly ReplicationOptions _replication;
     private readonly TimeProvider _time;
     private readonly ILogger<AccountService> _logger;
 
     public AccountService(
         IDbContextFactory<HarpoDbContext> dbFactory, SignInMethods methods, LocalPasswords passwords,
         SessionService sessions, AuditService audit, LoginThrottle throttle, IDirectory directory,
-        ReplicationStatusTracker tracker, TimeProvider time, ILogger<AccountService> logger)
+        ReplicationStatusTracker tracker, IOptions<ReplicationOptions> replication, TimeProvider time, ILogger<AccountService> logger)
     {
         _dbFactory = dbFactory;
         _methods = methods;
@@ -70,6 +82,7 @@ public sealed class AccountService
         _throttle = throttle;
         _directory = directory;
         _tracker = tracker;
+        _replication = replication.Value;
         _time = time;
         _logger = logger;
     }
@@ -88,9 +101,11 @@ public sealed class AccountService
         await RequireAdminAsync(admin, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var now = Now;
-        var links = await db.AccountLinks.Where(l => l.ExpiresAtUtc > now)
-            .ToDictionaryAsync(l => l.AccountId, l => l.ExpiresAtUtc, ct);
-        return (await LocalAuthenticator.LoadAsync(db, null, ct))
+        var accounts = await LocalAuthenticator.LoadAsync(db, null, ct);
+        var links = (await db.AccountLinks.Where(l => l.ExpiresAtUtc > now).ToListAsync(ct))
+            .Where(l => accounts.Any(a => a.Account.Id == l.AccountId && Works(l, a, accounts)))
+            .ToDictionary(l => l.AccountId, l => l.ExpiresAtUtc);
+        return accounts
             .Select(a => new AccountSummary(
                 a.Account.Id, a.Account.Username, a.Account.DisplayName, a.Account.IsSiteAdmin,
                 a.State?.IsDisabled == true, !string.IsNullOrEmpty(a.Password?.EncryptedHash), a.Clashes,
@@ -99,9 +114,50 @@ public sealed class AccountService
             .ToList();
     }
 
-    /// <summary>The sites heard from whose version has no local accounts. None can be created until they are upgraded.</summary>
-    public IReadOnlyList<string> SitesWithoutAccounts =>
-        _tracker.Sites.Where(s => !s.KnowsAccounts).Select(s => s.SiteId).ToList();
+    /// <summary>
+    /// The sites that must be upgraded, or heard from for the first time, before an
+    /// account can be added. A configured peer that is down counts as it was last seen.
+    /// </summary>
+    public async Task<IReadOnlyList<BlockingSite>> GetBlockingSitesAsync(CancellationToken ct = default)
+    {
+        var sites = _tracker.Sites.Where(s => !s.KnowsAccounts).Select(s => new BlockingSite(s.SiteId, IsOlder: true)).ToList();
+        var silent = !_replication.Enabled ? []
+            : _replication.Peers.Select(p => p.Name)
+                .Where(name => !_tracker.All.Any(p => p.Name == name && p.LastSuccessUtc is not null)).ToList();
+        if (silent.Count > 0)
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var remembered = await db.SiteSettings
+                .Where(s => s.Id.StartsWith(ReplicationEngine.PeerSettingPrefix)).ToDictionaryAsync(s => s.Id, s => s.Value, ct);
+            sites.AddRange(silent
+                .Select(name => (Name: name, Seen: remembered.GetValueOrDefault(ReplicationEngine.PeerSettingPrefix + name)))
+                .Where(p => p.Seen != ReplicationEngine.PeerKnowsAccounts)
+                .Select(p => new BlockingSite(p.Name, IsOlder: p.Seen == ReplicationEngine.PeerIsOlder)));
+        }
+        return sites.DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// On a site that does not use local accounts: the ones other sites made. Someone
+    /// here with the same username is refused (<see cref="EndedSessions.NameTaken"/>).
+    /// </summary>
+    public async Task<AccountsElsewhere> GetElsewhereAsync(UserContext admin, CancellationToken ct = default)
+    {
+        RequireSiteAdmin(admin);
+        await _sessions.RequireLiveAsync(admin, ct);
+        if (Enabled)
+        {
+            return new AccountsElsewhere([], []);
+        }
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var names = await db.Accounts.Where(a => !a.IsDeleted).Select(a => a.Username).Distinct().OrderBy(n => n).ToListAsync(ct);
+        var since = Now.AddDays(-30);
+        var refused = names.Count == 0 ? []
+            : await db.AuditEvents
+                .Where(e => e.Action == AuditActions.LoginFailure && e.Detail == EndedSessions.NameTaken && e.OccurredAtUtc > since)
+                .Select(e => e.Username).Distinct().ToListAsync(ct);
+        return new AccountsElsewhere(names, refused.Where(names.Contains).Order(StringComparer.Ordinal).ToList());
+    }
 
     /// <summary>
     /// Makes an account and the link its owner chooses a password with.
@@ -155,15 +211,14 @@ public sealed class AccountService
             db.AccountLinks.Add(new AccountLink
             {
                 Id = HashOf(secret), AccountId = accountId, CreatedBy = admin.Username, CreatedAtUtc = now, ExpiresAtUtc = expires,
+                PasswordStamp = account.Stamp,
             });
             if (reset)
             {
-                var notice = await db.AccountNotices.SingleOrDefaultAsync(n => n.Id == accountId, ct);
-                if (notice is null)
+                db.AccountNotices.Add(new AccountNotice
                 {
-                    db.AccountNotices.Add(notice = new AccountNotice { Id = accountId });
-                }
-                (notice.LinkMadeBy, notice.LinkMadeAtUtc, notice.Seen, notice.IsDeleted) = (admin.Username, now, false, false);
+                    Id = Guid.NewGuid(), AccountId = accountId, LinkMadeBy = admin.Username, LinkMadeAtUtc = now,
+                });
             }
             await db.SaveChangesAsync(ct);
         }
@@ -188,7 +243,7 @@ public sealed class AccountService
             if (disabled)
             {
                 await RequireAnotherAdminAsync(db, account, ct);
-                db.AccountLinks.RemoveRange(await db.AccountLinks.Where(l => l.AccountId == accountId).ToListAsync(ct));
+                await CancelLinksAsync(db, account, ct);
             }
             await SetStateAsync(db, accountId, disabled, admin.Username, ct);
             await db.SaveChangesAsync(ct);
@@ -216,6 +271,7 @@ public sealed class AccountService
             if (!siteAdmin)
             {
                 await RequireAnotherAdminAsync(db, account, ct);
+                await CancelLinksAsync(db, account, ct);
             }
             account.Account.IsSiteAdmin = siteAdmin;
             await db.SaveChangesAsync(ct);
@@ -226,11 +282,11 @@ public sealed class AccountService
     }
 
     /// <summary>
-    /// Settles a name clash by removing one of the accounts. Only for that: an
-    /// account that is merely unwanted is disabled, because a name set free could
-    /// be given to someone new, who would inherit what belongs to it.
+    /// Removes one of two accounts of the same name, or a disabled one whose name
+    /// nothing belongs to any more. Otherwise the name, set free, could be given to
+    /// someone new, who would inherit what belongs to it.
     /// </summary>
-    public async Task RemoveClashingAsync(UserContext admin, Guid accountId, CancellationToken ct = default)
+    public async Task RemoveAsync(UserContext admin, Guid accountId, CancellationToken ct = default)
     {
         await RequireAdminAsync(admin, ct);
         LocalAccount account;
@@ -240,13 +296,24 @@ public sealed class AccountService
             account = await RequireAccountAsync(db, accountId, ct);
             if (!account.Clashes)
             {
-                throw new VaultValidationException("Only one of two accounts with the same name can be removed. Disable this one instead.");
+                if (account.State?.IsDisabled != true)
+                {
+                    throw new VaultValidationException("Disable the account first.");
+                }
+                var belongs = await WhatBelongsToAsync(db, account.Account.Username, ct);
+                if (belongs.Length > 0)
+                {
+                    throw new VaultValidationException(
+                        $"'{account.Account.Username}' still has {belongs}, which the next person of that name would get. "
+                        + "Take over the vault and remove the memberships first, or leave the account disabled.");
+                }
             }
-            await RemoveAsync(db, account, ct);
+            await MarkRemovedAsync(db, account, ct);
             await db.SaveChangesAsync(ct);
         }
         await _audit.RecordAsync(admin, AuditActions.AccountRemove, account.Account.Username,
-            $"the one {account.Account.CreatedBy} made on {account.Account.CreatedAtUtc:yyyy-MM-dd HH:mm} UTC; another has the same name");
+            $"the one {account.Account.CreatedBy} made on {account.Account.CreatedAtUtc:yyyy-MM-dd HH:mm} UTC"
+            + (account.Clashes ? "; another has the same name" : "; nothing belonged to it"));
     }
 
     // ---- the people themselves ----
@@ -255,7 +322,7 @@ public sealed class AccountService
     public async Task<string> UseLinkAsync(string secret, string password, string? address, CancellationToken ct = default)
     {
         RequireEnabled();
-        RequireNotBlocked("", address);
+        RequireNotBlocked(_throttle.Check(address));
         var id = HashOf(secret.Trim());
         var now = Now;
         // Looked up first, so that a guess costs no hashing and a weak password does not use the link up.
@@ -305,23 +372,24 @@ public sealed class AccountService
         var mine = (await LocalAuthenticator.LoadAsync(db, [user.Username], ct)).SingleOrDefaultOrNone();
         return mine?.Password is not { } password ? null
             : new MyAccount(mine.Account.Username, password.SetAtUtc, password.SetBy,
-                await db.AccountNotices.SingleOrDefaultAsync(n => n.Id == mine.Account.Id && !n.IsDeleted, ct));
+                await db.AccountNotices.Where(n => n.AccountId == mine.Account.Id && !n.IsDeleted)
+                    .OrderByDescending(n => n.LinkMadeAtUtc).ToListAsync(ct));
     }
 
-    public async Task DismissNoticeAsync(UserContext user, CancellationToken ct = default)
+    /// <summary>Marks as read the notices the person was shown, and no others: another link may have been made since.</summary>
+    public async Task DismissNoticesAsync(UserContext user, IReadOnlyCollection<Guid> shown, CancellationToken ct = default)
     {
-        if (await GetMineAsync(user, ct) is not { Notice: { Seen: false } notice })
+        var ids = (await GetMineAsync(user, ct))?.Unread.Select(n => n.Id).Where(shown.Contains).ToList() ?? [];
+        if (ids.Count == 0)
         {
             return;
         }
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        using var gate = await db.BeginExclusiveWriteAsync(ct);
-        var row = await db.AccountNotices.SingleAsync(n => n.Id == notice.Id, ct);
-        if (row.LinkMadeAtUtc == notice.LinkMadeAtUtc) // not one made since the page was drawn
+        foreach (var notice in await db.AccountNotices.Where(n => ids.Contains(n.Id)).ToListAsync(ct))
         {
-            row.Seen = true;
-            await db.SaveChangesAsync(ct);
+            notice.Seen = true;
         }
+        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>Changes the caller's password. Their other sessions end; the one they are using goes on.</summary>
@@ -331,7 +399,7 @@ public sealed class AccountService
         RequireEnabled();
         await _sessions.RequireLiveAsync(user, ct);
         // Someone at an unlocked computer is guessing just as much as someone at the sign-in page.
-        RequireNotBlocked(user.Username, address);
+        RequireNotBlocked(_throttle.Check(user.Username, address));
         LocalAccount? account;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
@@ -377,6 +445,13 @@ public sealed class AccountService
 
     // ---- from the server: first start and recovery (see SetupService, which checks the codes) ----
 
+    /// <summary>Whether some local account can sign in as a site admin.</summary>
+    internal async Task<bool> HasAdminAsync(CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return (await LocalAuthenticator.LoadAsync(db, null, ct)).Any(a => a.Account.IsSiteAdmin && a.CanSignIn);
+    }
+
     /// <summary>Whether any local account exists or ever did, here or on a site this one has synced with.</summary>
     internal async Task<bool> AnyAsync(CancellationToken ct = default)
     {
@@ -418,7 +493,7 @@ public sealed class AccountService
             }
             foreach (var other in accounts.Skip(1))
             {
-                await RemoveAsync(db, other, ct);
+                await MarkRemovedAsync(db, other, ct);
             }
             removed = accounts.Count - 1;
             var kept = accounts[0].Account;
@@ -450,11 +525,19 @@ public sealed class AccountService
         {
             throw new VaultValidationException("Use at most 100 characters for the name.", "displayName");
         }
-        if (SitesWithoutAccounts is { Count: > 0 } older)
+        var blocking = await GetBlockingSitesAsync(ct);
+        if (blocking.Where(s => s.IsOlder).Select(s => s.Name).ToList() is { Count: > 0 } older)
         {
             throw new VaultValidationException(
                 $"Upgrade {string.Join(" and ", older)} first. {(older.Count == 1 ? "That site runs" : "Those sites run")} a version of Harpo "
                 + "without local accounts: nobody could sign in there with one, and disabling it would not reach the sites beyond.");
+        }
+        // At setup one answer is enough (see SetupService): whoever is at the server knows what its peers are.
+        if (storedPassword is null && blocking.FirstOrDefault(s => !s.IsOlder) is { } silent)
+        {
+            throw new VaultValidationException(
+                $"Harpo has never heard from the peer '{silent.Name}', so it cannot tell whether that site has local accounts. "
+                + "Try again once the two have synced, or take it out of the configuration.");
         }
         var directory = _methods.Directory ? await _directory.LookupAccountAsync(username, ct) : null;
 
@@ -505,7 +588,8 @@ public sealed class AccountService
     private static async Task<string> WhatBelongsToAsync(HarpoDbContext db, string username, CancellationToken ct)
     {
         var groups = await db.GroupMembers.CountAsync(m => !m.IsDeleted && m.Username == username
-            && db.Groups.Any(g => g.Id == m.GroupId && !g.IsDeleted && g.OwnerUsername == ""), ct);
+            // A deleted group can be restored, members and all; a purged one cannot.
+            && db.Groups.Any(g => g.Id == m.GroupId && !g.IsPurged && g.OwnerUsername == ""), ct);
         var vaults = await db.Groups.Where(g => !g.IsDeleted && g.OwnerUsername == username).Select(g => g.Id).ToListAsync(ct);
         var parts = new List<string>();
         if (groups > 0)
@@ -540,15 +624,30 @@ public sealed class AccountService
         (row.IsDisabled, row.ChangedBy) = (disabled, by);
     }
 
-    private static async Task RemoveAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct)
+    private static async Task MarkRemovedAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct)
     {
         account.Account.IsDeleted = true;
         if (account.Password is { } password)
         {
             (password.EncryptedHash, password.IsDeleted) = ("", true);
         }
-        db.AccountLinks.RemoveRange(await db.AccountLinks.Where(l => l.AccountId == account.Account.Id).ToListAsync(ct));
+        await CancelLinksAsync(db, account, ct);
     }
+
+    /// <summary>The links for this account, and the ones its owner made for others as an admin.</summary>
+    private static async Task CancelLinksAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct) =>
+        db.AccountLinks.RemoveRange(await db.AccountLinks
+            .Where(l => l.AccountId == account.Account.Id || l.CreatedBy == account.Account.Username).ToListAsync(ct));
+
+    /// <summary>
+    /// Whether a link that has not expired can still be used: the account may sign in
+    /// and has the password it had when the link was made, and whoever made it is
+    /// still an admin. All of that may have changed on another site.
+    /// </summary>
+    private static bool Works(AccountLink link, LocalAccount account, IEnumerable<LocalAccount> accounts) =>
+        !account.Clashes && account.State?.IsDisabled != true && link.PasswordStamp == account.Stamp
+        // No local account of that name: made by an admin from the directory.
+        && accounts.Where(a => a.Account.Username == link.CreatedBy).All(a => a.CanSignIn && a.Account.IsSiteAdmin);
 
     private static async Task<(AccountLink? Link, LocalAccount? Account)> FindLinkAsync(
         HarpoDbContext db, string id, DateTime now, CancellationToken ct)
@@ -560,9 +659,9 @@ public sealed class AccountService
         {
             return default;
         }
-        var account = (await LocalAuthenticator.LoadAsync(db, [username], ct)).Single(a => a.Account.Id == link!.AccountId);
-        // Disabled or clashing on another site since the link was made here.
-        return account.Clashes || account.State?.IsDisabled == true ? default : (link, account);
+        var accounts = await LocalAuthenticator.LoadAsync(db, [username, link!.CreatedBy], ct);
+        var account = accounts.Single(a => a.Account.Id == link.AccountId);
+        return Works(link, account, accounts) ? (link, account) : default;
     }
 
     private static async Task<LocalAccount> RequireAccountAsync(HarpoDbContext db, Guid accountId, CancellationToken ct)
@@ -605,9 +704,8 @@ public sealed class AccountService
                 "Usernames are up to 64 letters, digits, dots, hyphens and underscores, starting with a letter or digit.", "username");
     }
 
-    private void RequireNotBlocked(string username, string? address)
+    private static void RequireNotBlocked(LoginGate gate)
     {
-        var gate = _throttle.Check(username, address);
         if (!gate.Allowed)
         {
             throw new VaultValidationException(SignInService.TooManyAttempts(gate));
@@ -624,12 +722,17 @@ public sealed class AccountService
 
     private async Task RequireAdminAsync(UserContext admin, CancellationToken ct)
     {
+        RequireSiteAdmin(admin);
+        RequireEnabled();
+        await _sessions.RequireLiveAsync(admin, ct);
+    }
+
+    private static void RequireSiteAdmin(UserContext admin)
+    {
         if (!admin.IsSiteAdmin)
         {
             throw new VaultAccessDeniedException("Only site administrators can manage accounts.");
         }
-        RequireEnabled();
-        await _sessions.RequireLiveAsync(admin, ct);
     }
 
     private static string HashOf(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));

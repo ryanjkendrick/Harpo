@@ -63,6 +63,13 @@ public sealed class SetupService
     /// <summary>The account <c>Auth:RecoverAdmin</c> names, or "".</summary>
     public string RecoverAdmin { get; }
 
+    /// <summary>Set, but of no use: this site does not sign people in with local accounts.</summary>
+    public bool RecoveryIsPointless => RecoverAdmin.Length > 0 && !_methods.LocalAccounts;
+
+    /// <summary>Whether this site lives on local accounts and has some, but no site admin who can sign in.</summary>
+    public async Task<bool> LacksAdminAsync(CancellationToken ct = default) =>
+        _methods.OnlyLocalAccounts && await _accounts.AnyAsync(ct) && !await _accounts.HasAdminAsync(ct);
+
     /// <summary>Whether the recovery page has anything to offer.</summary>
     public bool CanRecover => _methods.LocalAccounts && RecoverAdmin.Length > 0 && !_recovered;
 
@@ -115,7 +122,7 @@ public sealed class SetupService
 
     private void RequireCode(string given, string expected, string? address)
     {
-        var gate = _throttle.Check("", address);
+        var gate = _throttle.Check(address);
         if (!gate.Allowed)
         {
             throw new VaultValidationException(SignInService.TooManyAttempts(gate));
@@ -147,8 +154,18 @@ public sealed class SetupCodeLogger(SetupService setup, TimeProvider time, ILogg
                 "Auth:RecoverAdmin is set. Whoever opens /recover with this code can give '{User}' a new password and make it a site admin:\n\n"
                 + "    {Code}\n\nRemove the setting once you are back in.", setup.RecoverAdmin, setup.RecoveryCode);
         }
+        if (setup.RecoveryIsPointless)
+        {
+            logger.LogWarning("Auth:RecoverAdmin is set but does nothing: this site does not use local accounts (see Auth:Mode and Auth:LocalAccounts).");
+        }
         try
         {
+            if (!setup.CanRecover && await setup.LacksAdminAsync(stoppingToken))
+            {
+                logger.LogWarning(
+                    "This site has accounts, but no site administrator who can sign in. Set Auth:RecoverAdmin to the username of one "
+                    + "of them and restart: Harpo then logs a code for making it a site admin with a new password.");
+            }
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2), time);
             var saidWaiting = false;
             do

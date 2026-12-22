@@ -83,32 +83,6 @@ public sealed partial class LocalAuthenticator : IAuthenticator, IAccountStatus,
             ? RevalidationResult.Active(found.Account.IsSiteAdmin)
             : RevalidationResult.Disabled;
 
-    public async Task<IReadOnlyList<OutdatedSession>> FindOutdatedAsync(
-        IReadOnlyList<UserSession> sessions, CancellationToken cancellationToken)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var names = sessions.Select(s => s.Username).Distinct().ToList();
-        var accounts = (await LoadAsync(db, names, cancellationToken)).ToLookup(a => a.Account.Username);
-        var outdated = new List<OutdatedSession>();
-        foreach (var session in sessions)
-        {
-            // None at all is for RevalidateAsync: the name may belong to the directory.
-            if (accounts[session.Username].FirstOrDefault() is not { } account)
-            {
-                continue;
-            }
-            var reason = !account.CanSignIn ? Services.EndedSessions.AccountDisabled
-                : session.CredentialStamp != account.Stamp ? Services.EndedSessions.PasswordChanged
-                : session.IsSiteAdmin != account.Account.IsSiteAdmin ? Services.EndedSessions.RoleChanged
-                : null;
-            if (reason is not null)
-            {
-                outdated.Add(new OutdatedSession(session, reason));
-            }
-        }
-        return outdated;
-    }
-
     public async Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken cancellationToken) =>
         await FindAsync(username, cancellationToken) is { } found
             ? DirectoryLookup.Found(ToDirectoryAccount(found))
@@ -140,8 +114,9 @@ public sealed partial class LocalAuthenticator : IAuthenticator, IAccountStatus,
 /// The directory plus local accounts. One name is one person: a name with a local
 /// account is never tried against the directory, and never accepted from it.
 /// </summary>
-public sealed class DirectoryAndLocalAuthenticator(LocalAuthenticator local, LdapAuthenticator directory)
+public sealed class DirectoryAndLocalAuthenticator<TDirectory>(LocalAuthenticator local, TDirectory directory)
     : IAuthenticator, IAccountStatus, IDirectory
+    where TDirectory : class, IAuthenticator, IAccountStatus, IDirectory
 {
     public async Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
     {
@@ -158,10 +133,6 @@ public sealed class DirectoryAndLocalAuthenticator(LocalAuthenticator local, Lda
         await local.FindAsync(username, cancellationToken) is not null
             ? await local.RevalidateAsync(username, cancellationToken)
             : await directory.RevalidateAsync(username, cancellationToken);
-
-    public Task<IReadOnlyList<OutdatedSession>> FindOutdatedAsync(
-        IReadOnlyList<UserSession> sessions, CancellationToken cancellationToken) =>
-        local.FindOutdatedAsync(sessions, cancellationToken);
 
     public async Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken cancellationToken)
     {

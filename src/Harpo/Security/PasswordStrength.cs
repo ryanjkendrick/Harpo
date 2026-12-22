@@ -21,6 +21,9 @@ public static class PasswordStrength
         "secret", "changeme", "default", "guest", "test", "temp",
     };
 
+    /// <summary>The well-known passwords that are not just digits.</summary>
+    internal static IEnumerable<string> CommonWords => Common.Where(w => w.Any(char.IsLetter));
+
     public static int Score(string password)
     {
         if (string.IsNullOrEmpty(password))

@@ -66,8 +66,14 @@ switched on, `sam@corp.example.com` already means an AD account.
 so neither may win by being newer. Both accounts are blocked until a site admin removes
 one. Each account has a random id, so both rows survive and the clash is always visible.
 
-**No deleting, only disabling.** A deleted name could be given to someone new, who would
-inherit the old person's passwords.
+**Sites that use only a directory** still receive the accounts of the sites they sync
+with. Someone from the directory with the same username is refused there, or they would open
+the other person's vault. The Administration page lists those accounts and who was refused.
+
+**Disabling, not deleting.** A deleted name could be given to someone new, who would
+inherit the old person's passwords. A disabled account can be removed only once nothing
+belongs to its name: no personal vault, and no membership, not even of a deleted group that
+could be restored. That is for typing errors, and for the clash above.
 
 **Site admin** becomes a switch on the account. The last enabled one can't be switched
 off or disabled. One who hasn't chosen a password yet doesn't count. With AD on this rule
@@ -76,8 +82,9 @@ doesn't apply, because the directory has site admins of its own.
 ## Passwords
 
 - **Length:** at least 15 characters by default, with a setting that goes down to 8. No symbol rules.
-  Common and predictable passwords are refused, using the scoring Harpo already has.
-  These follow NIST SP 800-63B-4.
+  The commonest passwords and patterns are refused (well-known words, years, keyboard runs,
+  repeats, the username), but there is no list of leaked passwords. These follow NIST SP
+  800-63B-4, except that it asks for such a list.
 - **Hashing:** ASP.NET Core's own hasher, already in the image, at 220,000 rounds (OWASP's
   figure for this algorithm). I measured about 80 ms per sign-in on an Apple laptop; a
   small server will be slower. An unknown username costs the same time, so it can't be
@@ -95,6 +102,9 @@ Used for new accounts (valid 3 days) and forgotten passwords (valid 1 day).
 - The secret part comes after a `#`, so it never reaches the server's or proxy's logs, and
   a chat app previewing the link can't use it up.
 - Only a hash of it is stored. Making a new link cancels the old one.
+- It is tied to the password the account had when it was made. Once that changes, by
+  whatever way and at whatever site, the link is void.
+- It is also void once whoever made it is disabled or no longer a site admin.
 
 **Making a reset link** ends nothing by itself. **Using one** ends all the person's sessions.
 
@@ -141,7 +151,12 @@ in a Windows drawing package that Harpo doesn't need.
 | Password changed or reset | Other sessions end at once | Same |
 
 Each session records which version of the password it was opened with, by the site and
-sequence number of that row. Comparing times instead would trust two sites' clocks.
+sequence number of that row. Comparing times instead would trust two sites' clocks. A
+session also ends when the way it was opened is switched off (`Auth__Mode`,
+`Auth__LocalAccounts`), before the restarted site answers its first request.
+
+The newest version of a row wins, so an edit is always dated later than what it replaces,
+even if that came from a site whose clock is ahead. Without that, a disable could be lost.
 
 Offline copies already on a device keep working until they expire, as today.
 
@@ -174,7 +189,8 @@ It would never ask for them again, and would pass that gap on to sites that sync
 - Sites tell each other whether they know about accounts, and an older one is sent none.
 - **Accounts can't be created while a known peer is older than 0.10.** Nobody could sign in
   there with one, and disabling an account wouldn't reach the sites beyond it. The
-  Administration page says which peer it is.
+  Administration page says which peer it is. A peer that is down counts as it was last seen,
+  and one never heard from blocks adding too, except when setting up the first site admin.
 - **Going back:** an AD site can return to 0.9. A `Local` site can't, because 0.9 has no
   way to sign in.
 
@@ -197,6 +213,8 @@ admin; links made and used; passwords changed; second factors added, removed; re
 - Two sites that are out of contact can each accept the same one-time code while it is valid.
 - A session at another site can still change a password in the seconds before a reset
   reaches it, and the newer change wins.
+- If two site admins settle a name clash at two sites at the same moment and each keep a
+  different account, neither is left. Adding it again shows what belongs to the name.
 - One-time codes can be phished. Security keys resist that, and come later.
 
 ## Order of work

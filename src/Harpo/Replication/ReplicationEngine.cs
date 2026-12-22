@@ -108,6 +108,27 @@ public class ReplicationEngine
         return vector;
     }
 
+    /// <summary>
+    /// Remembers whether a configured peer's version has accounts, so that a restart
+    /// or an outage of that peer does not make Harpo forget that it is older.
+    /// </summary>
+    public async Task RememberPeerAsync(string peer, bool knowsAccounts, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var id = PeerSettingPrefix + peer;
+        var setting = await db.SiteSettings.SingleOrDefaultAsync(s => s.Id == id, ct);
+        if (setting is null)
+        {
+            db.SiteSettings.Add(setting = new SiteSetting { Id = id });
+        }
+        setting.Value = knowsAccounts ? PeerKnowsAccounts : PeerIsOlder;
+        await db.SaveChangesAsync(ct);
+    }
+
+    internal const string PeerSettingPrefix = "peer-accounts:";
+    internal const string PeerKnowsAccounts = "yes";
+    internal const string PeerIsOlder = "no";
+
     /// <summary>What this site asks a peer for.</summary>
     public async Task<PullRequest> BuildRequestAsync(CancellationToken ct = default) => new()
     {
@@ -662,6 +683,7 @@ public class ReplicationEngine
             })
             + await MergeAsync(db.AccountNotices, response.AccountNotices, (from, to) =>
             {
+                to.AccountId = from.AccountId;
                 to.LinkMadeBy = from.LinkMadeBy;
                 to.LinkMadeAtUtc = from.LinkMadeAtUtc;
                 to.Seen = from.Seen;
