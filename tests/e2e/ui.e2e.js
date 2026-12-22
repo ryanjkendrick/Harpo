@@ -630,7 +630,7 @@ async function groupId(page) {
             new RegExp(`^(${[DB_ENCRYPTED !== "false" && "Encrypted database file", DB_ENCRYPTED !== "true" && "Not encrypted database file · passwords are still encrypted"].filter(Boolean).join("|")})$`).test(admin.dbFile || ""),
             String(admin.dbFile));
         check("audit log folds repeated events and offers categories",
-            admin.chips === "All,Reveals,Changes,Deletions,Background" && admin.folded > 0, `${admin.chips}; folded rows: ${admin.folded}`);
+            admin.chips === "All,Reveals,Changes,Deletions,Sign-ins,Background" && admin.folded > 0, `${admin.chips}; folded rows: ${admin.folded}`);
         check("deleted groups list is capped", admin.deletedShown <= 5, `shown: ${admin.deletedShown}`);
 
         // ---- 6a. Export all groups (switched on in the demo and CI stacks) ----

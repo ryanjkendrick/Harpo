@@ -512,15 +512,19 @@ thing.
 ![The audit log](manual/admin-audit.png)
 
 The audit log records who revealed, copied or deleted what, when, from which
-site and address, with membership changes, 2FA events, offline syncs and
-health-report views alongside. Events from every site are shown together,
+site and address, with sign-ins, membership changes, 2FA events, offline syncs
+and health-report views alongside. Events from every site are shown together,
 newest first.
 
 - The chips narrow the list to **Reveals** (passwords and 2FA codes shown or
   copied, vaults or all groups exported), **Changes** (membership, icons, takeovers,
-  imports), **Deletions**, or
-  **Background** (offline syncs and report views, which are shown dimmed in
-  the full list).
+  imports), **Deletions**, **Sign-ins** (sign-ins and sign-outs, refused and
+  blocked attempts, and sessions Harpo ended because an account was disabled or
+  its role changed), or **Background** (offline syncs and report views). In the
+  full list, background events and ordinary sign-ins and sign-outs are dimmed.
+- A refused sign-in shows the account only if Harpo knows it. Otherwise it says
+  "(unknown account)", because what was typed might have been a password. A dash
+  means the event belongs to an address rather than to one account.
 - The filter box matches on the person, the action, the target or the detail,
   across the whole log, not only the events on screen.
 - The log is shown 50 events at a time. **First**, **Previous**, **Next** and

@@ -55,6 +55,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<CryptoService>();
 builder.Services.AddSingleton<AuditService>();
 builder.Services.AddHostedService<AuditRetentionService>();
+builder.Services.AddSingleton<SignInAudit>();
 builder.Services.AddSingleton<GroupService>();
 builder.Services.AddSingleton<VaultService>();
 builder.Services.AddSingleton<HealthService>();
@@ -235,7 +236,7 @@ app.MapGet("/api/icons/{id:guid}", async (Guid id, IconService icons, HttpContex
     return Results.File(icon.Value.Data, icon.Value.ContentType);
 }).RequireAuthorization();
 
-app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions) =>
+app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions, SignInAudit signIns) =>
 {
     try
     {
@@ -247,7 +248,11 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
     }
     // Ending the session, not just deleting this browser's cookie, is what signs
     // out every other tab and every page still open on it.
-    await sessions.EndAsync(context.User.FindFirstValue(HarpoClaims.SessionId));
+    if (await sessions.EndAsync(context.User.FindFirstValue(HarpoClaims.SessionId))
+        && context.User.Identity?.Name is { Length: > 0 } username)
+    {
+        await signIns.SignedOutAsync(username);
+    }
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     return Results.LocalRedirect("/login");
 }).AllowAnonymous();

@@ -9,12 +9,16 @@
 //     the sign-in page by itself.
 //  2. The cookie, copied before the sign-out and replayed afterwards, gets
 //     neither a page nor an offline snapshot.
+//  3. The audit log has the sign-out, the next sign-in, a wrong password and a
+//     block — and never what was typed when it is no account Harpo knows.
 //
 // Disabled accounts and changed admin roles are covered by the unit tests
 // (SessionTests) and, against a real directory, by hand — see README.md here.
 //
 // Runs against any single Harpo site with a site-admin account; it creates one
-// entry in that account's personal vault and deletes it again.
+// entry in that account's personal vault and deletes it again. Part 3 fails six
+// sign-ins on purpose; an address is blocked for five minutes after 20 failures
+// in 15 minutes, so a fourth run within that time is refused at the sign-in page.
 // Run with: npm run test:session (see README.md in this directory).
 const puppeteer = require("puppeteer");
 
@@ -129,7 +133,10 @@ const bouncedToSignIn = (r) => (r.status === 302 && /\/login/.test(r.location)) 
         await openPersonalVault(tabA);
         await createEntry(tabA);
         cleanup = async () => {
-            await signIn(tabA);
+            await tabA.goto(`${BASE}/`, { waitUntil: "networkidle2" });
+            if (new URL(tabA.url()).pathname === "/login") { // the test may have ended signed in or out
+                await signIn(tabA);
+            }
             await openPersonalVault(tabA);
             await tabA.waitForFunction((n) => document.querySelector(".entries-table")?.textContent.includes(n), { timeout: 15000 }, ENTRY);
             await sleep(800);
@@ -195,6 +202,57 @@ const bouncedToSignIn = (r) => (r.status === 302 && /\/login/.test(r.location)) 
         check("the copied cookie no longer gets an offline snapshot", bouncedToSignIn(snapshot), JSON.stringify(snapshot));
         const circuit = await replay(cookie, "/_blazor/negotiate?negotiateVersion=1", {}, "POST");
         check("the copied cookie cannot open a live connection", circuit.status === 401 || bouncedToSignIn(circuit), JSON.stringify(circuit));
+
+        // ---- 3. what the audit log says about it ----
+        const attempt = async (username, password) => {
+            await tabA.goto(`${BASE}/login`, { waitUntil: "networkidle2" });
+            await setValue(tabA, 'input[name="Model.Username"]', username);
+            await setValue(tabA, 'input[name="Model.Password"]', password);
+            await Promise.all([
+                tabA.waitForNavigation({ waitUntil: "networkidle2" }),
+                tabA.evaluate(() => document.querySelector('button[type="submit"]').click()),
+            ]);
+            return tabA.evaluate(() => document.querySelector(".alert-error")?.textContent.trim() ?? "");
+        };
+        const TYPED = `Oops-password-${RUN_ID}`; // a password typed into the username box
+        const messages = [await attempt(USER, "not-the-password")];
+        for (let i = 0; i < 6; i++) { // five failures block it; the sixth never reaches the directory
+            messages.push(await attempt(TYPED, "x"));
+        }
+        check("known and unknown accounts get the same message, and the sixth attempt is blocked",
+            messages.slice(0, 6).every((m) => m === "Invalid username or password.") && /^Too many failed/.test(messages[6]),
+            JSON.stringify([...new Set(messages)]));
+
+        await signIn(tabA);
+        await tabA.goto(`${BASE}/admin`, { waitUntil: "networkidle2" });
+        await tabA.waitForSelector(".audit-table", { timeout: 15000 });
+        const auditRows = () => tabA.evaluate(() => [...document.querySelectorAll(".audit-table tbody tr")].map((r) => {
+            const cell = (n) => r.querySelector(`td:nth-child(${n})`)?.textContent.replace(/\s+/g, " ").trim() ?? "";
+            return { when: cell(1), who: cell(2), action: cell(3), what: cell(4), dimmed: r.classList.contains("audit-background") };
+        }));
+        const SIGN_INS = ["login.success", "login.failure", "login.blocked", "logout", "session.ended"];
+        let log = [];
+        for (let i = 0; i < 12; i++) { // the chips do nothing until the circuit attaches
+            await clickText(tabA, ".filter-chips .chip", "Sign-ins");
+            await sleep(700);
+            log = await auditRows();
+            if (log.length && log.every((r) => SIGN_INS.includes(r.action))) {
+                break;
+            }
+        }
+        // Newest first: this sign-in, the block, five unknown failures folded, the wrong password, the sign-out.
+        const story = log.slice(0, 5).map((r) => `${r.who} ${r.action}`);
+        check("the Sign-ins filter shows the sign-out, the refused attempts, the block and the new sign-in",
+            JSON.stringify(story) === JSON.stringify([
+                `${USER} login.success`, "(unknown account) login.blocked", "(unknown account) login.failure",
+                `${USER} login.failure`, `${USER} logout`])
+            && log[2].when.includes("×5") && log[0].dimmed && !log[1].dimmed, JSON.stringify(log.slice(0, 5)));
+        await setValue(tabA, ".audit-controls .search", TYPED);
+        await sleep(1500);
+        check("what was typed into the username box is nowhere in the log",
+            await tabA.evaluate((t) => !document.querySelector(".audit-table")
+                && document.querySelector("#audit").textContent.includes("No events match")
+                && !document.querySelector("#audit").textContent.includes(t), TYPED));
     } catch (err) {
         check("suite ran to completion", false, err.message);
     } finally {

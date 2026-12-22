@@ -12,6 +12,9 @@ public class AuditOptions
 
     /// <summary>Hard-delete events older than this. 0 keeps them forever.</summary>
     public int RetentionDays { get; set; } = 365;
+
+    /// <summary>Whether this site also records sign-ins, sign-outs and refused attempts (see <see cref="SignInAudit"/>). Needs <see cref="Enabled"/>.</summary>
+    public bool SignIns { get; set; } = true;
 }
 
 /// <summary>
@@ -143,12 +146,14 @@ public class AuditService
 
     private static IQueryable<AuditEvent> InCategory(IQueryable<AuditEvent> query, AuditCategory category)
     {
-        string[] named = [.. AuditActions.Reveals, .. AuditActions.Deletions, .. AuditActions.Background];
+        string[] named =
+            [.. AuditActions.Reveals, .. AuditActions.Deletions, .. AuditActions.Background, .. AuditActions.SignIns];
         return category switch
         {
             AuditCategory.Reveals => query.Where(e => AuditActions.Reveals.Contains(e.Action)),
             AuditCategory.Deletions => query.Where(e => AuditActions.Deletions.Contains(e.Action)),
             AuditCategory.Background => query.Where(e => AuditActions.Background.Contains(e.Action)),
+            AuditCategory.SignIns => query.Where(e => AuditActions.SignIns.Contains(e.Action)),
             AuditCategory.Changes => query.Where(e => !named.Contains(e.Action)),
             _ => query,
         };

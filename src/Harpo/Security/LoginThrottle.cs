@@ -19,6 +19,13 @@ public class LoginThrottleOptions
 
 public sealed record LoginGate(bool Allowed, TimeSpan RetryAfter);
 
+/// <summary>A block that a failed attempt has just started; <see cref="Kind"/> is <see cref="Account"/> or <see cref="Address"/>.</summary>
+public sealed record LoginBlock(string Kind, TimeSpan Duration)
+{
+    public const string Account = "account";
+    public const string Address = "address";
+}
+
 /// <summary>
 /// Brute-force protection for the sign-in form. Counts only *failed* attempts,
 /// per normalized account name and per client address; hitting a limit blocks
@@ -78,24 +85,31 @@ public class LoginThrottle
         return retryAfter > TimeSpan.Zero ? new LoginGate(false, retryAfter) : new LoginGate(true, TimeSpan.Zero);
     }
 
-    public void RecordFailure(string username, string? address)
+    /// <summary>Counts a failed attempt. Returns the blocks this attempt started — usually none.</summary>
+    public IReadOnlyList<LoginBlock> RecordFailure(string username, string? address)
     {
         if (!_options.Enabled)
         {
-            return;
+            return [];
         }
-        Fail(_byAccount, NormalizeUsername(username), _options.MaxFailuresPerAccount, "account");
-        if (address is not null)
+        var started = new List<LoginBlock>();
+        if (Fail(_byAccount, NormalizeUsername(username), _options.MaxFailuresPerAccount, LoginBlock.Account))
         {
-            Fail(_byAddress, address, _options.MaxFailuresPerIp, "address");
+            started.Add(new LoginBlock(LoginBlock.Account, Lockout));
         }
+        if (address is not null && Fail(_byAddress, address, _options.MaxFailuresPerIp, LoginBlock.Address))
+        {
+            started.Add(new LoginBlock(LoginBlock.Address, Lockout));
+        }
+        return started;
     }
 
     /// <summary>A successful sign-in clears the account's failure count — but not the address budget.</summary>
     public void RecordSuccess(string username) =>
         _byAccount.TryRemove(NormalizeUsername(username), out _);
 
-    private void Fail(ConcurrentDictionary<string, Bucket> buckets, string key, int max, string kind)
+    /// <summary>True when this failure is the one that starts a block.</summary>
+    private bool Fail(ConcurrentDictionary<string, Bucket> buckets, string key, int max, string kind)
     {
         var bucket = buckets.GetOrAdd(key, _ => new Bucket());
         lock (bucket)
@@ -103,7 +117,7 @@ public class LoginThrottle
             var now = _time.GetUtcNow();
             if (bucket.LockedUntil is { } lockedUntil && lockedUntil > now)
             {
-                return; // already blocked; gated attempts never even reach here
+                return false; // already blocked; gated attempts never even reach here
             }
             if (bucket.WindowStart == default || now - bucket.WindowStart > Window)
             {
@@ -119,7 +133,9 @@ public class LoginThrottle
                 _logger.LogWarning(
                     "Blocking sign-in attempts for {Kind} {Key} for {Minutes} minutes after too many failures",
                     kind, key, Lockout.TotalMinutes);
+                return true;
             }
+            return false;
         }
     }
 

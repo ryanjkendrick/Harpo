@@ -109,7 +109,7 @@ jobs:
           HARPO_DB_ENCRYPTED: "true"
         run: node ui.e2e.js
 
-      - name: Sessions (9 checks)
+      - name: Sessions (12 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: node session.e2e.js

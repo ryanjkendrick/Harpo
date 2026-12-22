@@ -4,6 +4,7 @@
 @inject IAuthenticator Authenticator
 @inject LoginThrottle Throttle
 @inject Harpo.Services.SessionService Sessions
+@inject Harpo.Services.SignInAudit SignIns
 @inject NavigationManager Navigation
 @inject ILogger<Login> Logger
 @using Microsoft.AspNetCore.Authentication
@@ -84,7 +85,8 @@
                 Model.Username, Model.Password, HttpContext.RequestAborted);
             if (result is null)
             {
-                Throttle.RecordFailure(Model.Username, address);
+                var blocks = Throttle.RecordFailure(Model.Username, address);
+                await SignIns.FailedAsync(Model.Username, blocks);
                 _error = "Invalid username or password.";
                 Model.Password = ""; // never echo a failed password back into the form
                 return;
@@ -98,6 +100,7 @@
                 principal,
                 new AuthenticationProperties { IsPersistent = false });
             Logger.LogInformation("{User} signed in", result.Username);
+            await SignIns.SucceededAsync(result);
             Navigation.NavigateTo(SafeReturnUrl());
         }
         catch (AuthenticationUnavailableException ex)
