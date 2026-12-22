@@ -125,7 +125,8 @@ password reused on an entry the person never opened.
   counts as seeing that one. If no revision matches, it counts as the password
   that was current then.
 - When an event and a revision come from different sites, allow 5 minutes for
-  clock differences.
+  clock differences. So a password seen on one site just before it was changed on
+  another stays listed until it is changed again.
 
 **B2. Same scope as Vault health.** Site admins see all shared groups; group
 admins see only the groups they administer. Personal vaults never appear, and

@@ -186,6 +186,24 @@ public class RotationTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(oldOneCounts, (await ReportAsync("bob")).Known.Count == 1);
     }
 
+    [Theory]
+    [InlineData("test", 1, false)]
+    [InlineData("other", 1, true)] // it may really have been just after: listed until it is changed again
+    [InlineData("other", 10, false)]
+    public async Task A_password_seen_on_another_site_just_before_it_was_changed_stays_listed(string site, int minutesBeforeRotation, bool listed)
+    {
+        var (_, router) = await GroupWithBobAsync("Router", "first-secret-1");
+        Tick();
+        await RecordAsync("bob", AuditActions.PasswordReveal, router, site);
+        _site.Time.Advance(TimeSpan.FromMinutes(minutesBeforeRotation));
+        await _site.Vault.ChangePasswordAsync(_alice, router.Id, "second-secret-2");
+        Assert.Equal(listed, (await ReportAsync("bob")).Known.Count == 1);
+
+        Tick();
+        await _site.Vault.ChangePasswordAsync(_alice, router.Id, "third-secret-3");
+        Assert.Empty((await ReportAsync("bob")).Known);
+    }
+
     [Fact]
     public async Task Passwords_without_a_fingerprint_are_matched_and_get_one()
     {

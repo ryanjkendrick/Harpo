@@ -984,6 +984,9 @@ separately. Know its limits:
 
 - It sees no further back than the audit log. Events that expired, or happened
   while recording was off, are missing.
+- Sites' clocks can differ a little, so a password someone saw on one site less
+  than 5 minutes before it was changed on another stays listed. Changing it once
+  more clears it.
 - Opening notes is not audited, so recovery codes kept in notes are not tracked.
 - Site administrators can open every group without being a member. What they
   opened is listed; what they *could have* opened is every shared password.
@@ -1221,7 +1224,7 @@ for testing. Forks: change the `IMAGE` name in
 `.github/workflows/release.yml` and in `docker-compose.yml`.
 
 Two things are pinned on purpose and move only by hand. `docker-compose.yml`
-names a release line (`:0.8`) rather than `latest`, so a new minor version
+names a release line (`:0.9`) rather than `latest`, so a new minor version
 means updating that tag as part of the release. And the workflow's actions are
 pinned to commit SHAs rather than tags — the file's header says how to update
 one.
@@ -1237,7 +1240,10 @@ one.
   The shipped `docker-compose.yml` has always set it. Check yours before
   upgrading, on every site, since each has its own settings. Nothing is lost if
   you miss it: groups and their admins stay as they are, and site admins are back
-  after setting it, restarting and signing in again.
+  after setting it, restarting and signing in again. Nothing else needs doing:
+  there is no schema change, 0.8 and 0.9 sites replicate with each other in both
+  directions, and changing the tag back to 0.8 works too. A 0.8 site lists the new
+  sign-in events under "Changes".
 - **Upgrading from 0.7 to 0.8 (.NET 11)** needs nothing beyond the new tag,
   and the x64 CPU floor above. There is no schema change and the database
   file keeps its format, encrypted or not, so changing the tag back to 0.7
