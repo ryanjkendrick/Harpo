@@ -127,6 +127,10 @@ public class OneTimeCodeTests : IDisposable
         Assert.False(site.SignIn.FindPending(first.Pending)!.MustSetUp);
         Assert.Equal(1, await SessionsAsync(site, "ada")); // the one from setup
 
+        // Nor can the step for those without codes be taken instead, to set up others.
+        var own = site.Codes.BeginSetup(first.Pending!, "ada").Key;
+        Assert.Contains("too long", (await site.SignIn.WithSetupAsync(first.Pending, CodeOf(own), default)).Error);
+
         var second = await CodeAsync(site, first.Pending, CodeOf(key));
         Assert.True(await site.IsLiveAsync(UserContext.FromPrincipal(second.Principal!)));
         Assert.Null(site.SignIn.FindPending(first.Pending));
@@ -319,6 +323,19 @@ public class OneTimeCodeTests : IDisposable
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => site.Codes.UseCodeAsync("ada", recovery[0]))));
 
         Assert.Single(results, r => r == CodeResult.Recovery);
+    }
+
+    [Fact]
+    public async Task One_password_gives_one_session_however_many_codes_come_at_once()
+    {
+        var site = NewSite(onDisk: true);
+        var (_, recovery) = await TurnOnAsync(site, await site.SetUpAsync());
+        var pending = (await PasswordAsync(site, "ada")).Pending;
+
+        var outcomes = await Task.WhenAll(recovery.Select(c => Task.Run(() => CodeAsync(site, pending, c))));
+
+        Assert.Single(outcomes, o => o.Principal is not null);
+        Assert.Equal(2, await SessionsAsync(site, "ada")); // with the one from setup
     }
 
     [Fact]
