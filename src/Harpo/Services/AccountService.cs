@@ -312,8 +312,8 @@ public sealed class AccountService
                 if (belongs.Length > 0 && !confirmBelongings)
                 {
                     throw new NameInUseException(
-                        $"'{account.Account.Username}' still has {belongs}. Those stay with the username: whoever signs in with it next, "
-                        + "through a directory or with a new account, gets them.");
+                        $"'{account.Account.Username}' still has {belongs}. That stays with the username: whoever signs in with it next, "
+                        + "through a directory or with a new account, gets it too.");
                 }
             }
             await MarkRemovedAsync(db, account, ct);
@@ -515,8 +515,6 @@ public sealed class AccountService
                 await MarkRemovedAsync(db, other, ct);
             }
             removed = accounts.Count - 1;
-            // If someone else had got in as this admin, the links they made must go too.
-            await CancelLinksAsync(db, accounts[0], ct);
             var kept = accounts[0].Account;
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
@@ -646,7 +644,8 @@ public sealed class AccountService
         }
         else
         {
-            // A new version even if nothing differs: links go by it (see IssuedFor).
+            // A new version even if nothing differs. Links go by it (see IssuedFor), so
+            // recovery cancels those that someone else made while in as this admin.
             db.Entry(row).State = EntityState.Modified;
         }
         (row.IsDisabled, row.ChangedBy) = (disabled, by);
