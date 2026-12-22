@@ -365,6 +365,22 @@ public class OneTimeCodeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_right_code_starts_the_count_again()
+    {
+        var site = NewSite();
+        var (key, _) = await TurnOnAsync(site, await site.SetUpAsync());
+        for (var round = 0; round < 3; round++)
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                Assert.Equal(new CodeCheck(CodeResult.Wrong), await site.Codes.UseCodeAsync("ada", "000000"));
+            }
+            Assert.Equal(CodeResult.Right, await UseAsync(site, CodeOf(key)));
+            _clock.Advance(TimeSpan.FromSeconds(60));
+        }
+    }
+
+    [Fact]
     public async Task Wrong_codes_sent_all_at_once_are_held_to_the_limit_too()
     {
         var site = NewSite(onDisk: true, lockout: false);
@@ -440,9 +456,9 @@ public class OneTimeCodeTests : IDisposable
         Task<IReadOnlyList<string>> Make() => Task.Run(() => action == "renew"
             ? site.Codes.RenewRecoveryCodesAsync(ada, code, null) : site.Codes.ConfirmSetupAsync(ada, code, LocalSite.Password, null));
 
-        var both = await Task.WhenAll(Make(), Make());
+        var both = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Make()));
 
-        Assert.Equal(both[0], both[1]);
+        Assert.All(both, codes => Assert.Equal(both[0], codes));
         Assert.Equal(CodeResult.Recovery, await UseAsync(site, both[0][0]));
         Assert.Equal(both[0], await site.Codes.FindFreshAsync(ada));
         Assert.Equal(both[0], await site.Codes.FindFreshAsync(ada, action, code));
@@ -846,6 +862,7 @@ public class OneTimeCodeTests : IDisposable
         var bob = (await hq.TrySignInAsync("bob"))!;
         await TurnOnAsync(hq, bob);
         Assert.Null(await hq.Codes.GetRemovalAsync(bob));
+        await branch.Site.PullFromAsync(hq.Site, viaJson: true); // it knew the codes
         await hq.Codes.RemoveAsync(ada, "bob");
         await branch.Site.PullFromAsync(hq.Site, viaJson: true);
         var there = (await branch.TrySignInAsync("bob"))!;

@@ -434,7 +434,7 @@ public sealed class SecondFactorService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var id = IdOf(user.Username);
         var row = await db.SecondFactors.AsNoTracking().SingleOrDefaultAsync(f => f.Id == id, ct);
-        if (row is not { RemovedBy.Length: > 0, RemovedAtUtc: { } at } || IsOn(row))
+        if (row is not { RemovedBy.Length: > 0, RemovedAtUtc: { } at }) // setting codes up again clears it
         {
             return null;
         }
