@@ -1100,7 +1100,9 @@ All settings can be given as environment variables (`Section__Key` form).
 - **Brute-force lockout** is on by default: 5 failures against an account (or 20
   from one address across any accounts) within 15 minutes blocks further
   attempts for 5 minutes — tune via `Auth__Lockout__*`. Only *failures* count;
-  an unreachable DC does not. While blocked, attempts never reach the
+  an unreachable DC does not. Guesses sent all at once are held to the same
+  limits: no more are checked together than there are failures left, and the
+  rest wait their turn. While blocked, attempts never reach the
   authenticator, so a password spray also stops generating LDAP binds against
   your domain controllers (and stops feeding AD's own account-lockout counter).
   Inherent trade-off of any lockout: someone who knows a username can

@@ -412,7 +412,8 @@ public sealed class AccountService
         RequireEnabled();
         await _sessions.RequireLiveAsync(user, ct);
         // Someone at an unlocked computer is guessing just as much as someone at the sign-in page.
-        RequireNotBlocked(_throttle.Check(user.Username, address));
+        using var attempt = await _throttle.BeginAsync(user.Username, address, ct);
+        RequireNotBlocked(attempt.Gate);
         LocalAccount? account;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {

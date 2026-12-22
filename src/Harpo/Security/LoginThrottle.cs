@@ -27,11 +27,27 @@ public sealed record LoginBlock(string Kind, TimeSpan Duration)
 }
 
 /// <summary>
+/// An attempt that may be checked, or a refusal (<see cref="Gate"/>). Record how it
+/// went before disposing of it: that lets in the next one waiting.
+/// </summary>
+public sealed class LoginAttempt(LoginGate gate, Action? end = null) : IDisposable
+{
+    private Action? _end = end;
+
+    public LoginGate Gate { get; } = gate;
+
+    public void Dispose() => Interlocked.Exchange(ref _end, null)?.Invoke();
+}
+
+/// <summary>
 /// Brute-force protection for the sign-in form. Counts only *failed* attempts,
 /// per normalized account name and per client address; hitting a limit blocks
 /// further attempts for a cooldown period — during which nothing reaches the
 /// authenticator at all, so a spray also stops generating LDAP binds against
 /// your domain controllers (and stops feeding AD's own account-lockout counter).
+///
+/// Attempts sent all at once are held to the same limits: no more run together
+/// than there are failures left (<see cref="BeginAsync"/>).
 ///
 /// State is in-memory and per-site: each Harpo instance defends itself.
 /// Note the inherent trade-off of any lockout scheme: someone who knows a
@@ -44,6 +60,14 @@ public class LoginThrottle
         public int Failures;
         public DateTimeOffset WindowStart;
         public DateTimeOffset? LockedUntil;
+        /// <summary>Attempts being checked right now, any of which may yet fail.</summary>
+        public int Running;
+        /// <summary>Taken out of the dictionary: whoever still holds it must look again.</summary>
+        public bool Pruned;
+        /// <summary>Completed, and replaced, when an attempt ends: those waiting then look again.</summary>
+        public TaskCompletionSource Ended = NewSignal();
+
+        public static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private readonly ConcurrentDictionary<string, Bucket> _byAccount = new(StringComparer.Ordinal);
@@ -63,7 +87,95 @@ public class LoginThrottle
     private TimeSpan Window => TimeSpan.FromMinutes(Math.Max(1, _options.WindowMinutes));
     private TimeSpan Lockout => TimeSpan.FromMinutes(Math.Max(1, _options.LockoutMinutes));
 
-    /// <summary>Must be consulted before attempting authentication.</summary>
+    /// <summary>
+    /// Must be consulted before checking a password. Failures count only once the
+    /// check is over, which takes a while, so without more care any number of guesses
+    /// sent together would all get past. Hence no more run at once than may still
+    /// fail before the block. The rest wait rather than being refused: many people
+    /// signing in at the same moment can share one address.
+    /// </summary>
+    public async Task<LoginAttempt> BeginAsync(string username, string? address, CancellationToken cancellationToken)
+    {
+        if (!_options.Enabled)
+        {
+            return new LoginAttempt(new LoginGate(true, TimeSpan.Zero));
+        }
+        PruneIfDue(_time.GetUtcNow());
+        var held = new List<Bucket>();
+        try
+        {
+            // Always the account first. Whoever holds an address then waits for nothing, so nobody waits in a circle.
+            var refusedFor = TimeSpan.Zero;
+            if (NormalizeUsername(username) is { Length: > 0 } name)
+            {
+                refusedFor = await EnterAsync(_byAccount, name, _options.MaxFailuresPerAccount, held, cancellationToken);
+            }
+            if (refusedFor == TimeSpan.Zero && address is not null)
+            {
+                refusedFor = await EnterAsync(_byAddress, address, _options.MaxFailuresPerIp, held, cancellationToken);
+            }
+            if (refusedFor == TimeSpan.Zero)
+            {
+                var taken = held;
+                held = [];
+                return new LoginAttempt(new LoginGate(true, TimeSpan.Zero), () => taken.ForEach(Leave));
+            }
+            return new LoginAttempt(new LoginGate(false, refusedFor));
+        }
+        finally
+        {
+            held.ForEach(Leave);
+        }
+    }
+
+    /// <summary>Waits for room in the bucket and takes it; or returns how long the block still lasts.</summary>
+    private async Task<TimeSpan> EnterAsync(
+        ConcurrentDictionary<string, Bucket> buckets, string key, int max, List<Bucket> held, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var bucket = buckets.GetOrAdd(key, _ => new Bucket());
+            Task ended;
+            lock (bucket)
+            {
+                var now = _time.GetUtcNow();
+                if (bucket.Pruned)
+                {
+                    continue;
+                }
+                if (bucket.LockedUntil is { } until && until > now)
+                {
+                    return until - now;
+                }
+                var failures = now - bucket.WindowStart > Window ? 0 : bucket.Failures;
+                if (bucket.Running < Math.Max(1, max) - failures)
+                {
+                    bucket.Running++;
+                    held.Add(bucket);
+                    return TimeSpan.Zero;
+                }
+                ended = bucket.Ended.Task;
+            }
+            await ended.WaitAsync(cancellationToken);
+        }
+    }
+
+    private static void Leave(Bucket bucket)
+    {
+        TaskCompletionSource ended;
+        lock (bucket)
+        {
+            bucket.Running--;
+            ended = bucket.Ended;
+            bucket.Ended = Bucket.NewSignal();
+        }
+        ended.SetResult();
+    }
+
+    /// <summary>
+    /// Whether attempts are blocked at the moment. Enough by itself only for what
+    /// cannot be guessed (links, setup codes); passwords need <see cref="BeginAsync"/>.
+    /// </summary>
     /// <remarks>
     /// A name that comes down to nothing ("", "@x", "CORP\") is no account: it
     /// neither counts nor blocks as one, or a few of them would block everybody.
@@ -124,8 +236,17 @@ public class LoginThrottle
     }
 
     /// <summary>A successful sign-in clears the account's failure count — but not the address budget.</summary>
-    public void RecordSuccess(string username) =>
-        _byAccount.TryRemove(NormalizeUsername(username), out _);
+    public void RecordSuccess(string username)
+    {
+        // Cleared, not taken out: other attempts may be running in it.
+        if (_byAccount.TryGetValue(NormalizeUsername(username), out var bucket))
+        {
+            lock (bucket)
+            {
+                (bucket.Failures, bucket.WindowStart, bucket.LockedUntil) = (0, default, null);
+            }
+        }
+    }
 
     /// <summary>True when this failure is the one that starts a block.</summary>
     private bool Fail(ConcurrentDictionary<string, Bucket> buckets, string key, int max, string kind)
@@ -183,8 +304,9 @@ public class LoginThrottle
                 lock (bucket)
                 {
                     var expiredLock = bucket.LockedUntil is null || bucket.LockedUntil <= now;
-                    if (expiredLock && now - bucket.WindowStart > Window)
+                    if (expiredLock && bucket.Running == 0 && now - bucket.WindowStart > Window)
                     {
+                        bucket.Pruned = true;
                         buckets.TryRemove(key, out _);
                     }
                 }
