@@ -120,13 +120,11 @@ public sealed class DirectoryAndLocalAuthenticator<TDirectory>(LocalAuthenticato
 {
     public async Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
     {
-        if (await local.FindAsync(username, cancellationToken) is not null)
-        {
-            return await local.AuthenticateAsync(username, password, cancellationToken);
-        }
-        var result = await directory.AuthenticateAsync(username, password, cancellationToken);
-        // DOMAIN\ann and ann@domain become plain "ann" only once the directory has answered.
-        return result is not null && await local.FindAsync(result.Username, cancellationToken) is not null ? null : result;
+        // DOMAIN\ann and ann@domain become plain "ann" only once the directory has
+        // answered; SessionService refuses that one if there is a local "ann".
+        return await local.FindAsync(username, cancellationToken) is not null
+            ? await local.AuthenticateAsync(username, password, cancellationToken)
+            : await directory.AuthenticateAsync(username, password, cancellationToken);
     }
 
     public async Task<RevalidationResult> RevalidateAsync(string username, CancellationToken cancellationToken) =>
