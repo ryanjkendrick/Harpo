@@ -249,19 +249,40 @@ public class AccountReplicationTests : IDisposable
     private static Task EnsureKeyAsync(TestSite site, CryptoService crypto) =>
         KeyRotation.EnsureMasterKeyStateAsync(site.Db, crypto, site.Audit, NullLogger.Instance);
 
-    [Fact]
-    public async Task A_wrong_master_key_is_refused_at_startup_with_nothing_but_accounts_stored()
+    /// <summary>Leaves only one kind of secret, so that the other cannot stand in for it.</summary>
+    private static async Task AddOneSecretAsync(TestSite site, bool password)
     {
-        await AddAccountAsync(_hq, "ann");
+        await AddAccountAsync(site, "ann");
+        await EditAsync(site, async db =>
+        {
+            if (password)
+            {
+                db.SecondFactors.Remove(await db.SecondFactors.SingleAsync());
+            }
+            else
+            {
+                db.AccountPasswords.Remove(await db.AccountPasswords.SingleAsync());
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_wrong_master_key_is_refused_at_startup_with_nothing_but_accounts_stored(bool password)
+    {
+        await AddOneSecretAsync(_hq, password);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureKeyAsync(_hq, new CryptoService("another key")));
         await EnsureKeyAsync(_hq, _hq.Crypto);
     }
 
-    [Fact]
-    public async Task A_new_site_with_the_wrong_master_key_does_not_take_accounts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_site_with_the_wrong_master_key_does_not_take_accounts(bool password)
     {
-        await AddAccountAsync(_hq, "ann");
+        await AddOneSecretAsync(_hq, password);
         using var wrong = new TestSite("wrong", _clock, "another key");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => wrong.PullFromAsync(_hq));
