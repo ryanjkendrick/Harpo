@@ -88,6 +88,33 @@ public class ReplicationEngine
         return vector;
     }
 
+    /// <summary>
+    /// The same for the account tables. This site's own mark comes from the rows
+    /// themselves and not from the sequence counter, which also moves for every
+    /// other kind of row: after a restore from a backup, those may come back from
+    /// a peer that has no accounts to send, and the mark must not run ahead.
+    /// </summary>
+    public async Task<Dictionary<string, long>> GetAccountVectorAsync(CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var vector = await db.AccountCursors.ToDictionaryAsync(c => c.OriginSiteId, c => c.LastSeq, ct);
+        var own = await db.Accounts.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq)
+            .Concat(db.AccountStates.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.AccountPasswords.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.SecondFactors.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .MaxAsync(seq => (long?)seq, ct);
+        vector[_siteId] = Math.Max(vector.GetValueOrDefault(_siteId), own ?? 0);
+        return vector;
+    }
+
+    /// <summary>What this site asks a peer for.</summary>
+    public async Task<PullRequest> BuildRequestAsync(CancellationToken ct = default) => new()
+    {
+        SiteId = _siteId,
+        Vector = await GetVectorAsync(ct),
+        AccountVector = await GetAccountVectorAsync(ct),
+    };
+
     public async Task<PullResponse> BuildResponseAsync(PullRequest request, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -105,7 +132,7 @@ public class ReplicationEngine
         await using var snapshot = ((SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: true);
         await db.Database.UseTransactionAsync(snapshot, ct);
 
-        var response = new PullResponse { SiteId = _siteId, UtcNow = DateTime.UtcNow };
+        var response = new PullResponse { SiteId = _siteId, UtcNow = DateTime.UtcNow, KnowsAccounts = true };
         var limit = Math.Max(100, _options.BatchSize);
 
         var origins = new HashSet<string>();
@@ -172,8 +199,48 @@ public class ReplicationEngine
             }
         }
 
+        if (request.AccountVector is { } accountVector)
+        {
+            await AddAccountRowsAsync(db, accountVector, limit, response, ct);
+        }
+
         await snapshot.CommitAsync(ct);
         return response;
+    }
+
+    /// <summary>The account tables' part of a response: read, cut off and marked on their own, by the same rules.</summary>
+    private static async Task AddAccountRowsAsync(
+        HarpoDbContext db, Dictionary<string, long> vector, int limit, PullResponse response, CancellationToken ct)
+    {
+        var origins = await db.Accounts.Select(x => x.OriginSiteId)
+            .Union(db.AccountStates.Select(x => x.OriginSiteId))
+            .Union(db.AccountPasswords.Select(x => x.OriginSiteId))
+            .Union(db.SecondFactors.Select(x => x.OriginSiteId))
+            .ToListAsync(ct);
+        foreach (var origin in origins.Where(o => o.Length > 0).Order(StringComparer.Ordinal))
+        {
+            var since = vector.GetValueOrDefault(origin);
+            var rows = new List<IReplicatedRow>();
+            rows.AddRange(await NewerAsync(db.Accounts));
+            rows.AddRange(await NewerAsync(db.AccountStates));
+            rows.AddRange(await NewerAsync(db.AccountPasswords));
+            rows.AddRange(await NewerAsync(db.SecondFactors));
+            rows.Sort((a, b) => a.OriginSeq.CompareTo(b.OriginSeq));
+            if (rows.Count > limit)
+            {
+                // Sequence numbers are unique per origin, so this window has no gaps.
+                response.HasMore = true;
+                rows.RemoveRange(limit, rows.Count - limit);
+            }
+            response.Accounts.AddRange(rows.OfType<Account>());
+            response.AccountStates.AddRange(rows.OfType<AccountState>());
+            response.AccountPasswords.AddRange(rows.OfType<AccountPassword>());
+            response.SecondFactors.AddRange(rows.OfType<SecondFactor>());
+
+            Task<List<T>> NewerAsync<T>(IQueryable<T> table) where T : class, IReplicatedRow =>
+                table.AsNoTracking().Where(x => x.OriginSiteId == origin && x.OriginSeq > since)
+                    .OrderBy(x => x.OriginSeq).Take(limit + 1).ToListAsync(ct);
+        }
     }
 
     /// <summary>Merges a peer's response into the local store. Returns the number of rows accepted.</summary>
@@ -456,37 +523,64 @@ public class ReplicationEngine
             }
         }
 
+        var accountHighWater = new Dictionary<string, long>(StringComparer.Ordinal);
+        accepted += await MergeAccountRowsAsync(db, response, accountHighWater, ct);
+
         // A site that started with an empty vault planted no master-key canary
         // (see KeyRotation): this is where its key is first proven against real
         // cluster data, or the mismatch is caught before the store fills with
         // ciphertext this site can never read. Throws (halting this sync) on a
         // wrong key; established sites, with a canary already, are untouched.
         await KeyRotation.ValidateFirstSyncAsync(
-            db, _crypto, response.Revisions.Select(r => r.EncryptedPassword).ToList(), ct);
+            db, _crypto,
+            response.Revisions.Select(r => r.EncryptedPassword)
+                .Concat(response.AccountPasswords.Select(p => p.EncryptedHash))
+                .Concat(response.SecondFactors.Select(f => f.EncryptedSecret))
+                .Where(blob => blob.Length > 0)
+                .ToList(),
+            ct);
 
         // Advance high-watermarks for every origin seen, whether or not each row won
         // its merge — losers must not be re-offered forever.
+        var ownSeq = Math.Max(highWater.GetValueOrDefault(_siteId), accountHighWater.GetValueOrDefault(_siteId));
+        if (ownSeq > 0)
+        {
+            // Rows we authored coming back (e.g. after a database restore): make sure
+            // the local counter never re-issues sequence numbers already in the mesh.
+            var counter = await db.SiteCounters.SingleOrDefaultAsync(ct);
+            if (counter is null)
+            {
+                db.SiteCounters.Add(new SiteCounter { Id = 1, NextSeq = ownSeq + 1 });
+            }
+            else if (counter.NextSeq <= ownSeq)
+            {
+                counter.NextSeq = ownSeq + 1;
+            }
+        }
         foreach (var (origin, seq) in highWater)
         {
             if (origin == _siteId)
             {
-                // Rows we authored coming back (e.g. after a database restore): make sure
-                // the local counter never re-issues sequence numbers already in the mesh.
-                var counter = await db.SiteCounters.SingleOrDefaultAsync(ct);
-                if (counter is null)
-                {
-                    db.SiteCounters.Add(new SiteCounter { Id = 1, NextSeq = seq + 1 });
-                }
-                else if (counter.NextSeq <= seq)
-                {
-                    counter.NextSeq = seq + 1;
-                }
                 continue;
             }
             var cursor = await db.PeerCursors.SingleOrDefaultAsync(c => c.OriginSiteId == origin, ct);
             if (cursor is null)
             {
                 db.PeerCursors.Add(new PeerCursor { OriginSiteId = origin, LastSeq = seq });
+            }
+            else if (cursor.LastSeq < seq)
+            {
+                cursor.LastSeq = seq;
+            }
+        }
+
+        foreach (var (origin, seq) in accountHighWater)
+        {
+            // Our own rows included: here they have a mark like any other's.
+            var cursor = await db.AccountCursors.SingleOrDefaultAsync(c => c.OriginSiteId == origin, ct);
+            if (cursor is null)
+            {
+                db.AccountCursors.Add(new AccountCursor { OriginSiteId = origin, LastSeq = seq });
             }
             else if (cursor.LastSeq < seq)
             {
@@ -516,6 +610,74 @@ public class ReplicationEngine
                 accepted, response.RowCount, response.SiteId);
         }
         return accepted;
+    }
+
+    /// <summary>Merges the account tables: last-writer-wins per row, nothing special. Returns the rows accepted.</summary>
+    private async Task<int> MergeAccountRowsAsync(
+        HarpoDbContext db, PullResponse response, Dictionary<string, long> highWater, CancellationToken ct)
+    {
+        foreach (var password in response.AccountPasswords)
+        {
+            if (TryHeal(password.EncryptedHash, out var healed, out _))
+            {
+                password.EncryptedHash = healed;
+            }
+        }
+        foreach (var factor in response.SecondFactors)
+        {
+            if (TryHeal(factor.EncryptedSecret, out var healed, out _))
+            {
+                factor.EncryptedSecret = healed;
+            }
+        }
+        return await MergeAsync(db.Accounts, response.Accounts, (from, to) =>
+            {
+                to.Username = from.Username;
+                to.DisplayName = from.DisplayName;
+                to.IsSiteAdmin = from.IsSiteAdmin;
+                to.CreatedBy = from.CreatedBy;
+                to.CreatedAtUtc = from.CreatedAtUtc;
+            })
+            + await MergeAsync(db.AccountStates, response.AccountStates, (from, to) =>
+            {
+                to.IsDisabled = from.IsDisabled;
+                to.ChangedBy = from.ChangedBy;
+            })
+            + await MergeAsync(db.AccountPasswords, response.AccountPasswords, (from, to) =>
+            {
+                to.EncryptedHash = from.EncryptedHash;
+                to.SetBy = from.SetBy;
+                to.SetAtUtc = from.SetAtUtc;
+            })
+            + await MergeAsync(db.SecondFactors, response.SecondFactors, (from, to) =>
+            {
+                to.Username = from.Username;
+                to.EncryptedSecret = from.EncryptedSecret;
+                to.RecoveryCodeHashes = from.RecoveryCodeHashes;
+                to.SetAtUtc = from.SetAtUtc;
+            });
+
+        async Task<int> MergeAsync<T>(DbSet<T> table, List<T> rows, Action<T, T> copy) where T : class, IReplicatedRow
+        {
+            var accepted = 0;
+            foreach (var incoming in rows)
+            {
+                Track(highWater, incoming);
+                var local = await table.SingleOrDefaultAsync(x => x.Id == incoming.Id, ct);
+                if (local is null)
+                {
+                    table.Add(incoming);
+                    accepted++;
+                }
+                else if (IncomingWins(incoming, local))
+                {
+                    copy(incoming, local);
+                    CopyStamps(incoming, local);
+                    accepted++;
+                }
+            }
+            return accepted;
+        }
     }
 
     /// <summary>
@@ -626,7 +788,11 @@ public class ReplicationEngine
             .Concat(r.Entries)
             .Concat(r.Revisions)
             .Concat(r.Audits)
-            .Concat(r.Icons);
+            .Concat(r.Icons)
+            .Concat(r.Accounts)
+            .Concat(r.AccountStates)
+            .Concat(r.AccountPasswords)
+            .Concat(r.SecondFactors);
 
     private static void Track(Dictionary<string, long> highWater, IReplicatedRow row)
     {

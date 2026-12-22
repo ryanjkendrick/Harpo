@@ -37,6 +37,12 @@ public class HarpoDbContext : DbContext
     public DbSet<PeerCursor> PeerCursors => Set<PeerCursor>();
     public DbSet<SiteSetting> SiteSettings => Set<SiteSetting>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
+    public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<AccountState> AccountStates => Set<AccountState>();
+    public DbSet<AccountPassword> AccountPasswords => Set<AccountPassword>();
+    public DbSet<SecondFactor> SecondFactors => Set<SecondFactor>();
+    public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
+    public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
 
     /// <summary>
     /// Set by the replication engine while applying rows received from a peer, so
@@ -144,6 +150,22 @@ public class HarpoDbContext : DbContext
             b.HasKey(x => x.Id);
             b.HasIndex(x => x.Username);
         });
+
+        modelBuilder.Entity<Account>(b =>
+        {
+            b.HasIndex(x => x.Username); // not unique: see Account on name clashes
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<AccountState>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<AccountPassword>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<SecondFactor>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<AccountLink>(b => b.HasIndex(x => x.AccountId));
+
+        modelBuilder.Entity<AccountCursor>(b => b.HasKey(x => x.OriginSiteId));
     }
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

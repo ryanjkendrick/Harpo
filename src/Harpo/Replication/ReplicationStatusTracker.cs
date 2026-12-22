@@ -15,10 +15,30 @@ public sealed class PeerSyncStatus
     public TimeSpan? ClockSkew { get; set; }
 }
 
+/// <summary>What this site last heard from another one, whichever of the two asked.</summary>
+public sealed record SeenSite(string SiteId, bool KnowsAccounts, DateTime SeenAtUtc);
+
 /// <summary>In-memory sync health per configured peer, shown on the admin page.</summary>
 public class ReplicationStatusTracker
 {
     private readonly ConcurrentDictionary<string, PeerSyncStatus> _peers = new();
+
+    private readonly ConcurrentDictionary<string, SeenSite> _sites = new();
+
+    /// <summary>
+    /// Every site this one has exchanged data with since it started, with
+    /// whether its version has accounts. Includes sites that only pull from here
+    /// and are not configured as peers.
+    /// </summary>
+    public IReadOnlyList<SeenSite> Sites => _sites.Values.OrderBy(s => s.SiteId, StringComparer.Ordinal).ToList();
+
+    public void NoteSite(string siteId, bool knowsAccounts)
+    {
+        if (siteId.Length > 0)
+        {
+            _sites[siteId] = new SeenSite(siteId, knowsAccounts, DateTime.UtcNow);
+        }
+    }
 
     public PeerSyncStatus GetOrAdd(string name, string url) =>
         _peers.GetOrAdd(name, _ => new PeerSyncStatus { Name = name, Url = url });

@@ -234,7 +234,7 @@ public sealed class TestSite : IDisposable
     {
         for (var round = 0; round < 100; round++)
         {
-            var request = new PullRequest { SiteId = SiteId, Vector = await Engine.GetVectorAsync() };
+            var request = await Engine.BuildRequestAsync();
             var response = await source.Engine.BuildResponseAsync(request);
             if (viaJson)
             {

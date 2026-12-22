@@ -1,6 +1,6 @@
 # Design: local accounts and one-time codes (0.10.0)
 
-Status: agreed 2026-12-22, written against 0.9.0. The first step is being built.
+Status: agreed 2026-12-22, written against 0.9.0. Being built, in the order below.
 The wider plan is in [auth-methods-plan.md](auth-methods-plan.md).
 
 **Goal:** someone with no directory can install Harpo, create real accounts, and keep
@@ -141,13 +141,15 @@ Offline copies already on a device keep working until they expire, as today.
 
 | Table | Holds | Replicates |
 | --- | --- | --- |
-| `Accounts` | Name, display name, site admin, disabled | Yes |
+| `Accounts` | Name, display name, site admin | Yes |
+| `AccountStates` | Whether the account is disabled | Yes |
 | `AccountPasswords` | Encrypted hash, when and by whom it was set | Yes |
 | `SecondFactors` | Encrypted secret, recovery code hashes, by username | Yes |
 | `AccountLinks` | Hash, expiry, who made it | No |
 
-They are separate because the newest version of a row wins. In a single table, a password
-change at one site could undo a disable made at another moments earlier.
+They are separate because the newest version of a row wins. In a single table, changing a
+password or removing admin rights at one site could undo a disable made at another moments
+earlier.
 
 The encrypted values join master key rotation.
 
@@ -156,10 +158,14 @@ The encrypted values join master key rotation.
 A 0.9 site ignores rows it doesn't know, but still counts the ones after them as received.
 It would never ask for them again, and would pass that gap on to sites that sync through it.
 
-- Sites will tell each other which kinds of rows they understand. When a peer gains one,
-  its neighbours fetch everything once more, as for personal vaults.
-- **Accounts can't be created while a known peer is older than 0.10.** The Administration
-  page says which one.
+- The account tables keep their own record of what has been received. Rows that couldn't
+  pass through an older site are fetched as soon as it is upgraded, and nothing else is
+  fetched again. (The first version of this design had every site fetch everything once
+  more, which could still miss rows if a neighbour asked before the upgraded site had them.)
+- Sites tell each other whether they know about accounts, and an older one is sent none.
+- **Accounts can't be created while a known peer is older than 0.10.** Nobody could sign in
+  there with one, and disabling an account wouldn't reach the sites beyond it. The
+  Administration page says which peer it is.
 - **Going back:** an AD site can return to 0.9. A `Local` site can't, because 0.9 has no
   way to sign in.
 
