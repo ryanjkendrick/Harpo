@@ -210,6 +210,8 @@ public class LocalPasswordsTests
     [InlineData("Tr7$kQ9!mZ2@wX5")]
     [InlineData("dragon under a winter moon")]
     [InlineData("jsmith likes long walks")]
+    [InlineData("我每天早上都喜欢在公园里散步喝茶")]
+    [InlineData("אניאוהבללכתבפארקבבוקר")]
     public void Good_passwords_need_no_symbols(string password) => Assert.Null(_passwords.Problem(password, "jsmith"));
 
     [Theory]
@@ -222,6 +224,10 @@ public class LocalPasswordsTests
     [InlineData("abcabcabcabcabcabc")]
     [InlineData("jsmithjsmith2026")]
     [InlineData("harpo-harpo-harpo")]
+    [InlineData("1qaz2wsx3edc4rfv")]
+    [InlineData("1q2w3e4r5t6y7u8i")]
+    [InlineData("qazwsxedcrfvtgb")]
+    [InlineData("zaq1xsw2cde3vfr4")]
     [InlineData("abcdefghijklmnop")]
     [InlineData("123456789abcdef")]
     [InlineData("passwordpassword1")]
@@ -416,6 +422,36 @@ public class SetupTests : IDisposable
         Assert.Contains(await _site.AuditAsync(), e => e.Action == AuditActions.AccountRecover);
         Assert.False(setup.CanRecover);
         await Assert.ThrowsAsync<VaultValidationException>(() => setup.RecoverAsync(setup.RecoveryCode, "a third good password", LocalSite.Address));
+    }
+
+    [Fact]
+    public async Task With_every_account_removed_setup_opens_again()
+    {
+        var admin = TestSite.User("root", siteAdmin: true);
+        var typo = await _site.AddAsync(admin, "typo");
+        Assert.Equal(SetupState.Done, await _site.NewSetup().GetStateAsync());
+        await _site.Accounts.SetDisabledAsync(admin, typo, true);
+        await _site.Accounts.RemoveAsync(admin, typo);
+        Assert.False(await _site.NewSetup().LacksAdminAsync());
+        Assert.Equal(SetupState.Ready, await _site.NewSetup().GetStateAsync());
+        Assert.NotNull(await _site.SetUpAsync());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)] // nothing about the account differs the second time
+    public async Task Recovery_cancels_what_the_recovered_admin_had_made_for_others(int times)
+    {
+        var ada = await _site.SetUpAsync();
+        _site.RecoverAdmin = "ada";
+        for (var i = 0; i < times; i++)
+        {
+            var link = await _site.Accounts.CreateAsync((await _site.TrySignInAsync("ada", i == 0 ? LocalSite.Password : "another good password 0"))!,
+                $"eve{i}", "", siteAdmin: true);
+            var setup = _site.NewSetup();
+            await setup.RecoverAsync(setup.RecoveryCode, $"another good password {i}", null);
+            await Assert.ThrowsAsync<VaultValidationException>(() => _site.Accounts.UseLinkAsync(link.Secret, "a third good password", null));
+        }
     }
 
     [Fact]
@@ -786,7 +822,7 @@ public class LocalAccountTests : IDisposable
     }
 
     [Fact]
-    public async Task An_account_is_removed_only_when_disabled_and_nothing_belongs_to_its_name()
+    public async Task An_account_is_removed_only_when_disabled_and_after_seeing_what_belongs_to_its_name()
     {
         var ada = await _site.SetUpAsync();
         var id = await _site.AddAsync(ada, "bob");
@@ -794,11 +830,16 @@ public class LocalAccountTests : IDisposable
         var group = await _site.Groups.CreateGroupAsync(bob, "Bob's", "");
         Assert.Contains("Disable the account first", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
         await _site.Accounts.SetDisabledAsync(ada, id, true);
-        Assert.Contains("still has 1 group membership", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
+        async Task<string> AskedAsync() =>
+            (await Assert.ThrowsAsync<NameInUseException>(() => _site.Accounts.RemoveAsync(ada, id))).Message;
+        Assert.Contains("still has 1 group membership", await AskedAsync());
 
         // In the bin it can still be restored, with bob in it.
         await _site.Groups.DeleteGroupAsync(ada, group.Id);
-        Assert.Contains("still has 1 group membership", await RefusedAsync(() => _site.Accounts.RemoveAsync(ada, id)));
+        Assert.Contains("still has 1 group membership", await AskedAsync());
+        await _site.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
+        Assert.EndsWith("1 group membership stayed with the username", (await _site.AuditAsync())[^1].Detail);
+        await Assert.ThrowsAsync<NameInUseException>(() => _site.Accounts.CreateAsync(ada, "bob", "", false));
 
         var typo = await _site.AddAsync(ada, "bobb");
         await _site.Accounts.SetDisabledAsync(ada, typo, true);
@@ -1089,6 +1130,44 @@ public class LocalAccountSitesTests : IDisposable
         await Assert.ThrowsAsync<VaultValidationException>(() => _branch.Accounts.UseLinkAsync(link.Secret, Other, null));
     }
 
+    [Theory]
+    [InlineData("disable, enable")]
+    [InlineData("disable, remove")]
+    [InlineData("demote, promote")]
+    public async Task A_void_link_stays_void_when_what_voided_it_is_undone(string changes)
+    {
+        var ada = await _hq.SetUpAsync();
+        var id = await _hq.AddAsync(ada, "mallory", siteAdmin: true);
+        await SyncAsync();
+        var link = await _branch.Accounts.CreateAsync((await _branch.TrySignInAsync("mallory"))!, "eve", "", siteAdmin: true);
+        foreach (var change in changes.Split(", "))
+        {
+            await (change switch
+            {
+                "disable" => _hq.Accounts.SetDisabledAsync(ada, id, true),
+                "enable" => _hq.Accounts.SetDisabledAsync(ada, id, false),
+                "demote" => _hq.Accounts.SetSiteAdminAsync(ada, id, false),
+                "promote" => _hq.Accounts.SetSiteAdminAsync(ada, id, true),
+                _ => _hq.Accounts.RemoveAsync(ada, id, confirmBelongings: true),
+            });
+        }
+        await SyncAsync(); // branch hears of all of it at once
+        await Assert.ThrowsAsync<VaultValidationException>(() => _branch.Accounts.UseLinkAsync(link.Secret, Other, null));
+    }
+
+    [Fact]
+    public async Task A_reset_link_does_not_outlive_its_accounts_being_disabled_elsewhere_for_a_while()
+    {
+        var ada = await _hq.SetUpAsync();
+        var id = await _hq.AddAsync(ada, "bob");
+        await SyncAsync();
+        var link = await _branch.Accounts.CreateLinkAsync((await _branch.TrySignInAsync("ada"))!, id);
+        await _hq.Accounts.SetDisabledAsync(ada, id, true);
+        await _hq.Accounts.SetDisabledAsync(ada, id, false);
+        await SyncAsync();
+        await Assert.ThrowsAsync<VaultValidationException>(() => _branch.Accounts.UseLinkAsync(link.Secret, Other, null));
+    }
+
     [Fact]
     public async Task Disabling_wins_over_an_earlier_change_from_a_site_whose_clock_is_ahead()
     {
@@ -1369,9 +1448,63 @@ public class LocalAccountsBesideDirectoryTests : IDisposable
         Assert.Equal(["ada", "bob"], elsewhere.Usernames);
         Assert.Equal(["bob"], elsewhere.RefusedHere);
 
-        // Settled where the account is, and not before the vault is dealt with.
+        Assert.Equal(2, await hq.NewSetup().CountTakenNamesAsync());
+
+        // It is the same person: handed over where the account is, and nothing of theirs is lost.
         var id = (await branch.Accounts.GetAccountsAsync(ada)).Single(a => a.Username == "bob").Id;
         await branch.Accounts.SetDisabledAsync(ada, id, true);
-        Assert.Contains("a personal vault", (await Assert.ThrowsAsync<VaultValidationException>(() => branch.Accounts.RemoveAsync(ada, id))).Message);
+        Assert.Contains("a personal vault", (await Assert.ThrowsAsync<NameInUseException>(() => branch.Accounts.RemoveAsync(ada, id))).Message);
+        await branch.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
+        await hq.Site.PullFromAsync(branch.Site);
+        var bob = (await hq.TrySignInAsync("bob", "bob"))!;
+        Assert.Contains(await hq.Groups.GetMyGroupsAsync(bob), g => g.Group.OwnerUsername.Length > 0);
+    }
+
+    [Fact]
+    public async Task Refusals_at_another_site_are_not_listed_as_refused_here()
+    {
+        using var branch = new LocalSite("branch");
+        await branch.AddAsync(await branch.SetUpAsync(), "bob");
+        using var hq = new LocalSite("hq", directory: _directory, localAccounts: false);
+        using var third = new LocalSite("third", directory: _directory, localAccounts: false);
+        await third.Site.PullFromAsync(branch.Site);
+        await hq.Site.PullFromAsync(branch.Site);
+        await third.SignIn.WithPasswordAsync("bob", "bob", IPAddress.Loopback, default);
+        await hq.Site.PullFromAsync(third.Site);
+        Assert.Equal(["bob"], (await third.Accounts.GetElsewhereAsync(_admin)).RefusedHere);
+        Assert.Empty((await hq.Accounts.GetElsewhereAsync(_admin)).RefusedHere);
+    }
+
+    [Fact]
+    public async Task Moving_to_a_directory_hands_every_username_over_the_last_admins_own_included()
+    {
+        // As Program.cs would set the site up during the move: its accounts are older than the directory.
+        await _site.AddAsync(_admin, "bobby", siteAdmin: true);
+        _directory.Users.DevUsers.Add(new DevAuthOptions.DevUser { Username = "bobby", Password = "bobby" });
+        var bobby = (await _site.TrySignInAsync("bobby"))!;
+        await _site.Groups.EnsurePersonalVaultAsync(bobby);
+        Assert.Null(await _site.TrySignInAsync("bobby", "bobby"));
+
+        var id = Assert.Single(await _site.Accounts.GetAccountsAsync(bobby)).Id;
+        await Assert.ThrowsAsync<NameInUseException>(() => _site.Accounts.RemoveAsync(bobby, id));
+        await _site.Accounts.RemoveAsync(bobby, id, confirmBelongings: true);
+
+        Assert.False(await _site.IsLiveAsync(bobby));
+        var same = (await _site.TrySignInAsync("bobby", "bobby"))!;
+        Assert.Contains(await _site.Groups.GetMyGroupsAsync(same), g => g.Group.OwnerUsername.Length > 0);
+    }
+
+    [Fact]
+    public async Task A_removed_local_account_can_be_added_again_with_what_belonged_to_it()
+    {
+        var id = await _site.AddAsync(_admin, "ann");
+        await _site.Groups.EnsurePersonalVaultAsync((await _site.TrySignInAsync("ann"))!);
+        await _site.Accounts.RemoveAsync(_admin, id, confirmBelongings: true);
+        await Assert.ThrowsAsync<NameInUseException>(() => _site.Accounts.CreateAsync(_admin, "ann", "", false));
+
+        _directory.Down = true; // cannot say whether it has an ann by now
+        await Assert.ThrowsAsync<VaultValidationException>(() => _site.Accounts.CreateAsync(_admin, "ann", "", false, confirmNameInUse: true));
+        _directory.Down = false;
+        await _site.Accounts.CreateAsync(_admin, "ann", "", false, confirmNameInUse: true);
     }
 }

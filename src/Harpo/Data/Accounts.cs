@@ -95,7 +95,7 @@ public class AccountNotice : IReplicatedRow
     public Guid AccountId { get; set; }
     public string LinkMadeBy { get; set; } = "";
     public DateTime LinkMadeAtUtc { get; set; }
-    /// <summary>Set once the person says they have read it. Their account page goes on showing the latest.</summary>
+    /// <summary>Set once someone signed in as the person says they have read it. Their account page goes on listing it.</summary>
     public bool Seen { get; set; }
 
     public string OriginSiteId { get; set; } = "";
@@ -114,10 +114,11 @@ public class AccountLink
     public string Id { get; set; } = "";
     public Guid AccountId { get; set; }
     /// <summary>
-    /// The password the account had when the link was made (<see cref="Harpo.Security.LocalAccount.Stamp"/>;
-    /// empty if none). Once it has another one, however that came about, the link is void.
+    /// Which versions of the account and of its maker's account the link was made
+    /// for (AccountService.IssuedFor). Compared, not re-judged: once either has
+    /// changed, on whichever site, the link is void, and stays so if the change is undone.
     /// </summary>
-    public string PasswordStamp { get; set; } = "";
+    public string IssuedFor { get; set; } = "";
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAtUtc { get; set; }
     public DateTime ExpiresAtUtc { get; set; }

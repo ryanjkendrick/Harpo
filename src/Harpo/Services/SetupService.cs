@@ -70,6 +70,10 @@ public sealed class SetupService
     public async Task<bool> LacksAdminAsync(CancellationToken ct = default) =>
         _methods.OnlyLocalAccounts && await _accounts.AnyAsync(ct) && !await _accounts.HasAdminAsync(ct);
 
+    /// <summary>On a site that uses only the directory: how many usernames are refused because a local account has them.</summary>
+    public Task<int> CountTakenNamesAsync(CancellationToken ct = default) =>
+        _methods.LocalAccounts || !_methods.Directory ? Task.FromResult(0) : _accounts.CountNamesAsync(ct);
+
     /// <summary>Whether the recovery page has anything to offer.</summary>
     public bool CanRecover => _methods.LocalAccounts && RecoverAdmin.Length > 0 && !_recovered;
 
@@ -84,7 +88,7 @@ public sealed class SetupService
         }
         if (await _accounts.AnyAsync(ct))
         {
-            _done = true; // accounts are never erased, so this cannot change back
+            _done = true; // until the next start: the last admin cannot be removed here
             return SetupState.Done;
         }
         // A second site must not get an admin of its own that has nothing to do with the first's.
@@ -160,11 +164,12 @@ public sealed class SetupCodeLogger(SetupService setup, TimeProvider time, ILogg
         }
         try
         {
-            if (!setup.CanRecover && await setup.LacksAdminAsync(stoppingToken))
+            if (await setup.CountTakenNamesAsync(stoppingToken) is > 0 and var taken)
             {
                 logger.LogWarning(
-                    "This site has accounts, but no site administrator who can sign in. Set Auth:RecoverAdmin to the username of one "
-                    + "of them and restart: Harpo then logs a code for making it a site admin with a new password.");
+                    "{Count} username(s) belong to accounts kept in Harpo, made on another site or before this one used only the directory. "
+                    + "Anyone in the directory with one of them is refused here. The Administration page lists them; if no site admin can "
+                    + "sign in, set Auth:LocalAccounts to true to let those accounts in here as well.", taken);
             }
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2), time);
             var saidWaiting = false;
@@ -173,6 +178,13 @@ public sealed class SetupCodeLogger(SetupService setup, TimeProvider time, ILogg
                 switch (await setup.GetStateAsync(stoppingToken))
                 {
                     case SetupState.Done:
+                        // Here rather than at the start: the accounts may have come from a peer since.
+                        if (!setup.CanRecover && await setup.LacksAdminAsync(stoppingToken))
+                        {
+                            logger.LogWarning(
+                                "This site has accounts, but no site administrator who can sign in. Set Auth:RecoverAdmin to the username of one "
+                                + "of them and restart: Harpo then logs a code for making it a site admin with a new password.");
+                        }
                         return;
                     case SetupState.Ready:
                         logger.LogWarning(

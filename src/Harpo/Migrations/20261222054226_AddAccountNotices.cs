@@ -19,7 +19,7 @@ public partial class AddAccountNotices : Migration
             defaultValue: "");
 
         migrationBuilder.AddColumn<string>(
-            name: "PasswordStamp",
+            name: "IssuedFor",
             table: "AccountLinks",
             type: "TEXT",
             nullable: false,
@@ -66,7 +66,7 @@ public partial class AddAccountNotices : Migration
             table: "UserSessions");
 
         migrationBuilder.DropColumn(
-            name: "PasswordStamp",
+            name: "IssuedFor",
             table: "AccountLinks");
     }
 }

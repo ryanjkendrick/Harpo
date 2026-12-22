@@ -70,10 +70,19 @@ one. Each account has a random id, so both rows survive and the clash is always 
 with. Someone from the directory with the same username is refused there, or they would open
 the other person's vault. The Administration page lists those accounts and who was refused.
 
+If it is the same person, the username is handed over by removing the account (below). A
+site that moves from `Local` to `Ldap` is in the same position with its own accounts, so
+it does this with `Auth__LocalAccounts=true` for a while: each admin signs in with their
+Harpo password and removes the accounts, their own last. Harpo warns at the start while a
+site with only a directory has such names.
+
 **Disabling, not deleting.** A deleted name could be given to someone new, who would
-inherit the old person's passwords. A disabled account can be removed only once nothing
-belongs to its name: no personal vault, and no membership, not even of a deleted group that
-could be restored. That is for typing errors, and for the clash above.
+inherit the old person's passwords. So removing an account shows what stays with the name
+(a personal vault, memberships, even of a deleted group that could be restored) and has to
+be confirmed; the audit log says what stayed. It has to be disabled first, except beside a
+directory, where an admin may have to hand over their own name. Adding that name again
+shows the same things and has to be confirmed too. Removing is for typing errors, and for
+the clash above.
 
 **Site admin** becomes a switch on the account. The last enabled one can't be switched
 off or disabled. One who hasn't chosen a password yet doesn't count. With AD on this rule
@@ -102,9 +111,10 @@ Used for new accounts (valid 3 days) and forgotten passwords (valid 1 day).
 - The secret part comes after a `#`, so it never reaches the server's or proxy's logs, and
   a chat app previewing the link can't use it up.
 - Only a hash of it is stored. Making a new link cancels the old one.
-- It is tied to the password the account had when it was made. Once that changes, by
-  whatever way and at whatever site, the link is void.
-- It is also void once whoever made it is disabled or no longer a site admin.
+- It is tied to the versions of the account's password and state, and of its maker's role
+  and state, at the time it was made. Once any of those changes, by whatever way and at
+  whatever site, the link is void, and stays void if the change is undone.
+- Recovery from the server also cancels the links that admin had made for others.
 
 **Making a reset link** ends nothing by itself. **Using one** ends all the person's sessions.
 
@@ -116,7 +126,9 @@ fully prevents this, so Harpo makes it visible:
 
 - Making and using a link are both audited.
 - The person sees who made a reset link and when, on every page until they say they have
-  read it. It shows as soon as the link is made, used or not, and stays on their account page.
+  read it. It shows as soon as the link is made, used or not. Their account page goes on
+  listing the last ten with when each was marked as read, since whoever used a link could
+  have marked it.
 - A reset leaves the second factor in place. Removing that is a separate audited action.
 
 An admin willing to do both still gets in, and the README will say so. The same is already
@@ -168,8 +180,8 @@ Offline copies already on a device keep working until they expire, as today.
 | `AccountStates` | Whether the account is disabled | Yes |
 | `AccountPasswords` | Encrypted hash, when and by whom it was set | Yes |
 | `SecondFactors` | Encrypted secret, recovery code hashes, by username | Yes |
-| `AccountNotices` | Who last made a reset link and when, and whether the person has read it | Yes |
-| `AccountLinks` | Hash, expiry, who made it | No |
+| `AccountNotices` | One row for each reset link: who made it and when, and whether it was marked as read | Yes |
+| `AccountLinks` | Hash, expiry, who made it, what it was made for | No |
 
 They are separate because the newest version of a row wins. In a single table, changing a
 password or removing admin rights at one site could undo a disable made at another moments
@@ -213,6 +225,9 @@ admin; links made and used; passwords changed; second factors added, removed; re
 - Two sites that are out of contact can each accept the same one-time code while it is valid.
 - A session at another site can still change a password in the seconds before a reset
   reaches it, and the newer change wins.
+- If someone from the directory first uses Harpo while two sites are out of contact, and the
+  other site adds a local account of that name in the meantime, nothing warns either site.
+  After they sync the local account opens the vault, and the directory person is refused.
 - If two site admins settle a name clash at two sites at the same moment and each keep a
   different account, neither is left. Adding it again shows what belongs to the name.
 - One-time codes can be phished. Security keys resist that, and come later.

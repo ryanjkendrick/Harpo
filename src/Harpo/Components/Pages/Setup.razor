@@ -58,7 +58,8 @@
             @if (_inUse is not null)
             {
                 <div class="alert alert-warning">
-                    @_inUse
+                    @_inUse If you also sign in through a directory at another site, you will no longer be able to there:
+                    a username has one way in.
                     <label class="check-line">
                         <InputCheckbox @bind-Value="Model.ConfirmNameInUse" /> That is right: it is my own name.
                     </label>

@@ -90,6 +90,9 @@ public sealed class AccountService
     /// <summary>Whether this site signs people in with local accounts.</summary>
     public bool Enabled => _methods.LocalAccounts;
 
+    /// <summary>Whether a directory signs people in here too, so that a username can be handed over to it.</summary>
+    public bool BesideDirectory => _methods.LocalAccounts && _methods.Directory;
+
     public int MinPasswordLength => _passwords.MinLength;
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -152,9 +155,10 @@ public sealed class AccountService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var names = await db.Accounts.Where(a => !a.IsDeleted).Select(a => a.Username).Distinct().OrderBy(n => n).ToListAsync(ct);
         var since = Now.AddDays(-30);
+        var here = db.SiteId;
         var refused = names.Count == 0 ? []
             : await db.AuditEvents
-                .Where(e => e.Action == AuditActions.LoginFailure && e.Detail == EndedSessions.NameTaken && e.OccurredAtUtc > since)
+                .Where(e => e.OriginSiteId == here && e.Action == AuditActions.LoginFailure && e.Detail == EndedSessions.NameTaken && e.OccurredAtUtc > since)
                 .Select(e => e.Username).Distinct().ToListAsync(ct);
         return new AccountsElsewhere(names, refused.Where(names.Contains).Order(StringComparer.Ordinal).ToList());
     }
@@ -211,7 +215,7 @@ public sealed class AccountService
             db.AccountLinks.Add(new AccountLink
             {
                 Id = HashOf(secret), AccountId = accountId, CreatedBy = admin.Username, CreatedAtUtc = now, ExpiresAtUtc = expires,
-                PasswordStamp = account.Stamp,
+                IssuedFor = IssuedFor(account, (await LocalAuthenticator.LoadAsync(db, [admin.Username], ct)).FirstOrDefault()),
             });
             if (reset)
             {
@@ -282,38 +286,47 @@ public sealed class AccountService
     }
 
     /// <summary>
-    /// Removes one of two accounts of the same name, or a disabled one whose name
-    /// nothing belongs to any more. Otherwise the name, set free, could be given to
-    /// someone new, who would inherit what belongs to it.
+    /// Removes one of two accounts of the same name, or one that is no longer wanted.
+    /// Groups and a vault belong to the name, not to the account: they stay, for the
+    /// person who has that username in a directory. <paramref name="confirmBelongings"/>:
+    /// the admin has been shown them (see <see cref="NameInUseException"/>).
     /// </summary>
-    public async Task RemoveAsync(UserContext admin, Guid accountId, CancellationToken ct = default)
+    public async Task RemoveAsync(UserContext admin, Guid accountId, bool confirmBelongings = false, CancellationToken ct = default)
     {
         await RequireAdminAsync(admin, ct);
         LocalAccount account;
+        var belongs = "";
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
             account = await RequireAccountAsync(db, accountId, ct);
             if (!account.Clashes)
             {
-                if (account.State?.IsDisabled != true)
+                // Beside a directory this hands the name over to it, which an admin must
+                // be able to do for their own account too: nobody else may be left.
+                if (account.State?.IsDisabled != true && !BesideDirectory)
                 {
                     throw new VaultValidationException("Disable the account first.");
                 }
-                var belongs = await WhatBelongsToAsync(db, account.Account.Username, ct);
-                if (belongs.Length > 0)
+                belongs = await WhatBelongsToAsync(db, account.Account.Username, ct);
+                if (belongs.Length > 0 && !confirmBelongings)
                 {
-                    throw new VaultValidationException(
-                        $"'{account.Account.Username}' still has {belongs}, which the next person of that name would get. "
-                        + "Take over the vault and remove the memberships first, or leave the account disabled.");
+                    throw new NameInUseException(
+                        $"'{account.Account.Username}' still has {belongs}. Those stay with the username: whoever signs in with it next, "
+                        + "through a directory or with a new account, gets them.");
                 }
             }
             await MarkRemovedAsync(db, account, ct);
             await db.SaveChangesAsync(ct);
         }
+        if (!account.Clashes)
+        {
+            await _sessions.EndAllForUserAsync(account.Account.Username, ct);
+        }
         await _audit.RecordAsync(admin, AuditActions.AccountRemove, account.Account.Username,
             $"the one {account.Account.CreatedBy} made on {account.Account.CreatedAtUtc:yyyy-MM-dd HH:mm} UTC"
-            + (account.Clashes ? "; another has the same name" : "; nothing belonged to it"));
+            + (account.Clashes ? "; another has the same name"
+                : belongs.Length > 0 ? $"; {belongs} stayed with the username" : "; nothing belonged to it"));
     }
 
     // ---- the people themselves ----
@@ -452,11 +465,17 @@ public sealed class AccountService
         return (await LocalAuthenticator.LoadAsync(db, null, ct)).Any(a => a.Account.IsSiteAdmin && a.CanSignIn);
     }
 
-    /// <summary>Whether any local account exists or ever did, here or on a site this one has synced with.</summary>
+    /// <summary>Whether any local account exists, made here or on a site this one has synced with. Removed ones do not count: nobody can sign in with those.</summary>
     internal async Task<bool> AnyAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.Accounts.AnyAsync(ct);
+        return await db.Accounts.AnyAsync(a => !a.IsDeleted, ct);
+    }
+
+    internal async Task<int> CountNamesAsync(CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await db.Accounts.Where(a => !a.IsDeleted).Select(a => a.Username).Distinct().CountAsync(ct);
     }
 
     internal async Task<AuthResult> CreateFirstAdminAsync(
@@ -496,6 +515,8 @@ public sealed class AccountService
                 await MarkRemovedAsync(db, other, ct);
             }
             removed = accounts.Count - 1;
+            // If someone else had got in as this admin, the links they made must go too.
+            await CancelLinksAsync(db, accounts[0], ct);
             var kept = accounts[0].Account;
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
@@ -547,7 +568,7 @@ public sealed class AccountService
         {
             throw new VaultValidationException($"There is already an account named '{username}'.", "username");
         }
-        if (storedPassword is not null && await db.Accounts.AnyAsync(ct))
+        if (storedPassword is not null && await db.Accounts.AnyAsync(a => !a.IsDeleted, ct))
         {
             throw new VaultValidationException("Harpo has been set up already.");
         }
@@ -559,13 +580,15 @@ public sealed class AccountService
             {
                 throw new VaultValidationException($"'{username}' is an account in the directory. Choose another name.", "username");
             }
-            if (inUse.Length > 0)
+            // Unless it had a local account before: then it was a person of ours.
+            var wasOurs = directory.Status == DirectoryLookupStatus.NotFound && await db.Accounts.AnyAsync(a => a.Username == username, ct);
+            if (inUse.Length > 0 && !wasOurs)
             {
                 throw new VaultValidationException(
                     $"'{username}' already has {inUse}, so it may belong to someone from the directory. Choose another name.", "username");
             }
         }
-        else if (inUse.Length > 0 && !confirmNameInUse)
+        if (inUse.Length > 0 && !confirmNameInUse)
         {
             throw new NameInUseException($"'{username}' already has {inUse}. Whoever gets this account gets those too.");
         }
@@ -621,6 +644,11 @@ public sealed class AccountService
         {
             db.AccountStates.Add(row = new AccountState { Id = accountId });
         }
+        else
+        {
+            // A new version even if nothing differs: links go by it (see IssuedFor).
+            db.Entry(row).State = EntityState.Modified;
+        }
         (row.IsDisabled, row.ChangedBy) = (disabled, by);
     }
 
@@ -640,14 +668,27 @@ public sealed class AccountService
             .Where(l => l.AccountId == account.Account.Id || l.CreatedBy == account.Account.Username).ToListAsync(ct));
 
     /// <summary>
-    /// Whether a link that has not expired can still be used: the account may sign in
-    /// and has the password it had when the link was made, and whoever made it is
-    /// still an admin. All of that may have changed on another site.
+    /// Whether a link that has not expired can still be used: nothing it depends on
+    /// has changed since, here or on another site.
     /// </summary>
-    private static bool Works(AccountLink link, LocalAccount account, IEnumerable<LocalAccount> accounts) =>
-        !account.Clashes && account.State?.IsDisabled != true && link.PasswordStamp == account.Stamp
-        // No local account of that name: made by an admin from the directory.
-        && accounts.Where(a => a.Account.Username == link.CreatedBy).All(a => a.CanSignIn && a.Account.IsSiteAdmin);
+    private static bool Works(AccountLink link, LocalAccount account, IEnumerable<LocalAccount> accounts)
+    {
+        var maker = accounts.FirstOrDefault(a => a.Account.Username == link.CreatedBy);
+        return !account.Clashes && account.State?.IsDisabled != true
+            && (maker is null || maker is { CanSignIn: true, Account.IsSiteAdmin: true })
+            && link.IssuedFor == IssuedFor(account, maker);
+    }
+
+    /// <summary>
+    /// The versions a link depends on: the account's password and whether it is
+    /// disabled; its maker's role and whether they are. An admin from the directory
+    /// has no account, which differs from having one that has since been removed.
+    /// </summary>
+    private static string IssuedFor(LocalAccount account, LocalAccount? maker)
+    {
+        static string Version(IReplicatedRow? row) => row is null ? "-" : $"{row.OriginSiteId}:{row.OriginSeq}";
+        return string.Join('|', Version(account.Password), Version(account.State), Version(maker?.Account), Version(maker?.State));
+    }
 
     private static async Task<(AccountLink? Link, LocalAccount? Account)> FindLinkAsync(
         HarpoDbContext db, string id, DateTime now, CancellationToken ct)

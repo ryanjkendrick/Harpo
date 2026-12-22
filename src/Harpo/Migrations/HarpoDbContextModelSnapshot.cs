@@ -99,7 +99,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("ExpiresAtUtc")
                     .HasColumnType("TEXT");
 
-                b.Property<string>("PasswordStamp")
+                b.Property<string>("IssuedFor")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

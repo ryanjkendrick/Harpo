@@ -20,6 +20,9 @@ public class HarpoDbContext : DbContext
     private readonly TimeProvider _time;
     private readonly string _siteId;
 
+    /// <summary>This site's id, which every row written here carries.</summary>
+    internal string SiteId => _siteId;
+
     public HarpoDbContext(DbContextOptions<HarpoDbContext> options, TimeProvider time, IOptions<SiteOptions> site)
         : base(options)
     {

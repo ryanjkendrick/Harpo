@@ -25,7 +25,14 @@ public sealed class LocalPasswords
     /// <summary>Long enough for any passphrase; without a limit, someone not signed in could make the server hash megabytes.</summary>
     public const int MaxLength = 256;
 
-    private static readonly string[] KeyboardRows = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "poiuytrewq", "lkjhgfdsa", "mnbvcxz"];
+    /// <summary>Along the rows both ways, down the columns, up and down them, and zigzag between two rows.</summary>
+    private static readonly string[] KeyboardRuns =
+    [
+        "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "poiuytrewq", "lkjhgfdsa", "mnbvcxz",
+        "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p", "zaq1xsw2cde3vfr4bgt5nhy6mju7ki8lo9p0", "1qazxsw23edcvfr45tgbnhy67ujm",
+        "qazwsxedcrfvtgbyhnujmikolp", "qazxswedcvfrtgbnhyujm",
+        "1q2w3e4r5t6y7u8i9o0p", "q1w2e3r4t5y6u7i8o9p0", "qawsedrftgyhujikolp", "azsxdcfvgbhnjm",
+    ];
 
     private static readonly string[] Predictable =
     [
@@ -135,7 +142,7 @@ public sealed class LocalPasswords
             }
             longest = Math.Max(longest, length);
         }
-        foreach (var row in KeyboardRows)
+        foreach (var row in KeyboardRuns)
         {
             var length = 0;
             var at = row.IndexOf(text[0]);

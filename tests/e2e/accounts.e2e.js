@@ -229,7 +229,10 @@ async function takeLink(page) {
         await Promise.all([bob.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
             bob.evaluate(() => document.querySelector(".reset-detail form").requestSubmit())]);
         await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" });
-        check("until they have read it", !(await bob.$(".reset-notice")));
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        check("until they have read it, and the account page goes on listing it", !(await bob.$(".reset-notice"))
+            && (await text(bob, ".reset-history")).includes("made by ada"), await text(bob));
+        await shot(bob, "account-history");
         await signedOutThere;
         check("the open page on the other site was sent to sign-in", at(bobThere) === "/login", bobThere.url());
         await bobThere.goto(reset, { waitUntil: "networkidle2" });
@@ -268,6 +271,14 @@ async function takeLink(page) {
             return ada.evaluate(() => document.querySelector(".audit-table")?.textContent);
         });
         check("the audit log has all of it", ["account.create", "account.link", "account.password", "account.disable"].every((a) => audit.includes(a)));
+
+        await change(ada, "bob", "Remove");
+        await until("the question", () => ada.$(".name-belongings"), 5000);
+        check("removing an account first shows what stays with the username", (await text(ada, ".name-belongings")).includes("a personal vault"), await text(ada, ".name-belongings"));
+        await shot(ada, "remove-account");
+        await ada.click(".confirm-change");
+        await until("the row to go", async () => !(await text(ada, ".accounts-table")).includes("bob"), 5000).catch(() => { });
+        check("and removes it once that is confirmed", !(await text(ada, ".accounts-table")).includes("bob"), await text(ada, ".accounts-table"));
 
         // 5. Locked out
         compose(["up", "-d", "hq"], { HARPO_RECOVER_ADMIN: "ada" });

@@ -30,24 +30,34 @@
             </p>
             @{
                 var unread = _mine.Unread.ToList();
-                var shown = unread.Count > 0 ? unread : _mine.Notices.Take(1).ToList();
+                // Always listed: whoever used a link to sign in as this person could also have marked it as read.
+                var read = _mine.Notices.Where(n => n.Seen).Take(10).ToList();
             }
-            @if (shown.Count > 0)
+            @if (unread.Count > 0)
             {
-                <div class="alert @(unread.Count > 0 ? "alert-warning" : "alert-quiet") reset-detail">
-                    @foreach (var notice in shown)
+                <div class="alert alert-warning reset-detail">
+                    @foreach (var notice in unread)
                     {
                         <div><strong>@notice.LinkMadeBy</strong> made a link to reset your password on @When(notice.LinkMadeAtUtc).</div>
                     }
                     Whoever had it could sign in as you, your personal vault included. If you did not ask for it, find out why.
                     Changing your password here makes any link that was not used worthless.
-                    @if (unread.Count > 0)
-                    {
-                        <EditForm Model="Read" OnSubmit="DismissAsync" FormName="dismiss-notice">
-                            <input type="hidden" name="Read.Shown" value="@string.Join(',', unread.Select(n => n.Id))" />
-                            <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
-                        </EditForm>
-                    }
+                    <EditForm Model="Read" OnSubmit="DismissAsync" FormName="dismiss-notice">
+                        <input type="hidden" name="Read.Shown" value="@string.Join(',', unread.Select(n => n.Id))" />
+                        <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
+                    </EditForm>
+                </div>
+            }
+            @if (read.Count > 0)
+            {
+                <div class="alert alert-quiet reset-history">
+                    Earlier links to reset your password. If you did not mark one as read yourself, someone else was signed in as you.
+                    <ul>
+                        @foreach (var notice in read)
+                        {
+                            <li>made by <strong>@notice.LinkMadeBy</strong> on @When(notice.LinkMadeAtUtc), marked as read on @When(notice.UpdatedAtUtc)</li>
+                        }
+                    </ul>
                 </div>
             }
             @if (_changed)

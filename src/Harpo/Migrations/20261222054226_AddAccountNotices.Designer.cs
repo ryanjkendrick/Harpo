@@ -97,7 +97,7 @@ partial class AddAccountNotices
                 b.Property<DateTime>("ExpiresAtUtc")
                     .HasColumnType("TEXT");
 
-                b.Property<string>("PasswordStamp")
+                b.Property<string>("IssuedFor")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

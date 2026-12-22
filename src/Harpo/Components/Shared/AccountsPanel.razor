@@ -7,8 +7,8 @@
     <h2>Accounts</h2>
     <p class="muted">
         The accounts kept in Harpo itself. A new one comes with a link its owner opens to choose a password;
-        nobody else ever needs to know it. When someone leaves, disable their account. It can be removed only once
-        nothing belongs to its name any more, so that nobody else is ever given that along with the name.
+        nobody else ever needs to know it. When someone leaves, disable their account rather than removing it: their
+        groups and personal vault belong to the username, and whoever gets that next would get those too.
     </p>
 
     @if (_accounts is null)
@@ -103,7 +103,7 @@
                                         <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsDisabled ? Change.Enable : Change.Disable, account)">
                                             @(account.IsDisabled ? "Enable…" : "Disable…")
                                         </button>
-                                        @if (account.IsDisabled)
+                                        @if (account.IsDisabled || Accounts.BesideDirectory)
                                         {
                                             <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Remove, account)">Remove…</button>
                                         }
@@ -136,7 +136,10 @@
         </label>
         @if (_inUse is not null)
         {
-            <div class="alert alert-warning name-in-use" role="alert">@_inUse Only go on if it is the same person.</div>
+            <div class="alert alert-warning name-in-use" role="alert">
+                @_inUse Only go on if it is the same person. If they also sign in through a directory at another site, they will
+                no longer be able to there: a username has one way in.
+            </div>
         }
         @if (_error is not null)
         {
@@ -175,13 +178,19 @@
 <Modal Visible="_asked is not null" Title="@Question.Title" OnClose="() => _asked = null">
     <div class="form-grid">
         <p>@Question.Text</p>
+        @if (_belongs is not null)
+        {
+            <div class="alert alert-warning name-belongings" role="alert">
+                @_belongs Remove it only to hand the username to the same person in your directory. Otherwise leave it disabled.
+            </div>
+        }
         @if (_error is not null)
         {
             <div class="alert alert-error" role="alert">@_error</div>
         }
         <div class="modal-footer">
             <button type="button" class="btn btn-ghost" @onclick="() => _asked = null">Cancel</button>
-            <button type="button" class="btn @(Question.Danger ? "btn-danger" : "btn-primary") confirm-change" disabled="@_busy" @onclick="ApplyAsync">@Question.Button</button>
+            <button type="button" class="btn @(Question.Danger ? "btn-danger" : "btn-primary") confirm-change" disabled="@_busy" @onclick="ApplyAsync">@(_belongs is null ? Question.Button : "It is the same person: remove")</button>
         </div>
     </div>
 </Modal>
@@ -210,6 +219,7 @@
 
     private Change? _asked;
     private AccountSummary? _account;
+    private string? _belongs;
     private string? _error;
     private bool _busy;
 
@@ -295,7 +305,7 @@
 
     private void Ask(Change change, AccountSummary account)
     {
-        (_asked, _account, _error) = (change, account, null);
+        (_asked, _account, _belongs, _error) = (change, account, null, null);
     }
 
     private Task ApplyAsync() => RunAsync(async () =>
@@ -313,7 +323,15 @@
                 await Accounts.SetDisabledAsync(User, id, _asked == Change.Disable);
                 break;
             case Change.Remove:
-                await Accounts.RemoveAsync(User, id);
+                try
+                {
+                    await Accounts.RemoveAsync(User, id, confirmBelongings: _belongs is not null);
+                }
+                catch (NameInUseException ex)
+                {
+                    _belongs = ex.Message;
+                    return; // asked once more, with that in view
+                }
                 break;
         }
         _asked = null;

@@ -44,6 +44,8 @@ public static class PasswordStrength
         if (password.Any(char.IsUpper)) { pool += 26; }
         if (password.Any(char.IsDigit)) { pool += 10; }
         if (password.Any(c => !char.IsLetterOrDigit(c))) { pool += 33; }
+        // Chinese, Hebrew, Arabic…: letters without case. There are at least this many of them.
+        if (password.Any(c => char.IsLetter(c) && !char.IsLower(c) && !char.IsUpper(c))) { pool += 26; }
         var entropy = password.Length * Math.Log2(Math.Max(pool, 1));
 
         // Low variety and lazy patterns don't deserve their nominal entropy.
