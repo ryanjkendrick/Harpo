@@ -8,6 +8,10 @@ window.harpoScrollIntoView = (selector) => {
     document.querySelector(selector)?.scrollIntoView({ block: "start" });
 };
 
+// Puts what the page shows into its address, so that Back and a reload return
+// to it, without loading the page again.
+window.harpoReplaceAddress = (address) => history.replaceState(history.state, "", address);
+
 // Small per-browser preference store (e.g. password generator settings).
 window.harpoPrefsGet = (key) => {
     try { return localStorage.getItem(key); } catch { return null; }

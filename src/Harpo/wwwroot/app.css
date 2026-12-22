@@ -623,6 +623,10 @@ tbody tr:hover { background: var(--bg); }
 .trash-actions { margin: .2rem 0 .5rem; }
 .btn-danger-text { color: var(--danger); }
 .purge-confirm p { line-height: 1.45; }
+.removed-note { margin: 0 0 .7rem; }
+.removed-note a { color: inherit; font-weight: 650; text-decoration: underline; }
+.rotate-possible { margin-top: 1rem; }
+.rotate-possible summary { cursor: pointer; }
 .purge-warning { margin: .2rem 0 .8rem; }
 .audit-table td { font-size: .87rem; }
 

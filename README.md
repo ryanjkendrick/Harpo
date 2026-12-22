@@ -71,6 +71,8 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   computed from keyed fingerprints and stored strength scores so nothing is
   decrypted to build the page. Site admins see everything; group admins see
   their groups (cross-scope reuse appears as a count, never as names).
+- **Passwords to rotate** — when someone leaves a group, the passwords they know
+  that are still in use, from the password history and the audit log.
 - **Import and export** — bring passwords in from a CSV export of Bitwarden,
   1Password, KeePass, LastPass or Chrome/Edge (columns recognised from the
   header, previewed before anything is created), and take a vault out as
@@ -612,7 +614,7 @@ revisions, so every site's admins see the whole organisation's trail on the
 **Administration** page, newest first and 50 events a page. A search over the person,
 action, target, detail and address runs across the whole trail, not just the page shown. It can be narrowed to a category —
 *Reveals*, *Changes*, *Deletions*, *Sign-ins*, or *Background* (routine events such as
-offline syncs and health-report views) — and a run of the same person doing
+offline syncs and report views) — and a run of the same person doing
 the same thing to the same object from the same address is folded into one row with a count, so
 routine activity doesn't bury the events you are looking for.
 
@@ -961,6 +963,34 @@ groups" — names never leak. Report views are
 audit events. Rows written before this feature (or replicated from a site
 without it) are analyzed lazily the first time a report needs them, without
 touching their replication stamps.
+
+### Passwords to rotate
+
+When someone leaves a group, they may still know its passwords. The same page
+answers which ones are **still in use**: pick a person (former members included),
+or follow the link shown after removing a member. Rotating a password takes it
+off the list.
+
+It is worked out on each visit from the password history and the audit log:
+passwords the person set, revealed, copied or exported, or that were in a group
+they belonged to when they synced an offline copy. Matching uses the
+fingerprints above, so it also finds a password that was changed back, and the
+same password on an entry they never opened. A **2FA too** mark means they hold
+the entry's 2FA secret as well.
+
+When in doubt an entry is listed, and it never calls a password safe: entries
+the person could have opened, with no record that they did, are listed
+separately. Know its limits:
+
+- It sees no further back than the audit log. Events that expired, or happened
+  while recording was off, are missing.
+- Opening notes is not audited, so recovery codes kept in notes are not tracked.
+- Site administrators can open every group without being a member. What they
+  opened is listed; what they *could have* opened is every shared password.
+
+Scope is the same as for the rest of the page, so a group admin sees who opened
+what in their own groups. Personal vaults are never listed or used for matching.
+Opening the report is an audit event (`exposure.report`).
 
 Honesty note on fingerprints: to someone holding the master key they reveal
 password *equality* (and enable offline guessing) — but a master-key holder

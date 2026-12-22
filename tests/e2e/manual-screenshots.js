@@ -451,6 +451,29 @@ async function pageShot(page, file, fullPage = false) {
         await page.evaluate(() => document.querySelector(".modal-close").click());
         await noDialog(page);
 
+        // ---- Passwords to rotate, after Bob has left Infrastructure: late, so the shots above still have Bob in it ----
+        const leaverContext = await browser.createBrowserContext();
+        const leaver = await leaverContext.newPage();
+        await leaver.setViewport(FULL);
+        await signIn(leaver, "bob", "bob");
+        await openVault(leaver, infra);
+        await rowAction(leaver, "Core router", "Reveal password");
+        await rowAction(leaver, "AWS root account", "Reveal password");
+        await sleep(1000);
+        await leaverContext.close();
+        await page.goto(`${BASE}/groups/${infra}`, { waitUntil: "networkidle2" });
+        await page.waitForSelector(".add-member-row", { timeout: 15000 });
+        await sleep(800);
+        await page.evaluate(() => [...document.querySelectorAll(".members-table tbody tr")]
+            .find((r) => r.querySelector(".mono")?.textContent.trim() === "bob")
+            .querySelector('button[aria-label="Remove from group"]').click());
+        await page.waitForSelector(".removed-note a", { timeout: 15000 });
+        await page.evaluate(() => document.querySelector(".removed-note a").click());
+        await page.waitForSelector(".rotate-table", { timeout: 20000 });
+        await page.evaluate(() => { const d = document.querySelector(".rotate-possible"); if (d) { d.open = true; } });
+        await sleep(600);
+        await elementShot(page, "#rotate", "rotate.png", 1);
+
         // ---- A vault long enough to page: last, so the shots above keep their small example data ----
         const archive = await createGroup(page, "Archive", "Retired systems, kept for reference");
         const archiveDir = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-manual-"));

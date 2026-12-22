@@ -121,8 +121,9 @@ password reused on an entry the person never opened.
 - `offline.sync` doesn't record which groups it covered, and re-adding a member
   overwrites the original join date. So a sync counts for every group the person
   has a membership row in, unless they were removed before it.
-- `revision.reveal` doesn't identify the revision, so it counts as seeing the
-  password that was current then.
+- `revision.reveal` names the old password by when it was set and by whom, so it
+  counts as seeing that one. If no revision matches, it counts as the password
+  that was current then.
 - When an event and a revision come from different sites, allow 5 minutes for
   clock differences.
 
@@ -131,8 +132,9 @@ admins see only the groups they administer. Personal vaults never appear, and
 their passwords are not used for matching. This does show group admins some
 activity that only site admins can see today, limited to their own groups.
 
-**B3. Two views.** *Lost access* (default) lists only groups the person was
-removed from. *Everything* is for someone leaving the company, whose memberships
+**B3. Two views.** *Lost access* (default) lists only groups the person is not
+in now; if that is empty, the page opens on *Everything* so that it doesn't look
+like an all-clear. *Everything* is for someone leaving the company, whose memberships
 may still be there.
 
 **B4. 2FA is flagged, not tracked.** Exports and offline copies contain the 2FA
@@ -154,8 +156,9 @@ straight to it for that person and group. Each row links to the entry.
 - Opening notes isn't audited, so recovery codes kept in notes can't be traced.
 - A former owner's reveals in a personal vault that was taken over do count, once
   it is an ordinary group.
-- Site admins can open every group, so for a departing site admin the "could have
-  seen it" list is every shared password.
+- Site admins can open every group, so a departing site admin could have seen
+  every shared password. Harpo doesn't store who is or was one, so the page says
+  this instead of listing them all.
 
 ## Testing
 
@@ -170,7 +173,7 @@ straight to it for that person and group. Each row links to the entry.
 - **Mixed versions:** a 0.8.0 and a new site replicating both ways.
 - **Speed:** 5,000 entries and 250,000 audit events, with a target under 1 second.
   If it misses, add an index on audit username and time, which would be the only
-  schema change.
+  schema change. *(Measured 2026-12-22: about 0.4 seconds, so no index.)*
 
 ## Order of work
 

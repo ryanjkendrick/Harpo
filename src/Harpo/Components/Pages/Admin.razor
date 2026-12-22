@@ -837,7 +837,7 @@
         (AuditCategory.Changes, "Changes", "Memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
         (AuditCategory.Deletions, "Deletions", "Passwords, groups, members and icons removed"),
         (AuditCategory.SignIns, "Sign-ins", "Sign-ins and sign-outs, refused and blocked attempts, sessions Harpo ended"),
-        (AuditCategory.Background, "Background", "Routine activity: offline syncs, health report views"),
+        (AuditCategory.Background, "Background", "Routine activity: offline syncs, report views"),
     ];
 
     private List<AuditRow> AuditRows => AuditRow.Fold(_auditEvents ?? []);

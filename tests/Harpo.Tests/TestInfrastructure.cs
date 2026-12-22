@@ -130,6 +130,7 @@ public sealed class TestSite : IDisposable
     public GroupService Groups { get; }
     public VaultService Vault { get; }
     public HealthService Health { get; }
+    public RotationService Rotation { get; }
     public IconService Icons { get; }
     public ReplicationEngine Engine { get; }
     public DatabaseScrubber Scrubber { get; }
@@ -213,6 +214,7 @@ public sealed class TestSite : IDisposable
             Options.Create(new SiteOptions { SiteId = siteId }));
         Health = new HealthService(Db, Crypto, Options.Create(new HealthOptions()), Time, Audit,
             NullLogger<HealthService>.Instance, Sessions);
+        Rotation = new RotationService(Db, Health, Audit, Sessions);
         Icons = new IconService(Db, Time, Audit, Options.Create(new IconOptions()),
             NullLogger<IconService>.Instance, Sessions);
         Scrubber = new DatabaseScrubber(Db, NullLogger<DatabaseScrubber>.Instance);
