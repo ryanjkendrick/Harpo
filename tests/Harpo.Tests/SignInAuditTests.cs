@@ -80,11 +80,31 @@ public class SignInAuditTests : IDisposable
         Assert.All(events.Where(e => e.Action == AuditActions.LoginFailure), e =>
         {
             Assert.Equal(SignInAudit.UnknownAccount, e.Username);
-            Assert.Contains("domain", e.Detail);
+            Assert.EndsWith("the name matches bob", e.Detail);
         });
         // The throttle does block bob, whatever domain was typed.
         Assert.Equal("bob", Assert.Single(events, e => e.Action == AuditActions.LoginBlocked).Username);
         Assert.All(events, e => Assert.DoesNotContain("hunter2", e.Username + e.Target + e.Detail, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Made_up_names_cannot_hide_attempts_that_name_an_account_with_another_domain()
+    {
+        // The directory accepts CORP\bob even where the configured suffix is the mail domain.
+        await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+        var signIns = Create(upnSuffix: "example.com");
+        for (var i = 0; i < SignInAudit.MaxUnnamedPerHour + 5; i++)
+        {
+            await signIns.FailedAsync($"guess{i}", null, NoBlocks);
+        }
+        for (var i = 0; i < SignInAudit.MaxPerAccountPerHour + 5; i++)
+        {
+            await signIns.FailedAsync("CORP\\bob", null, NoBlocks);
+        }
+
+        var events = await EventsAsync();
+        Assert.Equal(SignInAudit.MaxPerAccountPerHour, events.Count(e => e.Detail.EndsWith("matches bob")));
+        Assert.Contains("not recorded", Assert.Single(events, e => e.Username == "bob").Detail);
     }
 
     [Fact]
@@ -323,6 +343,25 @@ public class SignInAuditTests : IDisposable
         Assert.Equal(EndedSessions.NotRechecked, Assert.Single(_site.Sessions.TakeEnded()).Reason);
     }
 
+    [Fact]
+    public async Task A_directory_that_has_recovered_is_not_blamed_later()
+    {
+        var directory = new UnavailableDirectory();
+        var sessions = new SessionService(_site.Db, directory,
+            Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
+            _site.Time, NullLogger<SessionService>.Instance);
+        var id = await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
+        _site.Time.Advance(TimeSpan.FromMinutes(15));
+        await sessions.RevalidateDueAsync();
+        directory.Answer = RevalidationResult.Active(false);
+        await sessions.RevalidateDueAsync();
+
+        _site.Time.Advance(TimeSpan.FromMinutes(75)); // and then no sweep
+        Assert.False(await sessions.IsLiveAsync(id));
+
+        Assert.Equal(EndedSessions.NotRechecked, Assert.Single(sessions.TakeEnded()).Reason);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -408,7 +447,7 @@ public class SignInAuditTests : IDisposable
 
     private sealed class UnavailableDirectory : IAuthenticator
     {
-        public RevalidationResult Answer { get; init; } = RevalidationResult.Unavailable;
+        public RevalidationResult Answer { get; set; } = RevalidationResult.Unavailable;
         public Action? OnAsked { get; set; }
 
         public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
@@ -426,15 +465,16 @@ public class SignInAuditTests : IDisposable
     [Fact]
     public void A_sign_in_from_another_address_is_never_folded_away()
     {
-        AuditEvent SignIn(int minute, string address) => new()
+        AuditEvent SignIn(int minute, string address, string detail = "") => new()
         {
             Id = Guid.NewGuid(), Action = AuditActions.LoginSuccess, Username = "alice", Target = "sign-in",
-            OriginSiteId = "test", ClientAddress = address, OccurredAtUtc = new DateTime(2026, 1, 1, 9, minute, 0, DateTimeKind.Utc),
+            OriginSiteId = "test", ClientAddress = address, Detail = detail, OccurredAtUtc = new DateTime(2026, 1, 1, 9, minute, 0, DateTimeKind.Utc),
         };
         var rows = AuditRow.Fold([SignIn(9, "10.0.0.5"), SignIn(8, "10.0.0.5"), SignIn(7, "203.0.113.66"), SignIn(6, "10.0.0.5")]);
 
         Assert.Equal([("10.0.0.5", 2), ("203.0.113.66", 1), ("10.0.0.5", 1)], rows.Select(r => (r.Latest.ClientAddress, r.Count)));
         Assert.Equal(8, rows[0].OldestUtc.Minute);
+        Assert.Equal(2, AuditRow.Fold([SignIn(9, "10.0.0.5"), SignIn(8, "10.0.0.5", "the name matches bob")]).Count);
     }
 
     [Fact]

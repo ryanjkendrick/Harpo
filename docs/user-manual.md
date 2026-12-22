@@ -519,12 +519,13 @@ newest first.
 - The chips narrow the list to **Reveals** (passwords and 2FA codes shown or
   copied, vaults or all groups exported), **Changes** (membership, icons, takeovers,
   imports), **Deletions**, **Sign-ins** (sign-ins and sign-outs, refused and
-  blocked attempts, and sessions Harpo ended because an account was disabled or
-  its role changed), or **Background** (offline syncs and report views). In the
+  blocked attempts, and sessions Harpo ended because an account was disabled, its
+  role changed or it could not be re-checked in time), or **Background** (offline syncs and report views). In the
   full list, background events and ordinary sign-ins and sign-outs are dimmed.
 - A refused sign-in shows the account only if Harpo knows it. Otherwise it says
   "(unknown account)", because what was typed might have been a password. The
-  name is only what was typed: anyone can try to sign in as someone else. A dash
+  name is only what was typed: anyone can try to sign in as someone else. If it was
+  typed with an unexpected domain, the event says which account it matches. A dash
   means the event belongs to an address rather than to one account.
 - The filter box matches on the person, the action, the target, the detail or
   the address, across the whole log, not only the events on screen.

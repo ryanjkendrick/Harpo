@@ -18,7 +18,7 @@ tried".
 | `login.failure` | the directory refuses the name and password | `sign-in` |
 | `login.blocked` | an account or address **reaches** its limit (once per block, not per refused attempt) | `account` or `address` · for how long |
 | `logout` | someone signs out | `sign-in` |
-| `session.ended` | the sweep ends someone's sessions | `disabled in the directory`, `admin role changed` or `directory unreachable` · how many |
+| `session.ended` | the sweep ends someone's sessions | `disabled in the directory`, `admin role changed`, `directory unreachable` or `not re-checked in time` · how many |
 
 "Directory unreachable" at sign-in is not recorded: it says nothing about the
 person, and it is already in the container log.
@@ -59,12 +59,15 @@ with `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, as for every other event.
 ### As built
 
 - **The cap is per account (A2).** Each known account has its own 10 failures and
-  10 blocks an hour; attempts that name no known account share 200 of each. With
+  10 blocks an hour; attempts that name no known account share 200 of each, and blocked addresses have
+  200 of their own. With
   one shared cap, made-up names could have used it up and hidden the attempts
   against real accounts. Blocks are capped because random names tried five times
   each would otherwise write one block event for every five attempts.
 - **A name with another domain is not held against the account (A1).**
-  `OTHER\bob` and `bob@elsewhere` are recorded as unknown, not as `bob`.
+  `OTHER\bob` and `bob@elsewhere` are recorded as unknown, not as `bob`. The
+  directory may accept them as bob, though, so the detail says the name matches bob
+  and they count towards bob's allowance, not the shared one.
 - **The address is part of the story.** Rows from different addresses are not
   folded together, and the search covers the address.
 - **`SessionService` queues what it ended (A3)** instead of returning it, and the

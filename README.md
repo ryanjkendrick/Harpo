@@ -636,13 +636,14 @@ reach the sign-in page can cause them:
   audit events are copied to every site and cannot be edited. The name is the one
   typed, so it is a lead and not proof: someone who signs in with a UPN whose
   prefix is not their account name shows as unknown when they mistype their
-  password, and so does a name given with a domain other than
-  `Auth__Ldap__UpnSuffix` (or, as `DOMAIN\name`, its first label).
+  password. So does a name given with a domain other than `Auth__Ldap__UpnSuffix`
+  (or, as `DOMAIN\name`, its first label), since it may be someone else, but the
+  detail then says which account the name matches.
 - **Only so many are recorded per site and hour:** 10 failures and 10 blocks for
-  each account Harpo knows, and 200 of each for attempts that name none. One more
-  event then says that the rest were left out; they are still in the container
-  log. Attempts with made-up names therefore cannot hide those against a real
-  account. Successful sign-ins are never left out.
+  each account Harpo knows; 200 of each for attempts that match no account; and 200
+  blocks of addresses. One more event then says that the rest were left out; the
+  container log still has them, with account and address. Attempts with made-up
+  names therefore cannot hide those that give a real account's name. Successful sign-ins are never left out.
 
 The toggle governs *recording on that site*; events already recorded (or
 replicated from other sites) remain visible. Retention purges run daily per

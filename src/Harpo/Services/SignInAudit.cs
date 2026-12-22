@@ -78,13 +78,17 @@ public sealed class SignInAudit
             return;
         }
         // Looked up whether or not it will be shown, so that known and unknown
-        // names cost the same.
+        // names take the same queries.
         var account = await KnownAccountAsync(typedUsername);
-        // OTHER\bob or bob@elsewhere is not necessarily bob, so it is not held
-        // against bob. What was typed is not stored, only that it had a domain.
+        // OTHER\bob or bob@elsewhere is not necessarily bob, so it is not recorded
+        // as bob. But the directory takes more domains than the one configured, so
+        // it may well be: the detail says whose name it matches (that name is known;
+        // the rest of what was typed is not stored), and it counts towards bob's
+        // allowance, where made-up names cannot crowd it out.
         var foreign = account != UnknownAccount && !IsLocalName(typedUsername);
-        await RecordCappedAsync(foreign ? UnknownAccount : account, AuditActions.LoginFailure, "sign-in",
-            foreign ? "the name was given with a domain that is not this site's" : "", address);
+        await RecordCappedAsync(account, AuditActions.LoginFailure, "sign-in",
+            foreign ? $"given with a domain other than the configured one; the name matches {account}" : "", address,
+            recordAs: foreign ? UnknownAccount : account);
         foreach (var block in blocks)
         {
             // An address is blocked for failures against any number of accounts,
@@ -116,21 +120,24 @@ public sealed class SignInAudit
         _audit.RecordAsync(new UserContext(username, username, IsSiteAdmin: false), action, target, detail,
             occurredAtUtc: occurredAtUtc);
 
-    private async Task RecordCappedAsync(string username, string action, string target, string detail, string? address)
+    /// <param name="account">Whose allowance it counts towards: a known account, <see cref="UnknownAccount"/> or, for an address, "".</param>
+    /// <param name="recordAs">The name in the event, if not <paramref name="account"/>.</param>
+    private async Task RecordCappedAsync(
+        string account, string action, string target, string detail, string? address, string? recordAs = null)
     {
-        var max = username is "" or UnknownAccount ? MaxUnnamedPerHour : MaxPerAccountPerHour;
-        var allowance = Spend((action, username), max);
+        var max = account is "" or UnknownAccount ? MaxUnnamedPerHour : MaxPerAccountPerHour;
+        var allowance = Spend((action, account), max);
         if (allowance == Allowance.Record)
         {
-            await RecordAsync(username, action, target, detail);
+            await RecordAsync(recordAs ?? account, action, target, detail);
             return;
         }
         _logger.LogInformation(
-            "{Action} from {Address} not written to the audit log: more than {Max} within an hour",
-            action, address ?? "an unknown address", max);
+            "{Action} for {Account} from {Address} not written to the audit log: more than {Max} within an hour",
+            action, account.Length > 0 ? account : "the address", address ?? "an unknown address", max);
         if (allowance == Allowance.RecordLast)
         {
-            await RecordAsync(username, action, "more than the log records",
+            await RecordAsync(account, action, "more than the log records",
                 $"over {max} within an hour; the rest of this hour's are not recorded");
         }
     }
@@ -138,7 +145,7 @@ public sealed class SignInAudit
     private Allowance Spend((string Action, string Username) key, int max)
     {
         var now = _time.GetUtcNow();
-        lock (_budgets) // one entry per known account at most, so it stays small
+        lock (_budgets) // two entries per known account at most, so it stays small
         {
             if (!_budgets.TryGetValue(key, out var budget) || now - budget.WindowStart >= CapWindow)
             {
