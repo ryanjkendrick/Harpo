@@ -13,9 +13,10 @@ namespace Harpo.Services;
 ///  - what was typed as a username is stored only if Harpo already knows that
 ///    account. People type their password into the wrong box, and audit rows
 ///    replicate to every site and are never edited;
-///  - failures and blocks are capped per site and hour, so that an attack from
-///    many addresses (or with the throttle switched off) cannot fill the
-///    database of every site.
+///  - failures and blocks are capped per hour, so that an attack from many
+///    addresses (or with the throttle switched off) cannot flood the database of
+///    every site. Each known account has a cap of its own, so that neither
+///    made-up names nor failures against someone else can hide those against it.
 ///
 /// Fail-open like the rest of the trail: nothing here can stop a sign-in.
 /// </summary>
@@ -24,17 +25,21 @@ public sealed class SignInAudit
     /// <summary>Stands in for a typed username that belongs to no account Harpo knows.</summary>
     public const string UnknownAccount = "(unknown account)";
 
-    /// <summary>The most events of one kind (failures, blocks) this site records in an hour.</summary>
-    public const int MaxPerHour = 200;
+    /// <summary>The most failures, and the most blocks, this site records in an hour that name no account.</summary>
+    public const int MaxUnnamedPerHour = 200;
+
+    /// <summary>The most failures, and the most blocks, this site records in an hour for one known account.</summary>
+    public const int MaxPerAccountPerHour = 10;
 
     private static readonly TimeSpan CapWindow = TimeSpan.FromHours(1);
 
     private readonly IDbContextFactory<HarpoDbContext> _dbFactory;
     private readonly AuditService _audit;
     private readonly AuditOptions _options;
+    private readonly string _upnSuffix;
     private readonly TimeProvider _time;
     private readonly ILogger<SignInAudit> _logger;
-    private readonly Dictionary<string, Budget> _budgets = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Action, string Username), Budget> _budgets = [];
 
     private sealed class Budget
     {
@@ -46,11 +51,12 @@ public sealed class SignInAudit
 
     public SignInAudit(
         IDbContextFactory<HarpoDbContext> dbFactory, AuditService audit,
-        IOptions<AuditOptions> options, TimeProvider time, ILogger<SignInAudit> logger)
+        IOptions<AuditOptions> options, IOptions<LdapOptions> directory, TimeProvider time, ILogger<SignInAudit> logger)
     {
         _dbFactory = dbFactory;
         _audit = audit;
         _options = options.Value;
+        _upnSuffix = directory.Value.UpnSuffix.Trim().TrimStart('@');
         _time = time;
         _logger = logger;
     }
@@ -65,7 +71,7 @@ public sealed class SignInAudit
         Enabled ? RecordAsync(username.ToLowerInvariant(), AuditActions.Logout, "sign-in") : Task.CompletedTask;
 
     /// <summary>The directory refused the name and password; <paramref name="blocks"/> is what that attempt set off.</summary>
-    public async Task FailedAsync(string typedUsername, IReadOnlyList<LoginBlock> blocks)
+    public async Task FailedAsync(string typedUsername, string? address, IReadOnlyList<LoginBlock> blocks)
     {
         if (!Enabled)
         {
@@ -74,14 +80,19 @@ public sealed class SignInAudit
         // Looked up whether or not it will be shown, so that known and unknown
         // names cost the same.
         var account = await KnownAccountAsync(typedUsername);
-        await RecordCappedAsync(account, AuditActions.LoginFailure, "sign-in", "");
+        // OTHER\bob or bob@elsewhere is not necessarily bob, so it is not held
+        // against bob. What was typed is not stored, only that it had a domain.
+        var foreign = account != UnknownAccount && !IsLocalName(typedUsername);
+        await RecordCappedAsync(foreign ? UnknownAccount : account, AuditActions.LoginFailure, "sign-in",
+            foreign ? "the name was given with a domain that is not this site's" : "", address);
         foreach (var block in blocks)
         {
             // An address is blocked for failures against any number of accounts,
-            // so that event names none; the address is in its own column.
+            // so that event names none; the address is in its own column. A blocked
+            // account is blocked whatever domain was typed, so that one is named.
             var ofAccount = block.Kind == LoginBlock.Account;
             await RecordCappedAsync(ofAccount ? account : "", AuditActions.LoginBlocked, block.Kind,
-                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins");
+                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins", address);
         }
     }
 
@@ -96,46 +107,70 @@ public sealed class SignInAudit
         {
             var count = group.Sum(e => e.Count);
             await RecordAsync(group.Key.Username, AuditActions.SessionEnded, group.Key.Reason,
-                count == 1 ? "1 session" : $"{count} sessions");
+                count == 1 ? "1 session" : $"{count} sessions", group.Max(e => e.AtUtc));
         }
     }
 
-    private Task RecordAsync(string username, string action, string target, string detail = "") =>
-        _audit.RecordAsync(new UserContext(username, username, IsSiteAdmin: false), action, target, detail);
+    private Task RecordAsync(
+        string username, string action, string target, string detail = "", DateTime? occurredAtUtc = null) =>
+        _audit.RecordAsync(new UserContext(username, username, IsSiteAdmin: false), action, target, detail,
+            occurredAtUtc: occurredAtUtc);
 
-    private async Task RecordCappedAsync(string username, string action, string target, string detail)
+    private async Task RecordCappedAsync(string username, string action, string target, string detail, string? address)
     {
-        switch (Spend(action))
+        var max = username is "" or UnknownAccount ? MaxUnnamedPerHour : MaxPerAccountPerHour;
+        var allowance = Spend((action, username), max);
+        if (allowance == Allowance.Record)
         {
-            case Allowance.Record:
-                await RecordAsync(username, action, target, detail);
-                break;
-            case Allowance.RecordLast:
-                _logger.LogWarning(
-                    "More than {Max} {Action} events within an hour; the rest of this hour's are not written to the audit log",
-                    MaxPerHour, action);
-                await RecordAsync("", action, "more than the log records",
-                    $"over {MaxPerHour} within an hour; the rest of this hour's are not recorded");
-                break;
+            await RecordAsync(username, action, target, detail);
+            return;
+        }
+        _logger.LogInformation(
+            "{Action} from {Address} not written to the audit log: more than {Max} within an hour",
+            action, address ?? "an unknown address", max);
+        if (allowance == Allowance.RecordLast)
+        {
+            await RecordAsync(username, action, "more than the log records",
+                $"over {max} within an hour; the rest of this hour's are not recorded");
         }
     }
 
-    private Allowance Spend(string action)
+    private Allowance Spend((string Action, string Username) key, int max)
     {
         var now = _time.GetUtcNow();
-        lock (_budgets)
+        lock (_budgets) // one entry per known account at most, so it stays small
         {
-            if (!_budgets.TryGetValue(action, out var budget) || now - budget.WindowStart >= CapWindow)
+            if (!_budgets.TryGetValue(key, out var budget) || now - budget.WindowStart >= CapWindow)
             {
-                _budgets[action] = budget = new Budget { WindowStart = now };
+                _budgets[key] = budget = new Budget { WindowStart = now };
             }
-            if (budget.Count > MaxPerHour)
+            if (budget.Count > max)
             {
                 return Allowance.Skip;
             }
             budget.Count++;
-            return budget.Count > MaxPerHour ? Allowance.RecordLast : Allowance.Record;
+            return budget.Count > max ? Allowance.RecordLast : Allowance.Record;
         }
+    }
+
+    /// <summary>
+    /// Whether a typed name is a bare account name or is qualified with this site's
+    /// own domain: name@UpnSuffix, or DOMAIN\name where DOMAIN is the suffix or its
+    /// first label. Harpo is not told the NetBIOS name, which is usually that label.
+    /// </summary>
+    private bool IsLocalName(string typed)
+    {
+        typed = typed.Trim();
+        var slash = typed.LastIndexOf('\\');
+        if (slash >= 0)
+        {
+            var domain = typed[..slash];
+            return !typed.Contains('@') && _upnSuffix.Length > 0
+                && (domain.Equals(_upnSuffix, StringComparison.OrdinalIgnoreCase)
+                    || domain.Equals(_upnSuffix.Split('.')[0], StringComparison.OrdinalIgnoreCase));
+        }
+        var at = typed.IndexOf('@');
+        return at < 0 || (_upnSuffix.Length > 0 && typed[(at + 1)..].Equals(_upnSuffix, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

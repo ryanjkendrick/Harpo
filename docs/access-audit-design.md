@@ -58,12 +58,20 @@ with `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, as for every other event.
 
 ### As built
 
-- **Blocks are capped too (A2).** Left uncapped, an attacker trying random names
-  five times each could have written one block event for every five attempts.
-  Failures and blocks each get their own 200 an hour.
+- **The cap is per account (A2).** Each known account has its own 10 failures and
+  10 blocks an hour; attempts that name no known account share 200 of each. With
+  one shared cap, made-up names could have used it up and hidden the attempts
+  against real accounts. Blocks are capped because random names tried five times
+  each would otherwise write one block event for every five attempts.
+- **A name with another domain is not held against the account (A1).**
+  `OTHER\bob` and `bob@elsewhere` are recorded as unknown, not as `bob`.
+- **The address is part of the story.** Rows from different addresses are not
+  folded together, and the search covers the address.
 - **`SessionService` queues what it ended (A3)** instead of returning it, and the
   sweep hands the queue to the audit log. An open page can notice an expired
-  grace period before the sweep does, and that ending would have been missed.
+  grace period before the sweep does, and so can the purge when the directory is
+  slow; those endings would have been missed. They say `directory unreachable`
+  only if the directory was seen to fail, otherwise `not re-checked in time`.
 - A blocked address names no account, because its failures can span many.
 - Ordinary session expiry is not recorded.
 

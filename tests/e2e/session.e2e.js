@@ -228,7 +228,7 @@ const bouncedToSignIn = (r) => (r.status === 302 && /\/login/.test(r.location)) 
         await tabA.waitForSelector(".audit-table", { timeout: 15000 });
         const auditRows = () => tabA.evaluate(() => [...document.querySelectorAll(".audit-table tbody tr")].map((r) => {
             const cell = (n) => r.querySelector(`td:nth-child(${n})`)?.textContent.replace(/\s+/g, " ").trim() ?? "";
-            return { when: cell(1), who: cell(2), action: cell(3), what: cell(4), dimmed: r.classList.contains("audit-background") };
+            return { when: cell(1), who: cell(2), action: cell(3), what: cell(4), from: cell(6), dimmed: r.classList.contains("audit-background") };
         }));
         const SIGN_INS = ["login.success", "login.failure", "login.blocked", "logout", "session.ended"];
         let log = [];
@@ -246,7 +246,7 @@ const bouncedToSignIn = (r) => (r.status === 302 && /\/login/.test(r.location)) 
             JSON.stringify(story) === JSON.stringify([
                 `${USER} login.success`, "(unknown account) login.blocked", "(unknown account) login.failure",
                 `${USER} login.failure`, `${USER} logout`])
-            && log[2].when.includes("×5") && log[0].dimmed && !log[1].dimmed, JSON.stringify(log.slice(0, 5)));
+            && log.slice(0, 5).every((r) => /^[\d.:a-f]+$/.test(r.from)) && log[2].when.includes("×5") && log[0].dimmed && !log[1].dimmed, JSON.stringify(log.slice(0, 5)));
         await setValue(tabA, ".audit-controls .search", TYPED);
         await sleep(1500);
         check("what was typed into the username box is nowhere in the log",

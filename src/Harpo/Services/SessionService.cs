@@ -29,11 +29,13 @@ public class AuthSessionOptions
 }
 
 /// <summary>Sessions of one account that Harpo ended by itself; <see cref="Reason"/> is one of the constants.</summary>
-public sealed record EndedSessions(string Username, string Reason, int Count)
+public sealed record EndedSessions(string Username, string Reason, int Count, DateTime AtUtc)
 {
     public const string Disabled = "disabled in the directory";
     public const string RoleChanged = "admin role changed";
     public const string Unreachable = "directory unreachable";
+    /// <summary>The grace period ran out, but nothing shows the directory was at fault: Harpo itself may have been stopped.</summary>
+    public const string NotRechecked = "not re-checked in time";
 }
 
 /// <summary>
@@ -85,6 +87,11 @@ public sealed class SessionService
     // For the audit trail. Queued rather than written here: AuditService needs
     // this class to check its readers' sessions, so it cannot be needed back.
     private readonly ConcurrentQueue<EndedSessions> _ended = new();
+
+    /// <summary>Whether the directory failed to answer when last asked (false until it is first asked).</summary>
+    private volatile bool _directoryFailing;
+
+    private string GraceEndedReason => _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
 
     public SessionService(
         IDbContextFactory<HarpoDbContext> dbFactory, IAuthenticator authenticator,
@@ -152,7 +159,7 @@ public sealed class SessionService
     {
         if (count > 0)
         {
-            _ended.Enqueue(new EndedSessions(username, reason, count));
+            _ended.Enqueue(new EndedSessions(username, reason, count, _time.GetUtcNow().UtcDateTime));
         }
     }
 
@@ -211,7 +218,7 @@ public sealed class SessionService
             var deleted = await db.UserSessions.Where(s => s.Id == sessionId).ExecuteDeleteAsync(ct);
             if (!IsPastLifetime(session, now))
             {
-                NoteEnded(session.Username, EndedSessions.Unreachable, deleted);
+                NoteEnded(session.Username, GraceEndedReason, deleted);
             }
             _logger.LogInformation("Session of {User} expired", session.Username);
             return null;
@@ -260,6 +267,9 @@ public sealed class SessionService
         List<UserSession> due;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
+            // First, so that a session that simply ran out is not asked about, nor
+            // reported below as ended for some other reason.
+            await PastLifetime(db, now).ExecuteDeleteAsync(ct);
             due = await db.UserSessions.AsNoTracking().Where(s => s.LastValidatedAtUtc <= dueBefore).ToListAsync(ct);
         }
 
@@ -275,6 +285,11 @@ public sealed class SessionService
             {
                 _logger.LogWarning(ex, "Revalidating {User} failed", account.Key);
                 result = RevalidationResult.Unavailable;
+            }
+
+            if (result.Status != DirectoryAccountStatus.Unknown)
+            {
+                _directoryFailing = result.Status == DirectoryAccountStatus.Unavailable;
             }
 
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -332,20 +347,37 @@ public sealed class SessionService
         return ended;
     }
 
+    private IQueryable<UserSession> PastLifetime(HarpoDbContext db, DateTime now)
+    {
+        var cutoff = now - Lifetime;
+        return _options.SlidingExpiration
+            ? db.UserSessions.Where(s => s.LastSeenAtUtc <= cutoff)
+            : db.UserSessions.Where(s => s.CreatedAtUtc <= cutoff);
+    }
+
     /// <summary>Deletes expired sessions (their cookies are refused anyway; this keeps the table small).</summary>
     public async Task<int> PurgeExpiredAsync(CancellationToken ct = default)
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        var lifetimeCutoff = now - Lifetime;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var expired = _options.SlidingExpiration
-            ? db.UserSessions.Where(s => s.LastSeenAtUtc <= lifetimeCutoff)
-            : db.UserSessions.Where(s => s.CreatedAtUtc <= lifetimeCutoff);
-        var purged = await expired.ExecuteDeleteAsync(ct);
+        var purged = await PastLifetime(db, now).ExecuteDeleteAsync(ct);
         if (RevalidationEnabled)
         {
             var validatedCutoff = now - RevalidateInterval - Grace;
-            purged += await db.UserSessions.Where(s => s.LastValidatedAtUtc <= validatedCutoff).ExecuteDeleteAsync(ct);
+            // Usually none: the revalidation just before ends these. But it asks about
+            // one account at a time, and with the directory timing out more sessions
+            // pass the end of the grace period before it is done.
+            var overdue = await db.UserSessions.AsNoTracking()
+                .Where(s => s.LastValidatedAtUtc <= validatedCutoff)
+                .Select(s => new { s.Id, s.Username })
+                .ToListAsync(ct);
+            foreach (var account in overdue.GroupBy(s => s.Username))
+            {
+                var ids = account.Select(s => s.Id).ToList();
+                var deleted = await db.UserSessions.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync(ct);
+                NoteEnded(account.Key, GraceEndedReason, deleted);
+                purged += deleted;
+            }
         }
         return purged;
     }
@@ -389,6 +421,11 @@ public sealed class SessionMaintenanceService : BackgroundService
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            // Whatever a sweep cut short by the shutdown, or an open page, ended since.
+            await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
         }
     }
 }

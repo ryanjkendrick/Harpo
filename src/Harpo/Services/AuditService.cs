@@ -49,9 +49,10 @@ public class AuditService
     public bool Enabled => _options.Enabled;
     public int RetentionDays => _options.RetentionDays;
 
+    /// <param name="occurredAtUtc">When it happened, if that was not just now.</param>
     public async Task RecordAsync(
         UserContext user, string action, string target,
-        string detail = "", Guid? groupId = null, Guid? entryId = null)
+        string detail = "", Guid? groupId = null, Guid? entryId = null, DateTime? occurredAtUtc = null)
     {
         if (!_options.Enabled)
         {
@@ -63,7 +64,7 @@ public class AuditService
             db.AuditEvents.Add(new AuditEvent
             {
                 Id = Guid.NewGuid(),
-                OccurredAtUtc = _time.GetUtcNow().UtcDateTime,
+                OccurredAtUtc = occurredAtUtc ?? _time.GetUtcNow().UtcDateTime,
                 Username = user.Username,
                 Action = action,
                 GroupId = groupId,
@@ -108,8 +109,8 @@ public class AuditService
 
     /// <summary>
     /// One numbered page of the trail, newest first, of one category and
-    /// matching <paramref name="search"/> (in the user, action, target or detail;
-    /// case-insensitive for ASCII letters, as SQLite's LIKE is). Both filters run
+    /// matching <paramref name="search"/> (in the user, action, target, detail
+    /// or address; case-insensitive for ASCII letters, as SQLite's LIKE is). Both filters run
     /// in the query, so the pages and the total cover every event, not only
     /// those already on screen. A page past the end gives the last page.
     /// </summary>
@@ -130,7 +131,8 @@ public class AuditService
                 EF.Functions.Like(e.Username, pattern, @"\")
                 || EF.Functions.Like(e.Action, pattern, @"\")
                 || EF.Functions.Like(e.Target, pattern, @"\")
-                || EF.Functions.Like(e.Detail, pattern, @"\"));
+                || EF.Functions.Like(e.Detail, pattern, @"\")
+                || EF.Functions.Like(e.ClientAddress, pattern, @"\"));
         }
         var total = await query.CountAsync(ct);
         var pageCount = Math.Max(1, (total + pageSize - 1) / pageSize);

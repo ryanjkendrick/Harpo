@@ -86,21 +86,23 @@
             if (result is null)
             {
                 var blocks = Throttle.RecordFailure(Model.Username, address);
-                await SignIns.FailedAsync(Model.Username, blocks);
+                await SignIns.FailedAsync(Model.Username, address, blocks);
                 _error = "Invalid username or password.";
                 Model.Password = ""; // never echo a failed password back into the form
                 return;
             }
             Throttle.RecordSuccess(Model.Username);
 
-            var sessionId = await Sessions.CreateAsync(result, HttpContext.RequestAborted);
+            // From here on a closed connection changes nothing: a correct password
+            // must not be confirmed (its failure count is cleared) and go unrecorded.
+            var sessionId = await Sessions.CreateAsync(result, CancellationToken.None);
+            await SignIns.SucceededAsync(result);
             var principal = HarpoClaims.CreatePrincipal(result, sessionId);
             await HttpContext.SignInAsync(
                 CookieAuthenticationDefaults.AuthenticationScheme,
                 principal,
                 new AuthenticationProperties { IsPersistent = false });
             Logger.LogInformation("{User} signed in", result.Username);
-            await SignIns.SucceededAsync(result);
             Navigation.NavigateTo(SafeReturnUrl());
         }
         catch (AuthenticationUnavailableException ex)

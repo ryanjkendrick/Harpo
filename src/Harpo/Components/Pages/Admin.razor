@@ -193,7 +193,7 @@
                             @onclick="() => SetAuditCategoryAsync(category)">@label</button>
                 }
             </div>
-            <input class="search" type="search" placeholder="Filter by user, action, or target…"
+            <input class="search" type="search" placeholder="Filter by user, action, target, or address…"
                    aria-label="Filter the events shown" @bind="_auditFilter" @bind:event="oninput"
                    @bind:after="OnAuditFilterTypedAsync" />
         </div>
@@ -840,36 +840,7 @@
         (AuditCategory.Background, "Background", "Routine activity: offline syncs, health report views"),
     ];
 
-    /// <summary>One line of the table: an event, plus how many identical ones directly preceded it.</summary>
-    private sealed record AuditRow(AuditEvent Latest, int Count, DateTime OldestUtc);
-
-    /// <summary>
-    /// Folds a run of the same person doing the same thing to the same object into
-    /// one row ("×4"), so a device syncing every few minutes or a page opened
-    /// repeatedly doesn't push everything else off the screen. Runs fold within
-    /// the page shown; one that spans two pages appears on both.
-    /// </summary>
-    private List<AuditRow> AuditRows
-    {
-        get
-        {
-            var rows = new List<AuditRow>();
-            foreach (var e in _auditEvents ?? [])
-            {
-                if (rows.Count > 0 && rows[^1].Latest is var previous
-                    && previous.Action == e.Action && previous.Username == e.Username
-                    && previous.Target == e.Target && previous.OriginSiteId == e.OriginSiteId)
-                {
-                    rows[^1] = rows[^1] with { Count = rows[^1].Count + 1, OldestUtc = e.OccurredAtUtc };
-                }
-                else
-                {
-                    rows.Add(new AuditRow(e, 1, e.OccurredAtUtc));
-                }
-            }
-            return rows;
-        }
-    }
+    private List<AuditRow> AuditRows => AuditRow.Fold(_auditEvents ?? []);
 
     private static string AuditWhenTitle(AuditRow row) =>
         row.Count == 1

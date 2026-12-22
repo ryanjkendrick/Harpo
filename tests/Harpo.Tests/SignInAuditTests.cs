@@ -1,6 +1,7 @@
 using Harpo.Data;
 using Harpo.Security;
 using Harpo.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -17,11 +18,12 @@ public class SignInAuditTests : IDisposable
 
     public void Dispose() => _site.Dispose();
 
-    private SignInAudit Create(AuditOptions? options = null)
+    private SignInAudit Create(AuditOptions? options = null, IHttpContextAccessor? http = null, string upnSuffix = "corp.example.com")
     {
         var wrapped = Options.Create(options ?? new AuditOptions());
-        var audit = new AuditService(_site.Db, wrapped, _site.Time, NullLogger<AuditService>.Instance, _site.Sessions);
-        return new SignInAudit(_site.Db, audit, wrapped, _site.Time, NullLogger<SignInAudit>.Instance);
+        var audit = new AuditService(_site.Db, wrapped, _site.Time, NullLogger<AuditService>.Instance, _site.Sessions, http);
+        return new SignInAudit(_site.Db, audit, wrapped, Options.Create(new LdapOptions { UpnSuffix = upnSuffix }),
+            _site.Time, NullLogger<SignInAudit>.Instance);
     }
 
     private LoginThrottle Throttle(bool enabled = true) => new(
@@ -49,16 +51,40 @@ public class SignInAuditTests : IDisposable
     [InlineData("bob")]
     [InlineData("BOB")]
     [InlineData("CORP\\bob")]
-    [InlineData("bob@corp.example.com")]
+    [InlineData("corp.example.com\\bob")]
+    [InlineData(" bob@CORP.example.com ")]
     public async Task A_failure_names_an_account_that_has_opened_Harpo(string typed)
     {
         await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
 
-        await Create().FailedAsync(typed, NoBlocks);
+        await Create().FailedAsync(typed, null, NoBlocks);
 
         var recorded = Assert.Single(await EventsAsync());
         Assert.Equal(AuditActions.LoginFailure, recorded.Action);
         Assert.Equal("bob", recorded.Username);
+    }
+
+    [Theory]
+    [InlineData("OTHER\\bob")]
+    [InlineData("bob@other.example")]
+    [InlineData("bob@Hunter2!")]
+    [InlineData("CORP\\bob@corp.example.com")]
+    public async Task A_name_from_another_domain_is_not_held_against_the_account_of_that_name(string typed)
+    {
+        await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+
+        await Create().FailedAsync(typed, null, [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5))]);
+        await Create(upnSuffix: "").FailedAsync(typed, null, NoBlocks);
+
+        var events = await EventsAsync();
+        Assert.All(events.Where(e => e.Action == AuditActions.LoginFailure), e =>
+        {
+            Assert.Equal(SignInAudit.UnknownAccount, e.Username);
+            Assert.Contains("domain", e.Detail);
+        });
+        // The throttle does block bob, whatever domain was typed.
+        Assert.Equal("bob", Assert.Single(events, e => e.Action == AuditActions.LoginBlocked).Username);
+        Assert.All(events, e => Assert.DoesNotContain("hunter2", e.Username + e.Target + e.Detail, StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -69,7 +95,7 @@ public class SignInAuditTests : IDisposable
         await _site.Groups.AddMemberAsync(alice, group.Id, "bob", "", GroupRole.Member);
         await _site.Groups.RemoveMemberAsync(alice, group.Id, "bob");
 
-        await Create().FailedAsync("bob", NoBlocks);
+        await Create().FailedAsync("bob", null, NoBlocks);
 
         Assert.Equal("bob", (await EventsAsync()).Single(e => e.Action == AuditActions.LoginFailure).Username);
     }
@@ -86,7 +112,7 @@ public class SignInAuditTests : IDisposable
         var signIns = Create();
         for (var i = 0; i < 5; i++) // up to and including the block
         {
-            await signIns.FailedAsync(typed, throttle.RecordFailure(typed, "10.0.0.1"));
+            await signIns.FailedAsync(typed, "10.0.0.1", throttle.RecordFailure(typed, "10.0.0.1"));
         }
 
         var events = await EventsAsync();
@@ -126,7 +152,7 @@ public class SignInAuditTests : IDisposable
     public async Task A_blocked_address_names_no_account()
     {
         await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
-        await Create().FailedAsync("bob",
+        await Create().FailedAsync("bob", "10.0.0.1",
             [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5)), new LoginBlock(LoginBlock.Address, TimeSpan.FromMinutes(5))]);
 
         var blocks = (await EventsAsync()).Where(e => e.Action == AuditActions.LoginBlocked).ToList();
@@ -139,11 +165,11 @@ public class SignInAuditTests : IDisposable
     {
         var signIns = Create();
         LoginBlock[] block = [new(LoginBlock.Address, TimeSpan.FromMinutes(5))];
-        for (var i = 0; i < SignInAudit.MaxPerHour + 50; i++)
+        for (var i = 0; i < SignInAudit.MaxUnnamedPerHour + 50; i++)
         {
-            await signIns.FailedAsync($"guess{i}", block);
+            await signIns.FailedAsync($"guess{i}", "10.0.0.1", block);
         }
-        for (var i = 0; i < SignInAudit.MaxPerHour + 5; i++)
+        for (var i = 0; i < SignInAudit.MaxUnnamedPerHour + 5; i++)
         {
             await signIns.SucceededAsync(new AuthResult("alice", "Alice", false));
         }
@@ -152,16 +178,51 @@ public class SignInAuditTests : IDisposable
         foreach (var action in new[] { AuditActions.LoginFailure, AuditActions.LoginBlocked })
         {
             var ofKind = events.Where(e => e.Action == action).ToList();
-            Assert.Equal(SignInAudit.MaxPerHour + 1, ofKind.Count);
+            Assert.Equal(SignInAudit.MaxUnnamedPerHour + 1, ofKind.Count);
             Assert.Contains("not recorded", ofKind[^1].Detail);
             Assert.DoesNotContain("not recorded", ofKind[^2].Detail);
         }
-        Assert.Equal(SignInAudit.MaxPerHour + 5, events.Count(e => e.Action == AuditActions.LoginSuccess));
+        Assert.Equal(SignInAudit.MaxUnnamedPerHour + 5, events.Count(e => e.Action == AuditActions.LoginSuccess));
 
         // A new hour, a new allowance.
         _site.Time.Advance(TimeSpan.FromHours(1));
-        await signIns.FailedAsync("guess", NoBlocks);
-        Assert.Equal(SignInAudit.MaxPerHour + 2, (await EventsAsync()).Count(e => e.Action == AuditActions.LoginFailure));
+        await signIns.FailedAsync("guess", null, NoBlocks);
+        Assert.Equal(SignInAudit.MaxUnnamedPerHour + 2, (await EventsAsync()).Count(e => e.Action == AuditActions.LoginFailure));
+    }
+
+    [Fact]
+    public async Task Neither_made_up_names_nor_another_account_can_use_up_an_accounts_allowance()
+    {
+        await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("alice"));
+        await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+        var signIns = Create();
+        for (var i = 0; i < SignInAudit.MaxUnnamedPerHour + 5; i++)
+        {
+            await signIns.FailedAsync($"guess{i}", null, NoBlocks);
+            await signIns.FailedAsync("alice", null, NoBlocks);
+        }
+        await signIns.FailedAsync("bob", null, NoBlocks);
+
+        var events = await EventsAsync();
+        Assert.Equal("", Assert.Single(events, e => e.Username == "bob").Detail);
+        var alices = events.Where(e => e.Username == "alice").ToList();
+        Assert.Equal(SignInAudit.MaxPerAccountPerHour + 1, alices.Count);
+        Assert.Contains("not recorded", alices[^1].Detail);
+        Assert.Equal(SignInAudit.MaxUnnamedPerHour + 1, events.Count(e => e.Username == SignInAudit.UnknownAccount));
+    }
+
+    [Fact]
+    public async Task Every_sign_in_event_carries_the_client_address_which_can_be_searched()
+    {
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("203.0.113.66");
+        var signIns = Create(http: new HttpContextAccessor { HttpContext = context });
+        await signIns.SucceededAsync(new AuthResult("alice", "Alice", false));
+        await signIns.SignedOutAsync("alice");
+        await signIns.FailedAsync("x", "203.0.113.66", [new LoginBlock(LoginBlock.Address, TimeSpan.FromMinutes(5))]);
+
+        Assert.Equal(4, (await _site.Audit.GetEventPageAsync(_admin, search: "203.0.113.")).Total);
+        Assert.Equal(0, (await _site.Audit.GetEventPageAsync(_admin, search: "203.0.114.")).Total);
     }
 
     [Theory]
@@ -174,8 +235,8 @@ public class SignInAuditTests : IDisposable
 
         await signIns.SucceededAsync(new AuthResult("alice", "Alice", false));
         await signIns.SignedOutAsync("alice");
-        await signIns.FailedAsync("alice", [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5))]);
-        await signIns.SessionsEndedAsync([new EndedSessions("alice", EndedSessions.Disabled, 1)]);
+        await signIns.FailedAsync("alice", null, [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5))]);
+        await signIns.SessionsEndedAsync([new EndedSessions("alice", EndedSessions.Disabled, 1, DateTime.UtcNow)]);
 
         Assert.Empty(await EventsAsync());
     }
@@ -213,7 +274,9 @@ public class SignInAuditTests : IDisposable
             Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
             _site.Time, NullLogger<SessionService>.Instance);
         var id = await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
-        _site.Time.Advance(TimeSpan.FromMinutes(75));
+        _site.Time.Advance(TimeSpan.FromMinutes(15));
+        await sessions.RevalidateDueAsync();
+        _site.Time.Advance(TimeSpan.FromMinutes(60));
 
         if (pageFirst)
         {
@@ -221,7 +284,107 @@ public class SignInAuditTests : IDisposable
         }
         await sessions.RevalidateDueAsync();
 
-        Assert.Equal(new EndedSessions("carol", EndedSessions.Unreachable, 1), Assert.Single(sessions.TakeEnded()));
+        Assert.Equal(new EndedSessions("carol", EndedSessions.Unreachable, 1, _site.Time.GetUtcNow().UtcDateTime),
+            Assert.Single(sessions.TakeEnded()));
+    }
+
+    [Fact]
+    public async Task Sessions_whose_grace_ends_while_a_slow_directory_is_being_asked_are_all_reported()
+    {
+        var directory = new UnavailableDirectory();
+        var sessions = new SessionService(_site.Db, directory,
+            Options.Create(new AuthSessionOptions { RevalidateMinutes = 15, RevalidateGraceMinutes = 60 }),
+            _site.Time, NullLogger<SessionService>.Instance);
+        for (var i = 0; i < 20; i++)
+        {
+            await sessions.CreateAsync(new AuthResult($"user{i}", "", false));
+            _site.Time.Advance(TimeSpan.FromSeconds(10));
+        }
+        _site.Time.Advance(TimeSpan.FromMinutes(75) - TimeSpan.FromSeconds(190)); // two of them are over
+        directory.OnAsked = () => _site.Time.Advance(TimeSpan.FromSeconds(10)); // each query times out
+
+        var byRevalidation = await sessions.RevalidateDueAsync();
+        var byPurge = await sessions.PurgeExpiredAsync();
+
+        Assert.True(byRevalidation < 20 && byPurge > 0, $"{byRevalidation} + {byPurge}: the purge had nothing to do");
+        var ended = sessions.TakeEnded();
+        Assert.Equal(20, ended.Select(e => e.Username).Distinct().Count());
+        Assert.All(ended, e => Assert.Equal((EndedSessions.Unreachable, 1), (e.Reason, e.Count)));
+    }
+
+    [Fact]
+    public async Task After_Harpo_was_stopped_a_healthy_directory_is_not_blamed()
+    {
+        var alice = await _site.SignInAsync("alice");
+        _site.Time.Advance(TimeSpan.FromHours(5));
+
+        Assert.False(await _site.Sessions.IsLiveAsync(alice.SessionId)); // an open page, before the first sweep
+
+        Assert.Equal(EndedSessions.NotRechecked, Assert.Single(_site.Sessions.TakeEnded()).Reason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_session_that_had_already_run_out_is_not_reported_when_the_sweep_finds_it(bool unavailable)
+    {
+        var directory = new UnavailableDirectory { Answer = unavailable ? RevalidationResult.Unavailable : RevalidationResult.Disabled };
+        var sessions = new SessionService(_site.Db, directory, Options.Create(new AuthSessionOptions()),
+            _site.Time, NullLogger<SessionService>.Instance);
+        await sessions.CreateAsync(new AuthResult("carol", "Carol", false));
+        _site.Time.Advance(TimeSpan.FromHours(20));
+
+        await sessions.RevalidateDueAsync();
+        await sessions.PurgeExpiredAsync();
+
+        Assert.Empty(sessions.TakeEnded());
+    }
+
+    [Fact]
+    public async Task The_background_sweep_records_what_it_ended_with_the_time_it_ended()
+    {
+        await _site.SignInAsync("bob");
+        _site.DevDirectory.DevUsers.RemoveAll(u => u.Username == "bob");
+        _site.Time.Advance(TimeSpan.FromMinutes(15));
+        using var service = new SessionMaintenanceService(_site.Sessions, Create(), new FastTimers(),
+            NullLogger<SessionMaintenanceService>.Instance);
+
+        await service.StartAsync(default);
+        var events = await EventsAsync();
+        for (var i = 0; i < 200 && events.Count == 0; i++)
+        {
+            await Task.Delay(50);
+            events = await EventsAsync();
+        }
+        await service.StopAsync(default);
+
+        var recorded = Assert.Single(events);
+        Assert.Equal((AuditActions.SessionEnded, "bob", EndedSessions.Disabled), (recorded.Action, recorded.Username, recorded.Target));
+    }
+
+    [Fact]
+    public async Task Stopping_records_what_no_sweep_has_yet_at_the_time_it_happened()
+    {
+        var alice = await _site.SignInAsync("alice");
+        _site.Time.Advance(TimeSpan.FromHours(5));
+        Assert.False(await _site.Sessions.IsLiveAsync(alice.SessionId));
+        var endedAt = _site.Time.GetUtcNow().UtcDateTime;
+        _site.Time.Advance(TimeSpan.FromMinutes(20));
+
+        // Real timers: stopped long before the first sweep.
+        using var service = new SessionMaintenanceService(_site.Sessions, Create(), TimeProvider.System,
+            NullLogger<SessionMaintenanceService>.Instance);
+        await service.StartAsync(default);
+        await service.StopAsync(default);
+
+        Assert.Equal(endedAt, Assert.Single(await EventsAsync()).OccurredAtUtc);
+    }
+
+    /// <summary>Timers that tick every few milliseconds, whatever period was asked for.</summary>
+    private sealed class FastTimers : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(20));
     }
 
     [Fact]
@@ -245,23 +408,43 @@ public class SignInAuditTests : IDisposable
 
     private sealed class UnavailableDirectory : IAuthenticator
     {
+        public RevalidationResult Answer { get; init; } = RevalidationResult.Unavailable;
+        public Action? OnAsked { get; set; }
+
         public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct) =>
-            Task.FromResult(RevalidationResult.Unavailable);
+        public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct)
+        {
+            OnAsked?.Invoke();
+            return Task.FromResult(Answer);
+        }
     }
 
     // ---- reading the trail ----
+
+    [Fact]
+    public void A_sign_in_from_another_address_is_never_folded_away()
+    {
+        AuditEvent SignIn(int minute, string address) => new()
+        {
+            Id = Guid.NewGuid(), Action = AuditActions.LoginSuccess, Username = "alice", Target = "sign-in",
+            OriginSiteId = "test", ClientAddress = address, OccurredAtUtc = new DateTime(2026, 1, 1, 9, minute, 0, DateTimeKind.Utc),
+        };
+        var rows = AuditRow.Fold([SignIn(9, "10.0.0.5"), SignIn(8, "10.0.0.5"), SignIn(7, "203.0.113.66"), SignIn(6, "10.0.0.5")]);
+
+        Assert.Equal([("10.0.0.5", 2), ("203.0.113.66", 1), ("10.0.0.5", 1)], rows.Select(r => (r.Latest.ClientAddress, r.Count)));
+        Assert.Equal(8, rows[0].OldestUtc.Minute);
+    }
 
     [Fact]
     public async Task Sign_ins_have_their_own_category_and_stay_out_of_Changes()
     {
         var signIns = Create();
         await signIns.SucceededAsync(new AuthResult("alice", "Alice", false));
-        await signIns.FailedAsync("nobody", [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5))]);
+        await signIns.FailedAsync("nobody", null, [new LoginBlock(LoginBlock.Account, TimeSpan.FromMinutes(5))]);
         await signIns.SignedOutAsync("alice");
-        await signIns.SessionsEndedAsync([new EndedSessions("bob", EndedSessions.Disabled, 1)]);
+        await signIns.SessionsEndedAsync([new EndedSessions("bob", EndedSessions.Disabled, 1, DateTime.UtcNow)]);
         await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("alice"));
 
         var page = await _site.Audit.GetEventPageAsync(_admin, AuditCategory.SignIns);
@@ -281,7 +464,7 @@ public class SignInAuditTests : IDisposable
         await other.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
         await _site.PullFromAsync(other, viaJson: true);
 
-        await Create().FailedAsync("bob", NoBlocks);
+        await Create().FailedAsync("bob", null, NoBlocks);
         await other.PullFromAsync(_site, viaJson: true);
 
         var seen = Assert.Single((await other.Audit.GetEventPageAsync(_admin, AuditCategory.SignIns)).Items);

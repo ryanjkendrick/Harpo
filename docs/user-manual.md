@@ -523,15 +523,16 @@ newest first.
   its role changed), or **Background** (offline syncs and report views). In the
   full list, background events and ordinary sign-ins and sign-outs are dimmed.
 - A refused sign-in shows the account only if Harpo knows it. Otherwise it says
-  "(unknown account)", because what was typed might have been a password. A dash
+  "(unknown account)", because what was typed might have been a password. The
+  name is only what was typed: anyone can try to sign in as someone else. A dash
   means the event belongs to an address rather than to one account.
-- The filter box matches on the person, the action, the target or the detail,
-  across the whole log, not only the events on screen.
+- The filter box matches on the person, the action, the target, the detail or
+  the address, across the whole log, not only the events on screen.
 - The log is shown 50 events at a time. **First**, **Previous**, **Next** and
   **Last** under it move between pages, and the count between them says how
   many events match.
-- A run of the same person doing the same thing to the same object is folded
-  into one row with a count (×2, ×3) so routine use does not bury the event
+- A run of the same person doing the same thing to the same object from the same
+  address is folded into one row with a count (×2, ×3) so routine use does not bury the event
   you are looking for; hover the time to see the span. A run is folded within
   the page shown.
 
