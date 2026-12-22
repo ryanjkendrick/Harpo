@@ -28,12 +28,13 @@ public sealed record CodeSetup(string Key, string Uri, bool[,]? Modules);
 /// <summary>Someone's one-time codes, as they and site admins see them.</summary>
 public sealed record SecondFactorSummary(string Username, DateTime SetAtUtc, int RecoveryCodesLeft);
 
-/// <summary>That a site admin removed someone's codes: whoever can also reset their password can then sign in as them.</summary>
-public sealed record CodesRemoved(string By, DateTime AtUtc, bool Read);
-
 /// <summary>What came of a code. <see cref="Wait"/>: how long none is accepted, if this or an earlier wrong one led to that.</summary>
 public readonly record struct CodeCheck(CodeResult Result, TimeSpan Wait = default)
 {
+    /// <summary>What this attempt set off: <paramref name="blocks"/> of the sign-in, and perhaps one of codes.</summary>
+    internal IReadOnlyList<LoginBlock> And(IReadOnlyList<LoginBlock> blocks) =>
+        Wait > TimeSpan.Zero ? [.. blocks, new LoginBlock(LoginBlock.Codes, Wait)] : blocks;
+
     /// <summary>What to tell the person, or null if the code was accepted.</summary>
     public string? Problem => Result switch
     {
@@ -89,6 +90,7 @@ public sealed class SecondFactorService
     private readonly CryptoService _crypto;
     private readonly SessionService _sessions;
     private readonly AuditService _audit;
+    private readonly SignInAudit _signInAudit;
     private readonly LoginThrottle _throttle;
     private readonly IAuthenticator _authenticator;
     private readonly TimeProvider _time;
@@ -119,13 +121,15 @@ public sealed class SecondFactorService
 
     public SecondFactorService(
         IDbContextFactory<HarpoDbContext> dbFactory, CryptoService crypto, SecondFactorPolicy policy, SessionService sessions,
-        AuditService audit, LoginThrottle throttle, IAuthenticator authenticator, TimeProvider time, ILogger<SecondFactorService> logger)
+        AuditService audit, SignInAudit signInAudit, LoginThrottle throttle, IAuthenticator authenticator, TimeProvider time,
+        ILogger<SecondFactorService> logger)
     {
         _dbFactory = dbFactory;
         _crypto = crypto;
         Policy = policy;
         _sessions = sessions;
         _audit = audit;
+        _signInAudit = signInAudit;
         _throttle = throttle;
         _authenticator = authenticator;
         _time = time;
@@ -179,12 +183,12 @@ public sealed class SecondFactorService
         // Too long to be guessed, so never blocked: whoever tries codes with a stolen
         // password must not be able to keep the person themselves out.
         var given = HashOf(username, code);
-        var mark = UsedMark(username, given);
-        if (!Hashes(row).Contains(given) || await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct))
+        var used = UsedId(username, given);
+        if (!(await HashesAsync(db, row, ct)).Contains(given) || await db.UsedRecoveryCodes.AnyAsync(u => u.Id == used, ct))
         {
             return new(CodeResult.Wrong);
         }
-        db.SecondFactorMarks.Add(new SecondFactorMark { Id = mark, Username = username });
+        db.UsedRecoveryCodes.Add(new UsedRecoveryCode { Id = used, Username = username });
         await db.SaveChangesAsync(ct);
         if (readable)
         {
@@ -201,7 +205,7 @@ public sealed class SecondFactorService
 
     private static string KeyOf(string username, byte[] secret) => HashOf(username, Convert.ToBase64String(secret));
 
-    private static Guid UsedMark(string username, string hash) => DeterministicGuid.For("used-recovery-code", username, hash);
+    private static Guid UsedId(string username, string hash) => DeterministicGuid.For("used-recovery-code", username, hash);
 
     /// <summary>
     /// A code counts for its own 30 seconds and the ones on either side, for clocks
@@ -316,9 +320,8 @@ public sealed class SecondFactorService
         }
         var recovery = NewRecoveryCodes();
         row.EncryptedSecret = _crypto.Encrypt(Convert.ToBase64String(secret));
-        row.RecoveryCodeHashes = string.Join('\n', recovery.Select(c => HashOf(username, Plain(c))));
-        (row.SetAtUtc, row.IsDeleted) = (_time.GetUtcNow().UtcDateTime, false);
-        (row.RemovedBy, row.RemovedAtUtc) = ("", null);
+        (row.KeyId, row.SetAtUtc, row.IsDeleted) = (Guid.NewGuid(), _time.GetUtcNow().UtcDateTime, false);
+        await SetRecoveryCodesAsync(db, row, recovery, ct);
         await db.SaveChangesAsync(ct);
         _setups.TryRemove(holder, out _);
         return recovery;
@@ -331,13 +334,18 @@ public sealed class SecondFactorService
     private static VaultValidationException WrongNewCode() => new(
         "That is not the code. Use the one your app shows now for Harpo. If it keeps failing, check the clock on your phone.", "code");
 
-    /// <summary>During a sign-in, for someone whose password was right and who has no codes yet.</summary>
-    internal async Task<IReadOnlyList<string>> ConfirmFirstAsync(string holder, string username, string code, CancellationToken ct)
+    /// <summary>
+    /// During a sign-in, for someone whose password was right and who has no codes yet.
+    /// Once this returns the codes are on, so the caller first keeps the recovery codes
+    /// where a second click finds them, and then calls <see cref="FirstConfirmedAsync"/>.
+    /// </summary>
+    internal Task<IReadOnlyList<string>> ConfirmFirstAsync(string holder, string username, string code) =>
+        ConfirmAsync(holder, username, code, replacing: false, CancellationToken.None);
+
+    internal async Task FirstConfirmedAsync(string username)
     {
-        var recovery = await ConfirmAsync(holder, username, code, replacing: false, ct);
-        await _sessions.EndAllForUserAsync(username, ct); // opened with the password alone
+        await _sessions.EndAllForUserAsync(username); // opened with the password alone
         await RecordAsync(username, "set up while signing in");
-        return recovery;
     }
 
     /// <summary>The key for someone who is signed in.</summary>
@@ -350,29 +358,34 @@ public sealed class SecondFactorService
     /// account. Their other sessions on this site end.
     /// </summary>
     public Task<IReadOnlyList<string>> ConfirmSetupAsync(
-        UserContext user, string code, string proof, string? address, CancellationToken ct = default) =>
-        OnceAsync(user, "set-up", code, async () =>
+        UserContext user, string code, string proof, string? address, CancellationToken ct = default)
+    {
+        var replacing = false;
+        return OnceAsync(user, "set-up", code, async () =>
         {
             RequireOn();
-            var replacing = await HasAsync(user.Username, ct);
+            replacing = await HasAsync(user.Username, ct);
             // First, or a slip here would have used up a recovery code for nothing.
             if (Matching(SetupSecret(HolderOf(user)), Plain(code)) is null)
             {
                 throw WrongNewCode();
             }
             await (replacing ? RequireCodeAsync(user, proof, address, "proof", ct) : RequirePasswordAsync(user, proof, address, ct));
-            var recovery = await ConfirmAsync(HolderOf(user), user.Username, code, replacing, ct);
-            await _sessions.EndOthersAsync(user, ct);
+            return await ConfirmAsync(HolderOf(user), user.Username, code, replacing, CancellationToken.None);
+        }, async () =>
+        {
+            await _sessions.EndOthersAsync(user);
             await RecordAsync(user.Username, replacing ? "replaced by another app" : "set up");
-            return recovery;
         }, ct);
+    }
 
     /// <summary>
     /// Makes recovery codes once for each request, however often it arrives: the browser
     /// shows only the answer to the second click of a double click.
     /// </summary>
+    /// <param name="then">What follows once they are made. If it fails, the codes can still be shown.</param>
     private async Task<IReadOnlyList<string>> OnceAsync(
-        UserContext user, string action, string code, Func<Task<IReadOnlyList<string>>> make, CancellationToken ct)
+        UserContext user, string action, string code, Func<Task<IReadOnlyList<string>>> make, Func<Task> then, CancellationToken ct)
     {
         await _sessions.RequireLiveAsync(user, ct);
         var holder = HolderOf(user);
@@ -386,6 +399,7 @@ public sealed class SecondFactorService
             }
             var codes = await make();
             _fresh[holder] = (Request(action, code), codes, _time.GetUtcNow() + ShownAgainFor);
+            await then();
             return codes;
         }
         finally
@@ -427,40 +441,26 @@ public sealed class SecondFactorService
         return await FindAsync(db, user.Username, ct) is { } row ? (await SummariesAsync(db, [row], ct))[0] : null;
     }
 
-    /// <summary>That an admin removed the caller's codes, for as long as they have not set them up again.</summary>
-    public async Task<CodesRemoved?> GetRemovalAsync(UserContext user, CancellationToken ct = default)
+    /// <summary>The times a site admin removed the caller's codes, newest first.</summary>
+    public async Task<List<CodeRemoval>> GetRemovalsAsync(UserContext user, CancellationToken ct = default)
     {
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var id = IdOf(user.Username);
-        var row = await db.SecondFactors.AsNoTracking().SingleOrDefaultAsync(f => f.Id == id, ct);
-        if (row is not { RemovedBy.Length: > 0, RemovedAtUtc: { } at }) // setting codes up again clears it
-        {
-            return null;
-        }
-        var mark = ReadMark(user.Username, row.RemovedBy, at);
-        return new CodesRemoved(row.RemovedBy, at, await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct));
+        return await db.CodeRemovals.AsNoTracking().Where(r => r.Username == user.Username && !r.IsDeleted)
+            .OrderByDescending(r => r.RemovedAtUtc).ToListAsync(ct);
     }
 
-    /// <summary>The caller has read that. Their account page goes on saying it.</summary>
-    public async Task DismissRemovalAsync(UserContext user, CancellationToken ct = default)
+    /// <summary>Marks as read the removals the person was shown, and no others. Their account page goes on listing them.</summary>
+    public async Task DismissRemovalsAsync(UserContext user, IReadOnlyCollection<Guid> shown, CancellationToken ct = default)
     {
-        if (await GetRemovalAsync(user, ct) is not { Read: false } removal)
-        {
-            return;
-        }
-        var mark = ReadMark(user.Username, removal.By, removal.AtUtc);
+        await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        using var gate = await db.BeginExclusiveWriteAsync(ct);
-        if (!await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct))
+        foreach (var removal in await db.CodeRemovals.Where(r => r.Username == user.Username && !r.Seen && shown.Contains(r.Id)).ToListAsync(ct))
         {
-            db.SecondFactorMarks.Add(new SecondFactorMark { Id = mark, Username = user.Username });
-            await db.SaveChangesAsync(ct);
+            removal.Seen = true;
         }
+        await db.SaveChangesAsync(ct);
     }
-
-    private static Guid ReadMark(string username, string by, DateTime at) =>
-        DeterministicGuid.For("codes-removed-read", username, by, at.Ticks.ToString());
 
     /// <summary>Ten new recovery codes; the old ones stop working.</summary>
     public Task<IReadOnlyList<string>> RenewRecoveryCodesAsync(
@@ -469,17 +469,14 @@ public sealed class SecondFactorService
         {
             await RequireCodeAsync(user, code, address, "code", ct);
             var recovery = NewRecoveryCodes();
-            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
-            {
-                using var gate = await db.BeginExclusiveWriteAsync(ct);
-                var row = await FindAsync(db, user.Username, ct)
-                    ?? throw new VaultValidationException("You have no one-time codes any more. Set them up again.");
-                row.RecoveryCodeHashes = string.Join('\n', recovery.Select(c => HashOf(row.Username, Plain(c))));
-                await db.SaveChangesAsync(ct);
-            }
-            await RecordAsync(user.Username, "new recovery codes");
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            using var gate = await db.BeginExclusiveWriteAsync(ct);
+            var row = await FindAsync(db, user.Username, ct)
+                ?? throw new VaultValidationException("You have no one-time codes any more. Set them up again.");
+            await SetRecoveryCodesAsync(db, row, recovery, ct);
+            await db.SaveChangesAsync(CancellationToken.None);
             return recovery;
-        }, ct);
+        }, () => RecordAsync(user.Username, "new recovery codes"), ct);
 
     public async Task TurnOffAsync(UserContext user, string code, string? address, CancellationToken ct = default)
     {
@@ -503,7 +500,9 @@ public sealed class SecondFactorService
         var check = await UseCodeAsync(user.Username, code, ct);
         if (check.Result == CodeResult.Wrong)
         {
-            _throttle.RecordFailure(user.Username, address);
+            // Somebody at an unlocked computer, perhaps: as worth knowing as at the sign-in page.
+            var blocks = _throttle.RecordFailure(user.Username, address);
+            await _signInAudit.WrongCodeAsync(user.Username, address, check.And(blocks), signedIn: true);
         }
         if (check.Problem is { } problem)
         {
@@ -586,8 +585,11 @@ public sealed class SecondFactorService
         {
             return false;
         }
-        (row.EncryptedSecret, row.RecoveryCodeHashes) = ("", "");
-        (row.RemovedBy, row.RemovedAtUtc) = (removedBy, now);
+        row.EncryptedSecret = "";
+        if (removedBy.Length > 0)
+        {
+            db.CodeRemovals.Add(new CodeRemoval { Id = Guid.NewGuid(), Username = row.Username, RemovedBy = removedBy, RemovedAtUtc = now });
+        }
         return true;
     }
 
@@ -606,16 +608,35 @@ public sealed class SecondFactorService
 
     private static string HolderOf(UserContext user) => $"session {user.SessionId ?? user.Username}";
 
-    private static List<string> Hashes(SecondFactor row) =>
-        [.. row.RecoveryCodeHashes.Split('\n', StringSplitOptions.RemoveEmptyEntries)];
+    private static Guid SetIdOf(SecondFactor row) => DeterministicGuid.For("recovery-codes", row.KeyId.ToString("N"));
+
+    private static async Task<string[]> HashesAsync(HarpoDbContext db, SecondFactor row, CancellationToken ct)
+    {
+        var id = SetIdOf(row);
+        return Lines(await db.RecoveryCodeSets.Where(s => s.Id == id).Select(s => s.Hashes).SingleOrDefaultAsync(ct));
+    }
+
+    private static string[] Lines(string? hashes) => (hashes ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The caller saves.</summary>
+    private static async Task SetRecoveryCodesAsync(HarpoDbContext db, SecondFactor row, List<string> codes, CancellationToken ct)
+    {
+        var id = SetIdOf(row);
+        if (await db.RecoveryCodeSets.SingleOrDefaultAsync(s => s.Id == id, ct) is not { } set)
+        {
+            db.RecoveryCodeSets.Add(set = new RecoveryCodeSet { Id = id, Username = row.Username });
+        }
+        set.Hashes = string.Join('\n', codes.Select(c => HashOf(row.Username, Plain(c))));
+    }
 
     private static async Task<List<SecondFactorSummary>> SummariesAsync(HarpoDbContext db, List<SecondFactor> rows, CancellationToken ct)
     {
-        // For one person their marks; for a list all of them, a few dozen for each person at most.
+        // For one person their own; for a list everybody's, a few dozen for each person at most.
         var username = rows.Count == 1 ? rows[0].Username : null;
-        var marks = (await db.SecondFactorMarks.Where(m => username == null || m.Username == username).Select(m => m.Id).ToListAsync(ct)).ToHashSet();
-        return rows.Select(row => new SecondFactorSummary(
-            row.Username, row.SetAtUtc, Hashes(row).Count(h => !marks.Contains(UsedMark(row.Username, h))))).ToList();
+        var used = (await db.UsedRecoveryCodes.Where(u => username == null || u.Username == username).Select(u => u.Id).ToListAsync(ct)).ToHashSet();
+        var sets = await db.RecoveryCodeSets.Where(s => username == null || s.Username == username).ToDictionaryAsync(s => s.Id, s => s.Hashes, ct);
+        return rows.Select(row => new SecondFactorSummary(row.Username, row.SetAtUtc,
+            Lines(sets.GetValueOrDefault(SetIdOf(row))).Count(h => !used.Contains(UsedId(row.Username, h))))).ToList();
     }
 
     private static List<string> NewRecoveryCodes() => Enumerable.Range(0, RecoveryCodeCount)

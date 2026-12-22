@@ -92,7 +92,7 @@ public sealed class LocalSite : IDisposable
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, Throttle, authenticator, Site.Time,
+        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, signInAudit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
         SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }

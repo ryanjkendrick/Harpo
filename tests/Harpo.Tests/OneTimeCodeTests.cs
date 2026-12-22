@@ -3,6 +3,8 @@ using Harpo.Data;
 using Harpo.Security;
 using Harpo.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 
 namespace Harpo.Tests;
@@ -16,9 +18,10 @@ public class OneTimeCodeTests : IDisposable
     public void Dispose() => _sites.ForEach(s => s.Dispose());
 
     private LocalSite NewSite(SecondFactorPolicy policy = SecondFactorPolicy.Optional, string siteId = "hq",
-        FakeDirectory? directory = null, bool onDisk = false, bool localAccounts = true, bool lockout = true)
+        FakeDirectory? directory = null, bool onDisk = false, bool localAccounts = true, bool lockout = true,
+        CommandHook? hook = null)
     {
-        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout);
+        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout, hook is null ? [] : [hook]);
         _sites.Add(site);
         return site;
     }
@@ -421,7 +424,7 @@ public class OneTimeCodeTests : IDisposable
 
         Assert.All(both, o => Assert.NotNull(o.Principal));
         Assert.Equal(2, await SessionsAsync(site, "ada")); // one, and the one from setup
-        Assert.Null(site.SignIn.FindRecoveryCodes(pending));
+        Assert.Null(await site.SignIn.FindRecoveryCodesAsync(pending));
         _clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Null((await CodeAsync(site, pending, code)).Principal);
     }
@@ -437,10 +440,140 @@ public class OneTimeCodeTests : IDisposable
 
         Assert.Equal(10, both[0].RecoveryCodes!.Count);
         Assert.Equal(both[0].RecoveryCodes, both[1].RecoveryCodes);
-        Assert.Equal(both[0].RecoveryCodes, site.SignIn.FindRecoveryCodes(pending)!.RecoveryCodes); // the page, loaded again
+        _clock.Advance(TimeSpan.FromMinutes(14)); // writing them all down
+        Assert.Equal(both[0].RecoveryCodes, (await site.SignIn.FindRecoveryCodesAsync(pending))!.RecoveryCodes); // the page, loaded again
         Assert.Equal(1, await SessionsAsync(site, "bob"));
-        site.SignIn.Forget(pending); // "I have saved them"
-        Assert.Null(site.SignIn.FindRecoveryCodes(pending));
+
+        var principal = await site.SignIn.SavedAsync(pending); // "I have saved them"
+        Assert.True(await site.IsLiveAsync(UserContext.FromPrincipal(principal!)));
+        Assert.Null(await site.SignIn.FindRecoveryCodesAsync(pending));
+        Assert.Same(principal, await site.SignIn.SavedAsync(pending)); // that clicked twice
+        Assert.Null((await CodeAsync(site, pending, code)).RecoveryCodes);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Null(await site.SignIn.SavedAsync(pending));
+        Assert.Null(await site.SignIn.SavedAsync("no such sign-in"));
+    }
+
+    [Fact]
+    public async Task The_recovery_codes_of_a_sign_in_go_with_its_session()
+    {
+        var site = NewSite(SecondFactorPolicy.Required, directory: new FakeDirectory());
+        var pending = (await PasswordAsync(site, "bob", "bob")).Pending!;
+        await CodeAsync(site, pending, CodeOf(site.Codes.BeginSetup(pending, "bob").Key));
+
+        await site.Sessions.EndAllForUserAsync("bob");
+
+        Assert.Null(await site.SignIn.FindRecoveryCodesAsync(pending));
+        Assert.Null(await site.SignIn.SavedAsync(pending));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_codes_are_not_lost_with_the_first_click(bool somethingFails)
+    {
+        var hook = new CommandHook();
+        var site = NewSite(SecondFactorPolicy.Required, directory: new FakeDirectory(), onDisk: true, hook: hook);
+        var pending = (await PasswordAsync(site, "bob", "bob")).Pending!;
+        var code = CodeOf(site.Codes.BeginSetup(pending, "bob").Key);
+        using var closed = new CancellationTokenSource();
+        hook.Before(sql => sql.Contains("DELETE") && sql.Contains("UserSessions"), () => // the codes have just been saved
+        {
+            closed.Cancel();
+            return somethingFails ? throw new InvalidOperationException("the disk is full") : Task.CompletedTask;
+        });
+
+        var first = await Record.ExceptionAsync(() => site.SignIn.WithCodeAsync(pending, code, IPAddress.Loopback, closed.Token));
+        var second = await CodeAsync(site, pending, code);
+
+        Assert.True(closed.IsCancellationRequested);
+        Assert.Equal(somethingFails, first is not null);
+        Assert.Equal(10, second.RecoveryCodes!.Count);
+        Assert.Equal(CodeResult.Recovery, await UseAsync(site, second.RecoveryCodes[0], "bob"));
+        Assert.Equal(somethingFails, second.Principal is null);
+        Assert.Equal(somethingFails, second.Error is not null);
+        Assert.Equal(!somethingFails, (await AuditAsync(site)).Any(e => e.Action == AuditActions.SecondFactor));
+    }
+
+    [Fact]
+    public async Task Nor_are_those_made_on_the_account_page()
+    {
+        var hook = new CommandHook();
+        var site = NewSite(onDisk: true, hook: hook);
+        var ada = await site.SetUpAsync();
+        var code = CodeOf(site.Codes.BeginSetup(ada).Key);
+        hook.Before(sql => sql.Contains("DELETE") && sql.Contains("UserSessions"), () => throw new InvalidOperationException("the disk is full"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => site.Codes.ConfirmSetupAsync(ada, code, LocalSite.Password, null));
+
+        Assert.Equal(CodeResult.Recovery, await UseAsync(site, (await site.Codes.FindFreshAsync(ada, "set-up", code))![0]));
+    }
+
+    // ---- several sign-ins at once ----
+
+    [Fact]
+    public async Task Whoever_knows_the_password_cannot_push_out_the_sign_in_of_somebody_elsewhere()
+    {
+        var site = NewSite();
+        var (key, _) = await TurnOnAsync(site, await site.SetUpAsync());
+        var mine = (await PasswordAsync(site, "ada")).Pending;
+        var theirs = new List<string?>();
+        for (var i = 0; i < 20; i++)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            theirs.Add((await PasswordAsync(site, "ada", address: "198.51.100.9")).Pending);
+        }
+
+        Assert.Equal(theirs[^5..], theirs.Where(id => site.SignIn.FindPending(id) is not null)); // of one address, the last few
+        Assert.NotNull((await CodeAsync(site, mine, CodeOf(key))).Principal);
+    }
+
+    [Fact]
+    public async Task However_many_addresses_there_are_only_so_many_sign_ins_wait()
+    {
+        var site = NewSite();
+        await TurnOnAsync(site, await site.SetUpAsync());
+        var pending = new List<string?>();
+        for (var i = 0; i < 60; i++)
+        {
+            pending.Add((await PasswordAsync(site, "ada", address: $"198.51.100.{i}")).Pending);
+        }
+
+        Assert.Equal(50, pending.Count(id => site.SignIn.FindPending(id) is not null));
+    }
+
+    [Fact]
+    public async Task A_sign_in_without_a_code_does_not_slip_through_while_codes_are_turned_on()
+    {
+        var hook = new CommandHook();
+        var site = NewSite(onDisk: true, hook: hook);
+        var ada = await site.SetUpAsync();
+        var code = CodeOf(site.Codes.BeginSetup(ada).Key);
+        Task<SignInOutcome>? other = null;
+        hook.Before(sql => sql.Contains("INSERT INTO \"SecondFactors\""), async () =>
+        {
+            other = Task.Run(() => PasswordAsync(site, "ada"));
+            await Task.Delay(1000); // it has found no codes, and waits to write its session
+        });
+
+        await site.Codes.ConfirmSetupAsync(ada, code, LocalSite.Password, null);
+
+        var outcome = await other!;
+        Assert.Null(outcome.Principal);
+        Assert.Contains("Sign in again", outcome.Error);
+        Assert.Equal(1, await SessionsAsync(site, "ada"));
+        Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.CodesTurnedOn), await AuditAsync(site));
+    }
+
+    [Fact]
+    public async Task Where_codes_are_switched_off_those_who_have_them_get_in_without()
+    {
+        var site = NewSite();
+        var (_, _) = await TurnOnAsync(site, await site.SetUpAsync());
+        var off = NewSite(SecondFactorPolicy.Off, "branch");
+        await off.Site.PullFromAsync(site.Site, viaJson: true);
+
+        Assert.NotNull((await PasswordAsync(off, "ada")).Principal);
     }
 
     [Theory]
@@ -519,7 +652,9 @@ public class OneTimeCodeTests : IDisposable
         await using var db = site.Site.Db.CreateDbContext();
         var row = await db.SecondFactors.SingleAsync();
         Assert.DoesNotContain(Convert.ToBase64String(Totp.Base32Decode(key)), row.EncryptedSecret);
-        Assert.All(recovery, c => Assert.DoesNotContain(c.Replace("-", ""), row.RecoveryCodeHashes));
+        var hashes = (await db.RecoveryCodeSets.SingleAsync()).Hashes;
+        Assert.Equal(10, hashes.Split('\n').Length);
+        Assert.All(recovery, c => Assert.DoesNotContain(c.Replace("-", ""), hashes));
     }
 
     [Fact]
@@ -853,36 +988,153 @@ public class OneTimeCodeTests : IDisposable
         Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameTaken), await AuditAsync(branch));
     }
 
+    [Theory]
+    [InlineData("move")]
+    [InlineData("remove")]
+    public async Task New_recovery_codes_made_elsewhere_do_not_bring_back_the_old_app(string change)
+    {
+        var (hq, branch) = (NewSite(), NewSite(siteId: "branch"));
+        var ada = await hq.SetUpAsync();
+        await hq.AddAsync(ada, "bob");
+        var bob = (await hq.TrySignInAsync("bob"))!;
+        var (oldKey, old) = await TurnOnAsync(hq, bob);
+        await branch.Site.PullFromAsync(hq.Site, viaJson: true);
+        var there = UserContext.FromPrincipal((await CodeAsync(branch, (await PasswordAsync(branch, "bob")).Pending, old[0])).Principal!);
+        var newKey = oldKey;
+        IReadOnlyList<string> recovery = [];
+        if (change == "move")
+        {
+            newKey = hq.Codes.BeginSetup(bob).Key;
+            recovery = await hq.Codes.ConfirmSetupAsync(bob, CodeOf(newKey), CodeOf(oldKey), null);
+        }
+        else
+        {
+            await hq.Codes.RemoveAsync(ada, "bob");
+        }
+        _clock.Advance(TimeSpan.FromSeconds(60));
+        var stale = await branch.Codes.RenewRecoveryCodesAsync(there, CodeOf(oldKey), null); // it has not heard of that
+
+        await branch.Site.PullFromAsync(hq.Site, viaJson: true);
+        await hq.Site.PullFromAsync(branch.Site, viaJson: true);
+
+        _clock.Advance(TimeSpan.FromSeconds(60));
+        foreach (var site in new[] { hq, branch })
+        {
+            Assert.Equal(change == "move", await site.Codes.HasAsync("bob"));
+            Assert.NotEqual(CodeResult.Right, await UseAsync(site, CodeOf(oldKey), "bob"));
+            Assert.NotEqual(CodeResult.Recovery, await UseAsync(site, stale[0], "bob"));
+        }
+        if (change == "move")
+        {
+            Assert.Equal(CodeResult.Right, await UseAsync(hq, CodeOf(newKey), "bob"));
+            Assert.Equal(CodeResult.Recovery, await UseAsync(branch, recovery[0], "bob"));
+        }
+    }
+
     [Fact]
-    public async Task Whose_codes_were_removed_is_told_by_whom_on_every_site_until_they_set_them_up_again()
+    public async Task New_recovery_codes_count_at_every_site()
+    {
+        var (hq, branch) = (NewSite(), NewSite(siteId: "branch"));
+        var ada = await hq.SetUpAsync();
+        var (key, old) = await TurnOnAsync(hq, ada);
+        await branch.Site.PullFromAsync(hq.Site, viaJson: true);
+        var renewed = await hq.Codes.RenewRecoveryCodesAsync(ada, CodeOf(key), null);
+
+        await branch.Site.PullFromAsync(hq.Site, viaJson: true);
+
+        Assert.Equal(CodeResult.Wrong, await UseAsync(branch, old[0]));
+        Assert.Equal(CodeResult.Recovery, await UseAsync(branch, renewed[0]));
+    }
+
+    [Fact]
+    public async Task Whose_codes_were_removed_is_told_by_whom_on_every_site()
     {
         var (hq, branch) = (NewSite(), NewSite(siteId: "branch"));
         var ada = await hq.SetUpAsync();
         await hq.AddAsync(ada, "bob");
         var bob = (await hq.TrySignInAsync("bob"))!;
         await TurnOnAsync(hq, bob);
-        Assert.Null(await hq.Codes.GetRemovalAsync(bob));
+        Assert.Empty(await hq.Codes.GetRemovalsAsync(bob));
         await branch.Site.PullFromAsync(hq.Site, viaJson: true); // it knew the codes
         await hq.Codes.RemoveAsync(ada, "bob");
         await branch.Site.PullFromAsync(hq.Site, viaJson: true);
         var there = (await branch.TrySignInAsync("bob"))!;
-        Assert.Equal(("ada", false), (await branch.Codes.GetRemovalAsync(there)) is { } r ? (r.By, r.Read) : default);
+        var first = Assert.Single(await branch.Codes.GetRemovalsAsync(there));
+        Assert.Equal(("ada", false), (first.RemovedBy, first.Seen));
 
-        await branch.Codes.DismissRemovalAsync(there);
-        await branch.Codes.DismissRemovalAsync(there); // twice does no harm
+        await hq.Codes.DismissRemovalsAsync(ada, [first.Id]); // not hers to read
+        Assert.False(Assert.Single(await hq.Codes.GetRemovalsAsync(bob)).Seen);
+        await branch.Codes.DismissRemovalsAsync(there, [first.Id]);
         await hq.Site.PullFromAsync(branch.Site, viaJson: true);
-        Assert.True((await hq.Codes.GetRemovalAsync(bob))!.Read);
-        Assert.Null(await hq.Codes.GetRemovalAsync(ada));
+        Assert.True(Assert.Single(await hq.Codes.GetRemovalsAsync(bob)).Seen);
+        Assert.Empty(await hq.Codes.GetRemovalsAsync(ada));
 
-        _clock.Advance(TimeSpan.FromSeconds(60));
-        var (key, _) = await TurnOnAsync(hq, bob);
-        Assert.Null(await hq.Codes.GetRemovalAsync(bob));
-        await hq.Codes.TurnOffAsync(bob, CodeOf(key), null);
-        Assert.Null(await hq.Codes.GetRemovalAsync(bob)); // that was themselves
         _clock.Advance(TimeSpan.FromSeconds(60));
         await TurnOnAsync(hq, bob);
         await hq.Codes.RemoveAsync(ada, "bob");
-        Assert.False((await hq.Codes.GetRemovalAsync(bob))!.Read); // another removal is news again
+        await hq.Codes.DismissRemovalsAsync(bob, [first.Id]); // an old page, which did not show the second
+        Assert.Equal([false, true], (await hq.Codes.GetRemovalsAsync(bob)).Select(r => r.Seen));
+    }
+
+    [Fact]
+    public async Task Whoever_removed_the_codes_cannot_hide_it_by_setting_them_up_and_turning_them_off()
+    {
+        var site = NewSite();
+        var ada = await site.SetUpAsync();
+        await site.AddAsync(ada, "bob");
+        await TurnOnAsync(site, (await site.TrySignInAsync("bob"))!);
+        await site.Codes.RemoveAsync(ada, "bob");
+
+        var intruder = (await site.TrySignInAsync("bob"))!;
+        var (key, _) = await TurnOnAsync(site, intruder);
+        await site.Codes.TurnOffAsync(intruder, CodeOf(key), null);
+
+        Assert.Equal("ada", Assert.Single(await site.Codes.GetRemovalsAsync((await site.TrySignInAsync("bob"))!)).RemovedBy); // and none for their own
+    }
+
+    [Fact]
+    public async Task Wrong_codes_on_the_account_page_are_audited()
+    {
+        var site = NewSite(lockout: false);
+        var ada = await site.SetUpAsync();
+        await TurnOnAsync(site, ada);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await RefusedAsync(() => site.Codes.TurnOffAsync(ada, "000000", null));
+        }
+
+        var audit = await AuditAsync(site);
+        Assert.Equal(5, audit.Count(e => e == (AuditActions.SecondFactor, "ada", "wrong code given to change them")));
+        Assert.Contains(audit, e => e.Action == AuditActions.LoginBlocked && e.Target == LoginBlock.Codes);
+    }
+
+    [Fact]
+    public async Task A_database_with_codes_from_before_these_tables_can_be_migrated()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"harpo-codes-{Guid.NewGuid():N}.db");
+        var options = new DbContextOptionsBuilder<HarpoDbContext>().UseSqlite($"Data Source={path};Pooling=False").Options;
+        try
+        {
+            await using var db = new TestDbFactory(options, _clock, "hq").CreateDbContext();
+            await db.GetService<IMigrator>().MigrateAsync("AddAccountNotices");
+            await db.Database.ExecuteSqlRawAsync(
+                "INSERT INTO SecondFactors (Id, Username, EncryptedSecret, RecoveryCodeHashes, SetAtUtc, OriginSiteId, OriginSeq, UpdatedAtUtc, IsDeleted) "
+                + "VALUES ('6F9619FF-8B86-D011-B42D-00C04FC964FF', 'ann', 'secret', 'A1B2', '2026-12-01', 'hq', 1, '2026-12-01', 0)");
+
+            await db.GetService<IMigrator>().MigrateAsync();
+
+            var row = await db.SecondFactors.SingleAsync();
+            Assert.Equal(("ann", "secret", Guid.Empty), (row.Username, row.EncryptedSecret, row.KeyId));
+            Assert.Empty(await db.CodeRemovals.ToListAsync());
+        }
+        finally
+        {
+            foreach (var file in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + "*"))
+            {
+                File.Delete(file);
+            }
+        }
     }
 
     [Fact]

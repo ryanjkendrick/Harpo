@@ -11,8 +11,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261222205850_AddSecondFactorMarks")]
-partial class AddSecondFactorMarks
+[Migration("20261222214305_AddRecoveryCodesAndRemovals")]
+partial class AddRecoveryCodesAndRemovals
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -274,6 +274,48 @@ partial class AddSecondFactorMarks
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("AuditEvents");
+            });
+
+        modelBuilder.Entity("Harpo.Data.CodeRemoval", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("RemovedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("RemovedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Seen")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("CodeRemovals");
             });
 
         modelBuilder.Entity("Harpo.Data.CustomIcon", b =>
@@ -563,13 +605,13 @@ partial class AddSecondFactorMarks
                 b.ToTable("PeerCursors");
             });
 
-        modelBuilder.Entity("Harpo.Data.SecondFactor", b =>
+        modelBuilder.Entity("Harpo.Data.RecoveryCodeSet", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("EncryptedSecret")
+                b.Property<string>("Hashes")
                     .IsRequired()
                     .HasColumnType("TEXT");
 
@@ -583,14 +625,40 @@ partial class AddSecondFactorMarks
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("RecoveryCodeHashes")
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<DateTime?>("RemovedAtUtc")
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("RecoveryCodeSets");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SecondFactor", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("RemovedBy")
+                b.Property<string>("EncryptedSecret")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<Guid>("KeyId")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
                     .IsRequired()
                     .HasColumnType("TEXT");
 
@@ -609,36 +677,6 @@ partial class AddSecondFactorMarks
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("SecondFactors");
-            });
-
-        modelBuilder.Entity("Harpo.Data.SecondFactorMark", b =>
-            {
-                b.Property<Guid>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("TEXT");
-
-                b.Property<bool>("IsDeleted")
-                    .HasColumnType("INTEGER");
-
-                b.Property<long>("OriginSeq")
-                    .HasColumnType("INTEGER");
-
-                b.Property<string>("OriginSiteId")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.Property<DateTime>("UpdatedAtUtc")
-                    .HasColumnType("TEXT");
-
-                b.Property<string>("Username")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.HasKey("Id");
-
-                b.HasIndex("OriginSiteId", "OriginSeq");
-
-                b.ToTable("SecondFactorMarks");
             });
 
         modelBuilder.Entity("Harpo.Data.SiteCounter", b =>
@@ -667,6 +705,38 @@ partial class AddSecondFactorMarks
                 b.HasKey("Id");
 
                 b.ToTable("SiteSettings");
+            });
+
+        modelBuilder.Entity("Harpo.Data.UsedRecoveryCode", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("UsedRecoveryCodes");
             });
 
         modelBuilder.Entity("Harpo.Data.UserSession", b =>

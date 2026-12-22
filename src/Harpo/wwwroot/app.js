@@ -45,6 +45,22 @@ document.addEventListener("click", async (e) => {
     }
 });
 
+// A plain form is sent once: at the second click of a double click the browser would
+// drop the first request and show only the answer to the second. Harpo copes with that
+// where it matters, but the answer can still be "used already" or, once signed in, an
+// error page. After a while a click counts again, in case the first got nowhere.
+document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!form.querySelector('input[name="_handler"]')) {
+        return; // not a plain form: Blazor deals with it on this page
+    }
+    if (Date.now() - Number(form.dataset.sentAt ?? 0) < 5000) {
+        e.preventDefault();
+    } else {
+        form.dataset.sentAt = Date.now();
+    }
+});
+
 // Small per-browser preference store (e.g. password generator settings).
 window.harpoPrefsGet = (key) => {
     try { return localStorage.getItem(key); } catch { return null; }

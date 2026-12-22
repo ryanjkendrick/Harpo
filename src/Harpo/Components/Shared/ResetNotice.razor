@@ -15,7 +15,7 @@
 @if (_removal is { } removal)
 {
     <div class="alert alert-warning reset-notice codes-removed-notice" role="status">
-        <strong>@removal.By</strong> removed your one-time codes on @removal.AtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC.
+        <strong>@removal.RemovedBy</strong> removed your one-time codes on @removal.RemovedAtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC.
         If you did not ask for that, find out why. <a href="/account">See your account</a>
     </div>
 }
@@ -25,7 +25,7 @@
 
     private AccountNotice? _notice;
     private int _more;
-    private CodesRemoved? _removal;
+    private CodeRemoval? _removal;
 
     protected override async Task OnInitializedAsync()
     {
@@ -36,7 +36,7 @@
         try
         {
             var me = UserContext.FromPrincipal(user);
-            _removal = await Codes.GetRemovalAsync(me) is { Read: false } removal ? removal : null;
+            _removal = (await Codes.GetRemovalsAsync(me)).FirstOrDefault(r => !r.Seen);
             var unread = Accounts.Enabled ? (await Accounts.GetMineAsync(me))?.Unread.ToList() ?? [] : [];
             (_notice, _more) = (unread.FirstOrDefault(), unread.Count - 1);
         }

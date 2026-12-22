@@ -40,6 +40,7 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string MethodOff = "sign-in method switched off";
     /// <summary>Someone from the directory whose username is also a local account: two people, one vault.</summary>
     public const string NameTaken = "username belongs to a local account";
+    public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
     public const string Unreachable = "directory unreachable";
     /// <summary>The grace period ran out, but nothing shows the directory was at fault: Harpo itself may have been stopped.</summary>
     public const string NotRechecked = "not re-checked in time";
@@ -130,7 +131,11 @@ public sealed class SessionService
     /// Throws <see cref="SessionRefusedException"/> if the account changed while the
     /// password was being checked: what ends its sessions has already run.
     /// </summary>
-    public async Task<string> CreateAsync(AuthResult result, CancellationToken ct = default)
+    /// <param name="withoutCode">
+    /// No one-time code was asked for, as the person had none. Refused if they do now:
+    /// turning codes on ends the sessions opened without one, and this one would be missed.
+    /// </param>
+    public async Task<string> CreateAsync(AuthResult result, bool withoutCode = false, CancellationToken ct = default)
     {
         var now = _time.GetUtcNow().UtcDateTime;
         var session = new UserSession
@@ -148,6 +153,10 @@ public sealed class SessionService
         if (OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault()) is { } reason)
         {
             throw new SessionRefusedException(reason);
+        }
+        if (withoutCode && await SecondFactorService.FindAsync(db, session.Username, ct) is not null)
+        {
+            throw new SessionRefusedException(EndedSessions.CodesTurnedOn);
         }
         db.UserSessions.Add(session);
         await db.SaveChangesAsync(ct);

@@ -123,14 +123,17 @@ public sealed class SignInAudit
     /// The right password but a wrong one-time code. Worth telling apart from other
     /// failures: whoever that was may know the password.
     /// </summary>
-    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks)
+    /// <param name="signedIn">Given on the account page, to change the codes, and not to sign in.</param>
+    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks, bool signedIn = false)
     {
         if (!Enabled)
         {
             return;
         }
-        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
-            spendAs: OwnAllowance(username));
+        await (signedIn
+            ? RecordCappedAsync(username, AuditActions.SecondFactor, username, "wrong code given to change them", address)
+            : RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
+                spendAs: OwnAllowance(username)));
         await BlockedAsync(username, address, blocks);
     }
 

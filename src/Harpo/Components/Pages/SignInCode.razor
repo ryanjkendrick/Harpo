@@ -4,6 +4,7 @@
 @inject SignInService SignIn
 @inject SecondFactorService Codes
 @inject NavigationManager Navigation
+@using System.Security.Claims
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Authentication.Cookies
 
@@ -96,7 +97,7 @@
     private string Here(string query = "") => "/login/code?"
         + (string.IsNullOrEmpty(ReturnUrl) ? query : $"ReturnUrl={Uri.EscapeDataString(ReturnUrl)}&{query}");
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         Model ??= new CodeModel();
         if (HttpContext is not { } http)
@@ -105,14 +106,19 @@
         }
         if (Saved)
         {
-            SignIn.Forget(PendingId);
-            http.Response.Cookies.Delete(CookieName, Options(http));
-            Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+            if (await SignIn.SavedAsync(PendingId) is { } principal)
+            {
+                await GoOnAsync(http, principal);
+            }
+            else
+            {
+                Navigation.NavigateTo(http.User.Identity?.IsAuthenticated == true ? Login.SafeReturnUrl(ReturnUrl) : "/login");
+            }
             return;
         }
         if (HttpMethods.IsGet(http.Request.Method))
         {
-            if (SignIn.FindRecoveryCodes(PendingId) is { } done)
+            if (await SignIn.FindRecoveryCodesAsync(PendingId) is { } done)
             {
                 (_recovery, _error) = (done.RecoveryCodes, done.Error);
                 return;
@@ -138,20 +144,25 @@
         _error = outcome.Error;
         _pending = SignIn.FindPending(PendingId);
         Model = new CodeModel();
-        if (outcome.Principal is { } principal)
-        {
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
-        }
         if (outcome.RecoveryCodes is not null)
         {
-            Navigation.NavigateTo(Here()); // a page that can be loaded again, unlike the answer to a form
+            // To a page that can be loaded again, unlike the answer to a form. Not signed in
+            // yet: see SignInService.SavedAsync. The cookie is to last as long as that page.
+            Remember(HttpContext, PendingId!);
+            Navigation.NavigateTo(Here());
         }
-        else if (outcome.Principal is not null)
+        else if (outcome.Principal is { } principal)
         {
-            HttpContext.Response.Cookies.Delete(CookieName, Options(HttpContext));
-            Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+            await GoOnAsync(HttpContext, principal);
         }
+    }
+
+    private async Task GoOnAsync(HttpContext http, ClaimsPrincipal principal)
+    {
+        await http.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
+        http.Response.Cookies.Delete(CookieName, Options(http));
+        Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
     }
 
     public sealed class CodeModel

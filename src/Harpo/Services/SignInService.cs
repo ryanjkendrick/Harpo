@@ -34,7 +34,10 @@ public sealed class SignInService
     /// <summary>How long after a sign-in the same form, sent again, gets the same answer.</summary>
     private static readonly TimeSpan RepeatLifetime = TimeSpan.FromMinutes(1);
 
-    private const int MaxPendingPerPerson = 5;
+    // By address too, or whoever knows the password could push out the sign-in of the
+    // person themselves by starting a few of their own. The second only bounds the memory.
+    private const int MaxPendingPerAddress = 5;
+    private const int MaxPendingPerPerson = 50;
 
     private const string Expired = "That took too long. Sign in again.";
 
@@ -54,8 +57,9 @@ public sealed class SignInService
     /// shows only the answer to the second click of a double click, which must be the
     /// same as to the first.
     /// </summary>
-    private sealed class Step(PendingSignIn info)
+    private sealed class Step(PendingSignIn info, string? address)
     {
+        public string? Address { get; } = address;
         public PendingSignIn Info { get; } = info;
         public DateTimeOffset Expires { get; set; } = info.Expires;
         public SemaphoreSlim Turn { get; } = new(1);
@@ -103,14 +107,14 @@ public sealed class SignInService
             await _audit.FailedAsync(username, address, blocks);
             return SignInOutcome.Refused("Invalid username or password.");
         }
-        return await WithResultAsync(result, username);
+        return await WithResultAsync(result, username, remoteAddress);
     }
 
     /// <summary>
     /// Goes on with someone who has proved who they are, by password or with the setup
     /// code: to the one-time code if they need one, or straight to a session.
     /// </summary>
-    public async Task<SignInOutcome> WithResultAsync(AuthResult result, string username)
+    public async Task<SignInOutcome> WithResultAsync(AuthResult result, string username, IPAddress? remoteAddress)
     {
         if (_codes.Policy != SecondFactorPolicy.Off)
         {
@@ -124,25 +128,51 @@ public sealed class SignInService
             {
                 // The failures before this one still count: only a whole sign-in clears them,
                 // or a known password would give any number of tries at the code.
-                return new SignInOutcome(null, null, AddPending(result, username, mustSetUp: !has).Id);
+                return new SignInOutcome(null, null, AddPending(result, username, !has, LoginThrottle.NormalizeAddress(remoteAddress)).Id);
             }
         }
-        return await FinishAsync(result, username, "");
+        return await FinishAsync(result, username, "", withoutCode: _codes.Policy != SecondFactorPolicy.Off);
     }
 
     /// <summary>The sign-in behind the id in the browser's cookie; null once it is over or took too long.</summary>
     public PendingSignIn? FindPending(string? id) => Find(id) is { Done: null } step ? step.Info : null;
 
-    /// <summary>How a sign-in ended that made recovery codes, for a few minutes: the page that shows them may be loaded again.</summary>
-    public SignInOutcome? FindRecoveryCodes(string? id) =>
-        Find(id)?.Done?.Outcome is { RecoveryCodes: not null } outcome ? outcome : null;
+    /// <summary>
+    /// How a sign-in went that made recovery codes, until the person has saved them: the
+    /// page that shows them may be loaded again. Null too once its session has ended.
+    /// </summary>
+    public async Task<SignInOutcome?> FindRecoveryCodesAsync(string? id) =>
+        Find(id)?.Done?.Outcome is { RecoveryCodes: not null } outcome && await IsStandingAsync(outcome) ? outcome : null;
 
-    /// <summary>The recovery codes have been saved.</summary>
-    public void Forget(string? id)
+    /// <summary>
+    /// The person has saved the recovery codes, which are not shown again. Only now does
+    /// the browser get its session, or signing out would leave the codes on view behind
+    /// it. Asked twice, as by a double click, the answer is the same for a while.
+    /// </summary>
+    public async Task<ClaimsPrincipal?> SavedAsync(string? id)
+    {
+        if (Find(id) is not { Done: { } done } step)
+        {
+            return null;
+        }
+        if (done.Outcome.RecoveryCodes is not null)
+        {
+            step.Done = (done.Code, done.Outcome with { RecoveryCodes = null });
+            step.Expires = _time.GetUtcNow() + RepeatLifetime;
+        }
+        return await IsStandingAsync(done.Outcome) ? done.Outcome.Principal : null;
+    }
+
+    /// <summary>False if the session has ended since, as when an admin disabled the account.</summary>
+    private async Task<bool> IsStandingAsync(SignInOutcome outcome) =>
+        outcome.Principal is not { } principal
+        || await _sessions.IsLiveAsync(principal.FindFirstValue(HarpoClaims.SessionId), touch: false);
+
+    private void Forget(string id)
     {
         lock (_pending)
         {
-            _pending.Remove(id ?? "");
+            _pending.Remove(id);
         }
     }
 
@@ -180,12 +210,11 @@ public sealed class SignInService
                 return await RefuseAsync(pending.Result, reason);
             }
             var outcome = pending.MustSetUp
-                ? await SetUpAsync(pending, code, requestAborted)
+                ? await SetUpAsync(step, code)
                 : await CheckCodeAsync(pending, code, remoteAddress, requestAborted);
             if (outcome.Principal is not null || outcome.RecoveryCodes is not null)
             {
-                step.Done = (code, outcome);
-                step.Expires = _time.GetUtcNow() + (outcome.RecoveryCodes is null ? RepeatLifetime : SecondFactorService.ShownAgainFor);
+                Finish(step, code, outcome);
             }
             return outcome;
         }
@@ -208,9 +237,7 @@ public sealed class SignInService
         var check = await _codes.UseCodeAsync(username, code, CancellationToken.None);
         if (check.Result == CodeResult.Wrong)
         {
-            var blocks = _throttle.RecordFailure(username, address);
-            await _audit.WrongCodeAsync(username, address,
-                check.Wait > TimeSpan.Zero ? [.. blocks, new LoginBlock(LoginBlock.Codes, check.Wait)] : blocks);
+            await _audit.WrongCodeAsync(username, address, check.And(_throttle.RecordFailure(username, address)));
         }
         if (check.Result == CodeResult.NotSetUp)
         {
@@ -220,22 +247,33 @@ public sealed class SignInService
             : await FinishAsync(pending.Result, pending.Typed, check.Result == CodeResult.Recovery ? "with a recovery code" : "with a one-time code");
     }
 
-    private async Task<SignInOutcome> SetUpAsync(PendingSignIn pending, string code, CancellationToken requestAborted)
+    private void Finish(Step step, string code, SignInOutcome outcome)
     {
+        step.Done = (code, outcome);
+        step.Expires = _time.GetUtcNow() + (outcome.RecoveryCodes is null ? RepeatLifetime : PendingSetupLifetime);
+    }
+
+    // Not stopped by a closed connection: a browser closes it for the second click of a
+    // double click, and the recovery codes made for the first must be there for that one.
+    private async Task<SignInOutcome> SetUpAsync(Step step, string code)
+    {
+        var pending = step.Info;
         IReadOnlyList<string> recovery;
         try
         {
-            recovery = await _codes.ConfirmFirstAsync(pending.Id, pending.Result.Username, code, requestAborted);
+            recovery = await _codes.ConfirmFirstAsync(pending.Id, pending.Result.Username, code);
         }
         catch (VaultValidationException ex)
         {
             return SignInOutcome.Refused(ex.Message);
         }
-        // Even if the sign-in is refused at the last moment: the codes are on now.
+        // The codes are on now, so these are shown even if something after this goes wrong.
+        Finish(step, code, new SignInOutcome(null, "Signing in did not work this time. Save these, then sign in again.", RecoveryCodes: recovery));
+        await _codes.FirstConfirmedAsync(pending.Result.Username);
         return await FinishAsync(pending.Result, pending.Typed, "with a one-time code") with { RecoveryCodes = recovery };
     }
 
-    private PendingSignIn AddPending(AuthResult result, string typed, bool mustSetUp)
+    private PendingSignIn AddPending(AuthResult result, string typed, bool mustSetUp, string? address)
     {
         var now = _time.GetUtcNow();
         var pending = new PendingSignIn(
@@ -243,21 +281,23 @@ public sealed class SignInService
             now + (mustSetUp ? PendingSetupLifetime : PendingLifetime));
         lock (_pending)
         {
+            var theirs = _pending.Values.Where(p => p.Done is null && p.Info.Result.Username == result.Username)
+                .OrderByDescending(p => p.Expires).ToList();
             var over = _pending.Values.Where(p => p.Expires <= now)
-                .Concat(_pending.Values.Where(p => p.Done is null && p.Info.Result.Username == result.Username)
-                    .OrderByDescending(p => p.Expires).Skip(MaxPendingPerPerson - 1))
+                .Concat(theirs.Where(p => p.Address == address).Skip(MaxPendingPerAddress - 1))
+                .Concat(theirs.Skip(MaxPendingPerPerson - 1))
                 .Select(p => p.Info.Id).ToList();
             over.ForEach(id => _pending.Remove(id));
-            _pending.Add(pending.Id, new Step(pending));
+            _pending.Add(pending.Id, new Step(pending, address));
         }
         return pending;
     }
 
-    private async Task<SignInOutcome> FinishAsync(AuthResult result, string typed, string detail)
+    private async Task<SignInOutcome> FinishAsync(AuthResult result, string typed, string detail, bool withoutCode = false)
     {
         try
         {
-            var principal = await SignInAsync(result, detail, typed);
+            var principal = await SignInAsync(result, detail, typed, withoutCode);
             _throttle.RecordSuccess(typed);
             _throttle.RecordSuccess(result.Username); // codes count against this one
             return new SignInOutcome(principal, null);
@@ -279,11 +319,11 @@ public sealed class SignInService
     }
 
     /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>
-    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result, string detail = "", string typed = "")
+    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result, string detail = "", string typed = "", bool withoutCode = false)
     {
         // From here on a closed connection changes nothing: a correct password
         // must not be confirmed (its failure count is cleared) and go unrecorded.
-        var sessionId = await _sessions.CreateAsync(result, CancellationToken.None);
+        var sessionId = await _sessions.CreateAsync(result, withoutCode, CancellationToken.None);
         await _audit.SucceededAsync(result, detail);
         _logger.LogInformation("{User} signed in", result.Username);
         return HarpoClaims.CreatePrincipal(result, sessionId, typed.Trim());

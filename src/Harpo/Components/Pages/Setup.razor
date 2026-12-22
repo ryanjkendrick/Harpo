@@ -104,7 +104,7 @@
             var result = await SetUp.CompleteAsync(
                 Model.Code, Model.Username, Model.DisplayName, Model.Password, Model.ConfirmNameInUse,
                 LoginThrottle.NormalizeAddress(HttpContext.Connection.RemoteIpAddress));
-            var outcome = await SignIn.WithResultAsync(result, result.Username);
+            var outcome = await SignIn.WithResultAsync(result, result.Username, HttpContext.Connection.RemoteIpAddress);
             if (outcome.Principal is { } principal)
             {
                 await HttpContext.SignInAsync(
