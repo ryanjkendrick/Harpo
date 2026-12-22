@@ -107,6 +107,26 @@ public static class Totp
         return code.ToString().PadLeft(parameters.Digits, '0');
     }
 
+    public static string Base32Encode(byte[] data)
+    {
+        var text = new System.Text.StringBuilder();
+        var bits = 0;
+        var value = 0;
+        foreach (var b in data)
+        {
+            value = (value << 8 | b) & 0xFFFF;
+            for (bits += 8; bits >= 5; bits -= 5)
+            {
+                text.Append(Base32Alphabet[value >> bits - 5 & 31]);
+            }
+        }
+        if (bits > 0)
+        {
+            text.Append(Base32Alphabet[value << 5 - bits & 31]);
+        }
+        return text.ToString();
+    }
+
     /// <summary>RFC 4648 base32; tolerant of case, spaces, dashes, and missing padding.</summary>
     public static byte[] Base32Decode(string input)
     {

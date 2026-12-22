@@ -503,6 +503,7 @@ public sealed class AccountService
         RequireGoodPassword(password, username);
         var stored = _passwords.Protect(password);
         int removed;
+        bool hadCodes;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
@@ -520,13 +521,16 @@ public sealed class AccountService
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
             await SetPasswordAsync(db, kept.Id, stored, "recovery from the server", ct);
+            // Whoever is locked out may have lost their phone as well.
+            hadCodes = await SecondFactorService.ClearAsync(db, username, ct);
             await db.SaveChangesAsync(ct);
         }
         await _sessions.EndAllForUserAsync(username, ct);
         _throttle.RecordSuccess(username);
         await _audit.RecordAsync(new UserContext(username, username, true), AuditActions.AccountRecover, username,
             "new password, enabled, site admin; with the code from the server's log"
-            + (removed > 0 ? $"; removed {removed} other account(s) of the same name" : ""));
+            + (removed > 0 ? $"; removed {removed} other account(s) of the same name" : "")
+            + (hadCodes ? "; one-time codes removed" : ""));
     }
 
     // ---- shared steps ----
@@ -623,7 +627,11 @@ public sealed class AccountService
             var entries = await db.PasswordEntries.CountAsync(e => !e.IsDeleted && vaults.Contains(e.GroupId), ct);
             parts.Add($"a personal vault with {(entries == 1 ? "1 password" : $"{entries} passwords")}");
         }
-        return string.Join(" and ", parts);
+        if (await SecondFactorService.FindAsync(db, username, ct) is not null)
+        {
+            parts.Add("one-time codes for signing in");
+        }
+        return parts.Count < 3 ? string.Join(" and ", parts) : $"{parts[0]}, {parts[1]} and {parts[2]}";
     }
 
     private async Task SetPasswordAsync(HarpoDbContext db, Guid accountId, string stored, string setBy, CancellationToken ct)

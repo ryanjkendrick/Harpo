@@ -90,8 +90,9 @@ public sealed class SignInAudit
     /// <summary>Whether THIS site records sign-ins.</summary>
     public bool Enabled => _options.Enabled && _options.SignIns;
 
-    public Task SucceededAsync(AuthResult result) =>
-        Enabled ? RecordAsync(result.Username.ToLowerInvariant(), AuditActions.LoginSuccess, "sign-in") : Task.CompletedTask;
+    /// <param name="detail">With what besides the password, if anything.</param>
+    public Task SucceededAsync(AuthResult result, string detail = "") =>
+        Enabled ? RecordAsync(result.Username.ToLowerInvariant(), AuditActions.LoginSuccess, "sign-in", detail) : Task.CompletedTask;
 
     public Task SignedOutAsync(string username) =>
         Enabled ? RecordAsync(username.ToLowerInvariant(), AuditActions.Logout, "sign-in") : Task.CompletedTask;
@@ -115,6 +116,25 @@ public sealed class SignInAudit
         await RecordCappedAsync(account, AuditActions.LoginFailure, "sign-in",
             foreign ? $"given with a domain other than the configured one; the name matches {account}" : "", address,
             recordAs: foreign ? UnknownAccount : account);
+        await BlockedAsync(account, address, blocks);
+    }
+
+    /// <summary>
+    /// The right password but a wrong one-time code. Worth telling apart from other
+    /// failures: whoever that was may know the password.
+    /// </summary>
+    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address);
+        await BlockedAsync(username, address, blocks);
+    }
+
+    private async Task BlockedAsync(string account, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
         foreach (var block in blocks)
         {
             // An address is blocked for failures against any number of accounts,

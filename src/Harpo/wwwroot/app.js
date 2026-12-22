@@ -37,6 +37,14 @@ window.addEventListener("hashchange", () => {
     }
 });
 
+// Buttons on plain pages that copy the text of another element.
+document.addEventListener("click", async (e) => {
+    const button = e.target.closest?.("[data-copy]");
+    if (button && await window.harpoCopy(document.querySelector(button.dataset.copy).textContent.trim())) {
+        button.textContent = "Copied";
+    }
+});
+
 // Small per-browser preference store (e.g. password generator settings).
 window.harpoPrefsGet = (key) => {
     try { return localStorage.getItem(key); } catch { return null; }

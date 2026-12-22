@@ -1,0 +1,132 @@
+@page "/login/code"
+@attribute [AllowAnonymous]
+@layout Harpo.Components.Layout.AuthLayout
+@inject SignInService SignIn
+@inject SecondFactorService Codes
+@inject NavigationManager Navigation
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+
+<PageTitle>Enter your code · Harpo</PageTitle>
+
+@* The second step of a sign-in. The password was right, and a cookie says whose
+   sign-in this is; there is no session until this step succeeds. *@
+<div class="login-card sign-in-code">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>@(_recovery is not null ? "One-time codes are on" : _pending?.MustSetUp == true ? "Set up one-time codes" : "Enter your code")</h1>
+    </div>
+
+    @if (_recovery is not null)
+    {
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <RecoveryCodes Codes="_recovery" />
+        <a class="btn btn-primary btn-block" href="@(_error is null ? Login.SafeReturnUrl(ReturnUrl) : "/login")">I have saved them</a>
+    }
+    else if (_pending is null)
+    {
+        <div class="alert alert-error" role="alert">@(_error ?? "That took too long. Sign in again.")</div>
+        <a class="btn btn-primary btn-block" href="/login">Back to sign-in</a>
+        @* Never shown: a code sent too late needs a form of this name here, or the answer is a bare error page. *@
+        <form method="post" hidden @onsubmit="() => { }" @formname="code"></form>
+    }
+    else
+    {
+        @if (_pending.MustSetUp)
+        {
+            <p class="muted small">Everybody signs in to this site with a code as well as a password, and you have none yet.</p>
+            <CodeSetupSteps Setup="Codes.BeginSetup(_pending.Id, _pending.Result.Username)" />
+        }
+        <EditForm Model="Model" OnValidSubmit="HandleAsync" FormName="code">
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <label class="field">
+                <span class="field-label">Code</span>
+                <InputText @bind-Value="Model!.Code" autocomplete="one-time-code" autofocus required spellcheck="false" autocapitalize="characters" />
+                @if (!_pending.MustSetUp)
+                {
+                    <span class="field-help">The six digits your authenticator app shows for Harpo, or a recovery code.</span>
+                }
+            </label>
+            <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+            @if (!_pending.MustSetUp)
+            {
+                <p class="login-hint">Lost both your phone and your recovery codes? A site administrator can remove the codes.</p>
+            }
+            <p class="login-hint"><a href="/login">Sign in as someone else</a></p>
+        </EditForm>
+    }
+</div>
+
+@code {
+    private const string CookieName = ".harpo.pending";
+
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromForm]
+    private CodeModel? Model { get; set; }
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    private PendingSignIn? _pending;
+    private string? _error;
+    private IReadOnlyList<string>? _recovery;
+
+    /// <summary>Lets this browser, and no other, go on with the sign-in.</summary>
+    internal static void Remember(HttpContext http, string pending) => http.Response.Cookies.Append(CookieName, pending, Options(http));
+
+    private static CookieOptions Options(HttpContext http) => new()
+    {
+        HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = "/login",
+        MaxAge = SignInService.PendingSetupLifetime, IsEssential = true,
+    };
+
+    protected override void OnInitialized()
+    {
+        Model ??= new CodeModel();
+        if (HttpContext?.User.Identity?.IsAuthenticated == true)
+        {
+            Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+            return;
+        }
+        _pending = SignIn.FindPending(HttpContext?.Request.Cookies[CookieName]);
+    }
+
+    private async Task HandleAsync()
+    {
+        if (HttpContext is null || _pending is null)
+        {
+            return; // Only reachable during static server-side rendering, with the form shown.
+        }
+        var outcome = _pending.MustSetUp
+            ? await SignIn.WithSetupAsync(_pending.Id, Model!.Code, HttpContext.RequestAborted)
+            : await SignIn.WithCodeAsync(_pending.Id, Model!.Code, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
+        _error = outcome.Error;
+        _recovery = outcome.RecoveryCodes;
+        _pending = SignIn.FindPending(_pending.Id);
+        Model = new CodeModel();
+        if (outcome.Principal is null)
+        {
+            return;
+        }
+        HttpContext.Response.Cookies.Delete(CookieName, Options(HttpContext));
+        await HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme, outcome.Principal, new AuthenticationProperties { IsPersistent = false });
+        if (_recovery is null)
+        {
+            Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+        }
+    }
+
+    public sealed class CodeModel
+    {
+        public string Code { get; set; } = "";
+    }
+}

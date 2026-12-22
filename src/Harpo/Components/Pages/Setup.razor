@@ -97,15 +97,28 @@
         {
             return; // Only reachable during static server-side rendering.
         }
+        var next = "/";
         try
         {
             NewPasswordFields.RequireSame(Model!.Password, Model.Repeat);
             var result = await SetUp.CompleteAsync(
                 Model.Code, Model.Username, Model.DisplayName, Model.Password, Model.ConfirmNameInUse,
                 LoginThrottle.NormalizeAddress(HttpContext.Connection.RemoteIpAddress));
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme, await SignIn.SignInAsync(result),
-                new AuthenticationProperties { IsPersistent = false });
+            var outcome = await SignIn.WithResultAsync(result, result.Username);
+            if (outcome.Principal is { } principal)
+            {
+                await HttpContext.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
+            }
+            else if (outcome.Pending is { } pending)
+            {
+                SignInCode.Remember(HttpContext, pending);
+                next = "/login/code";
+            }
+            else
+            {
+                next = "/login"; // the account is there, but changed at this very moment
+            }
         }
         catch (Exception ex) when (ex is VaultValidationException or NameInUseException)
         {
@@ -114,7 +127,7 @@
             Model!.Password = Model.Repeat = ""; // never echoed back into the page
             return;
         }
-        Navigation.NavigateTo("/");
+        Navigation.NavigateTo(next);
     }
 
     public sealed class SetupModel

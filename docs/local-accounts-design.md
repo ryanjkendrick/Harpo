@@ -140,15 +140,23 @@ true of anyone who can reset AD passwords.
 accounts alike. With `Optional`, site admins who have none are reminded to set one up.
 
 - **Signing in:** after a correct password Harpo asks for the six-digit code. Until it is
-  right there is no session, only a pending sign-in that lasts 5 minutes.
+  right there is no session, only a pending sign-in that lasts 5 minutes, or 15 where codes
+  must be set up first.
 - **Limits:** wrong codes count as failed sign-ins, and the count is cleared only when both
   steps succeed. A wrong code after a correct password gets its own audit detail, since
   it may mean the password is known to someone else.
-- **Each code works once** per site.
+- **Each code works once** per site, and so does no earlier one. A code counts for the 30
+  seconds before and after its own.
 - **Setting it up:** scan a QR code or type the key, then confirm with a code. With
   `Required`, people without one do this at their next sign-in, before they get in.
 - **Ten recovery codes** are shown once and stored as hashes.
-- **Lost phone and codes:** a site admin can remove the factor, which is audited.
+- **Changing them** (another app, new recovery codes, turning them off) takes a code or a
+  recovery code, so an unlocked computer is not enough.
+- **Lost phone and codes:** a site admin can remove the factor, which is audited. Not their
+  own: that takes a code like everybody else's.
+- **Recovery from the server** (`Auth__RecoverAdmin`) removes the factor of that account too.
+- **Removing an account** leaves the factor with the username, like groups and the personal
+  vault, and says so first: it may be the same person moving to the directory.
 - The page advises against keeping Harpo's own code in Harpo.
 
 The QR code is drawn by a small encoder of our own. The usual library, QRCoder, now brings
@@ -211,8 +219,10 @@ It would never ask for them again, and would pass that gap on to sites that sync
 - **Set up Harpo**, **Choose a password** and **Enter your code**: plain forms, like the
   sign-in page.
 - **Your account** (from the name in the top bar): change password, second factor.
-- **Administration → Accounts:** add, disable, site admin, reset link, remove factor, name
-  clashes. Paged and searchable like the other lists.
+- **Administration → Accounts:** add, disable, site admin, reset link, name clashes. Paged
+  and searchable like the other lists.
+- **Administration → One-time codes:** who has them, and removing them. Not under Accounts,
+  because people from the directory are not listed there.
 - **Adding group members** suggests local accounts, so they are never "unverified".
 - "AD username" and "Sign in with your Active Directory account" change to suit the mode.
 
@@ -222,7 +232,12 @@ admin; links made and used; passwords changed; second factors added, removed; re
 ## Known limits
 
 - Someone who can read the container log before setup finishes can claim the site.
-- Two sites that are out of contact can each accept the same one-time code while it is valid.
+- Two sites can each accept the same one-time code while it is valid, and a site that
+  restarts in that minute can accept it again. Two sites out of contact can each accept the
+  same recovery code, and if a different one is used at each, one of them stays usable.
+- With `Required`, whoever first signs in as someone without codes sets them up. The person
+  notices at their next sign-in, and a site admin can remove them.
+- A site older than 0.10 does not ask for codes. The Administration page says which.
 - A session at another site can still change a password in the seconds before a reset
   reaches it, and the newer change wins.
 - If someone from the directory first uses Harpo while two sites are out of contact, and the

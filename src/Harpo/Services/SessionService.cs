@@ -154,6 +154,17 @@ public sealed class SessionService
         return session.Id;
     }
 
+    /// <summary>Whether <see cref="CreateAsync"/> would refuse this at the moment.</summary>
+    public async Task<bool> WouldRefuseAsync(AuthResult result, CancellationToken ct = default)
+    {
+        var session = new UserSession
+        {
+            Username = result.Username.ToLowerInvariant(), IsSiteAdmin = result.IsSiteAdmin, CredentialStamp = result.CredentialStamp,
+        };
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault()) is not null;
+    }
+
     /// <summary>
     /// Why a session does not match what this site stores and is set to; null if it
     /// does. Every local account's session has a stamp and no other session has.

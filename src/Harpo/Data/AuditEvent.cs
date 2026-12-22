@@ -73,6 +73,8 @@ public static class AuditActions
     public const string AccountRemove = "account.remove";
     /// <summary>Access was restored from the server with Auth:RecoverAdmin.</summary>
     public const string AccountRecover = "account.recover";
+    /// <summary>Someone's one-time codes were set up, replaced, renewed or removed; the detail says which.</summary>
+    public const string SecondFactor = "account.codes";
     /// <summary>A whole vault was downloaded as a plain-text file (a bulk decrypt).</summary>
     public const string VaultExport = "vault.export";
     /// <summary>Entries were created in a vault from an imported file.</summary>

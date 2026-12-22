@@ -109,6 +109,8 @@ void AddSignInMethod<T>() where T : class, IAuthenticator, IAccountStatus, IDire
 
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddSingleton<SignInService>();
+var secondFactor = SecondFactorService.Resolve(builder.Configuration);
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SecondFactorService>(sp, secondFactor));
 
 // ---- Sessions: a server-side record behind every cookie (see SessionService) ----
 builder.Services.AddSingleton<SessionService>();
@@ -217,6 +219,13 @@ await Purging.FinishAsync(
 
 // Before the first request: how people sign in may have been changed since the last start.
 await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
+
+if (secondFactor == SecondFactorPolicy.Off
+    && await app.Services.GetRequiredService<SecondFactorService>().CountAsync() is > 0 and var ignored)
+{
+    app.Logger.LogWarning(
+        "Auth:SecondFactor is Off: {Count} people have one-time codes, but their password alone lets them in on this site.", ignored);
+}
 
 // Server-level icon catalogue: import whatever the admin mounted into the icons folder.
 await app.Services.GetRequiredService<IconService>().ImportFromDirectoryAsync();

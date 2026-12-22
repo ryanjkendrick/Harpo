@@ -1,0 +1,11 @@
+@* The recovery codes, on the one page that ever shows them. *@
+<div class="alert alert-warning">
+    <strong>Keep these recovery codes somewhere safe, away from your phone.</strong> Each one lets you in once if the phone is lost.
+    They are not shown again.
+</div>
+<pre class="recovery-codes" id="recovery-codes">@string.Join('\n', Codes)</pre>
+<button type="button" class="btn btn-ghost btn-sm" data-copy="#recovery-codes">Copy</button>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<string> Codes { get; set; } = [];
+}

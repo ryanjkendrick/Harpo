@@ -80,6 +80,12 @@
 
         var outcome = await SignIn.WithPasswordAsync(
             Model!.Username, Model.Password, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
+        if (outcome.Pending is { } pending)
+        {
+            SignInCode.Remember(HttpContext, pending);
+            Navigation.NavigateTo("/login/code" + (string.IsNullOrEmpty(ReturnUrl) ? "" : $"?ReturnUrl={Uri.EscapeDataString(ReturnUrl)}"));
+            return;
+        }
         if (outcome.Principal is null)
         {
             _error = outcome.Error;
@@ -93,15 +99,16 @@
         Navigation.NavigateTo(SafeReturnUrl());
     }
 
-    private string SafeReturnUrl()
-    {
-        // Only allow local paths — never redirect off-site.
-        if (string.IsNullOrEmpty(ReturnUrl) || !ReturnUrl.StartsWith('/') || ReturnUrl.StartsWith("//"))
-        {
-            return "/";
-        }
-        return ReturnUrl;
-    }
+    private string SafeReturnUrl() => SafeReturnUrl(ReturnUrl);
+
+    /// <summary>
+    /// Only local paths: never off-site. Browsers take a backslash for a slash and
+    /// drop tabs and line breaks, so "/\elsewhere" would leave as "//elsewhere" does.
+    /// </summary>
+    internal static string SafeReturnUrl(string? address) =>
+        string.IsNullOrEmpty(address) || address[0] != '/' || address.StartsWith("//", StringComparison.Ordinal)
+            || address.Contains('\\') || address.Any(char.IsControl)
+            ? "/" : address;
 
     public sealed class LoginModel
     {

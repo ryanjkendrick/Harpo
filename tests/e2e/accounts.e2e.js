@@ -7,12 +7,16 @@
 //  3. The link's secret is in no server log and not left in the address.
 //  4. Changing the password signs out the person's other browsers, a reset link
 //     is made known to them, and disabling closes their open page on both sites.
-//  5. A locked-out admin gets back in with the code from the log.
+//  5. One-time codes: set up from the account page, asked for on the other site
+//     too, and removed by a site admin.
+//  6. A locked-out admin gets back in with the code from the log, and where
+//     codes are required sets them up on the way in.
 //
 // Starts its own two throwaway sites (accounts-compose.yml) and removes them
 // afterwards, with their data. Needs an image: `docker build -t harpo:latest .`
 // or HARPO_IMAGE. Run with: npm run test:accounts
 const { execFileSync } = require("child_process");
+const { createHmac } = require("crypto");
 const path = require("path");
 const puppeteer = require("puppeteer");
 
@@ -67,7 +71,7 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
 // Fills in a plain form by its fields' names and sends it.
 async function submit(page, form, fields) {
     for (const [name, value] of Object.entries(fields)) {
-        await setValue(page, `input[name="Model.${name}"]`, value);
+        await setValue(page, `input[name="${name.includes(".") ? name : "Model." + name}"]`, value);
     }
     await Promise.all([
         page.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
@@ -75,6 +79,16 @@ async function submit(page, form, fields) {
     ]);
     await sleep(300);
 }
+
+// What an authenticator app shows for a key now (RFC 6238), written here so that it does not lean on Harpo's own.
+function appCode(key, at = Date.now()) {
+    const bits = [...key.replace(/\s/g, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+    const hash = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(counter).digest();
+    return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+const keyOn = (page) => page.evaluate(() => document.querySelector(".code-key").textContent);
 
 const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
 const at = (page) => new URL(page.url()).pathname;
@@ -256,6 +270,61 @@ async function takeLink(page) {
         await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" });
         await until("bob on branch again", () => signIn(bobThere, BRANCH, "bob", FOURTH), 15000).catch(() => { });
         check("the new password works on both sites", at(bob) === "/" && at(bobThere) === "/");
+        // 5. One-time codes
+        await bob.goto(`${HQ}/account/codes`, { waitUntil: "networkidle2" });
+        const key = await keyOn(bob);
+        const oldTab = await bob.browserContext().newPage();
+        await oldTab.goto(`${HQ}/account/codes`, { waitUntil: "networkidle2" });
+        check("the page to set codes up draws a QR code and gives the key", /^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/.test(key)
+            && await bob.evaluate(() => document.querySelector(".qr").getBoundingClientRect().width === 200), key.length + " characters");
+        await shot(bob, "codes-set-up");
+        await submit(bob, "#set-up form", { "SetUp.Code": "000000" });
+        check("a wrong code turns nothing on, and the key stays", (await text(bob)).includes("That is not the code") && await keyOn(bob) === key, await text(bob));
+        await submit(bob, "#set-up form", { "SetUp.Code": appCode(key) });
+        const saved = (await bob.evaluate(() => document.querySelector(".recovery-codes")?.textContent ?? "")).trim().split("\n");
+        check("a right one does, and shows ten recovery codes", saved.length === 10 && saved.every((c) => /^([2-9A-Z]{5}-){2}[2-9A-Z]{5}$/.test(c)), await text(bob));
+        await shot(bob, "codes-recovery");
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        check("the account page says so", (await text(bob, "#codes")).includes("10 recovery codes are left"), await text(bob, "#codes"));
+        await shot(bob, "account-codes");
+        await submit(oldTab, "#set-up form", { "SetUp.Code": "000000" });
+        check("a page that is out of date does nothing and says why", (await text(oldTab)).includes("Nothing was done") && !!(await oldTab.$("#manage")), await text(oldTab));
+        await bob.goto(`${HQ}/account/codes`, { waitUntil: "networkidle2" });
+        await shot(bob, "codes-manage");
+
+        const elsewhere = await visitor();
+        await until("bob's codes on branch", async () => !(await signIn(elsewhere, BRANCH, "bob", FOURTH)) && at(elsewhere) === "/login/code"
+            || (await elsewhere.deleteCookie(...(await elsewhere.cookies())), false), 20000);
+        await shot(elsewhere, "enter-code");
+        await elsewhere.goto(`${BRANCH}/account`, { waitUntil: "networkidle2" });
+        check("the other site asks for a code after the password, and without one lets nobody in", at(elsewhere) === "/login", elsewhere.url());
+        await elsewhere.goto(`${BRANCH}/login/code?ReturnUrl=%2Faccount`, { waitUntil: "networkidle2" });
+        await submit(elsewhere, "form", { Code: "000000" });
+        check("a wrong code is refused", at(elsewhere) === "/login/code" && (await text(elsewhere)).includes("That is not the code"), await text(elsewhere));
+        await submit(elsewhere, "form", { Code: appCode(key) });
+        check("a right one signs in and leads to the page asked for", at(elsewhere) === "/account", `${elsewhere.url()} ${await text(elsewhere)}`);
+        const lost = await visitor();
+        await signIn(lost, BRANCH, "bob", FOURTH);
+        await submit(lost, "form", { Code: saved[0].toLowerCase() });
+        check("so does a recovery code", at(lost) === "/", await text(lost));
+        // The sign-in it belonged to is over: the page must say so, not break.
+        const stale = await visitor();
+        await signIn(stale, BRANCH, "bob", FOURTH);
+        await stale.deleteCookie({ name: ".harpo.pending", url: `${BRANCH}/login`, path: "/login" });
+        await submit(stale, "form", { Code: saved[1] });
+        check("a form sent too late leads back to sign-in", (await text(stale)).includes("That took too long"), await text(stale));
+
+        await openAccounts(ada, HQ);
+        check("a site admin without codes is reminded", (await text(ada, ".codes-reminder")).includes("Set up one-time codes"));
+        await press(ada, () => document.querySelector(".remove-codes") || document.querySelector(".codes-table button").click(), ".remove-codes");
+        await shot(ada, "codes-remove");
+        await ada.click(".remove-codes");
+        await until("the row to go", async () => !(await ada.$(".codes-table")), 5000).catch(() => { });
+        const again = await visitor();
+        check("once a site admin has removed them the password is enough", await signIn(again, HQ, "bob", FOURTH), await text(again));
+
+        await openAccounts(ada, HQ);
+        await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" }); // a page that is open, unlike the plain forms
         await change(ada, "bob", "Disable");
         await until("the disabled row", async () => (await statusOf(ada, "bob")) === "disabled");
         await shot(ada, "accounts");
@@ -270,7 +339,7 @@ async function takeLink(page) {
             await ada.goto(`${HQ}/admin`, { waitUntil: "networkidle2" });
             return ada.evaluate(() => document.querySelector(".audit-table")?.textContent);
         });
-        check("the audit log has all of it", ["account.create", "account.link", "account.password", "account.disable"].every((a) => audit.includes(a)));
+        check("the audit log has all of it", ["account.create", "account.link", "account.password", "account.disable", "account.codes"].every((a) => audit.includes(a)));
 
         await change(ada, "bob", "Remove");
         await until("the question", () => ada.$(".name-belongings"), 5000);
@@ -280,8 +349,8 @@ async function takeLink(page) {
         await until("the row to go", async () => !(await text(ada, ".accounts-table")).includes("bob"), 5000).catch(() => { });
         check("and removes it once that is confirmed", !(await text(ada, ".accounts-table")).includes("bob"), await text(ada, ".accounts-table"));
 
-        // 5. Locked out
-        compose(["up", "-d", "hq"], { HARPO_RECOVER_ADMIN: "ada" });
+        // 6. Locked out
+        compose(["up", "-d", "hq"], { HARPO_RECOVER_ADMIN: "ada", HARPO_SECOND_FACTOR: "Required" });
         await until("hq again", async () => (await fetch(`${HQ}/login`)).ok, 60000);
         const recovery = await codeIn("hq");
         await ada.goto(`${HQ}/recover`, { waitUntil: "networkidle2" });
@@ -289,8 +358,18 @@ async function takeLink(page) {
         await submit(ada, "form", { Code: code, Password: SECOND, Repeat: SECOND });
         check("recovery refuses the old setup code", (await text(ada)).includes("That is not the code"), await text(ada));
         await submit(ada, "form", { Code: recovery, Password: SECOND, Repeat: SECOND });
-        check("the code from the log sets a new password for the admin", (await text(ada)).includes("has a new password")
-            && await signIn(ada, HQ, "ada", SECOND), await text(ada));
+        check("the code from the log sets a new password for the admin", (await text(ada)).includes("has a new password"), await text(ada));
+        await signIn(ada, HQ, "ada", SECOND);
+        check("where codes are required, the way in leads through setting them up", at(ada) === "/login/code" && (await text(ada, "h1")) === "Set up one-time codes", ada.url());
+        await shot(ada, "codes-required");
+        const adasKey = await keyOn(ada);
+        await submit(ada, "form", { Code: appCode(adasKey) });
+        check("which shows the recovery codes and signs in", (await text(ada)).includes("One-time codes are on") && !!(await ada.$(".recovery-codes")), await text(ada));
+        await shot(ada, "codes-required-done");
+        await ada.goto(`${HQ}/admin`, { waitUntil: "networkidle2" });
+        check("as a site admin", at(ada) === "/admin", ada.url());
+        const secrets = compose(["logs"]);
+        check("no key or recovery code is in a server log", [key, adasKey, key.replace(/ /g, ""), adasKey.replace(/ /g, ""), ...saved].every((s) => !secrets.includes(s)));
 
         check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
         const lines = compose(["logs", "--no-log-prefix"]).split("\n");

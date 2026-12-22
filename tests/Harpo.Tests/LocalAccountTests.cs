@@ -63,6 +63,7 @@ public sealed class LocalSite : IDisposable
     public AccountService Accounts { get; }
     public GroupService Groups { get; }
     public SignInService SignIn { get; }
+    public SecondFactorService Codes { get; }
     public string RecoverAdmin { get; set; } = "";
 
     private readonly string? _path;
@@ -73,7 +74,7 @@ public sealed class LocalSite : IDisposable
     /// locked"); with a file each caller has its own, as on a real site.
     /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
-        bool onDisk = false, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
         Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
@@ -91,7 +92,9 @@ public sealed class LocalSite : IDisposable
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, NullLogger<SignInService>.Instance);
+        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, Throttle, Site.Time,
+            NullLogger<SecondFactorService>.Instance);
+        SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }
 
     /// <summary>The sessions of this site as seen after a restart with other settings.</summary>

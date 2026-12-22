@@ -305,6 +305,18 @@ input:focus, select:focus, textarea:focus {
 .account-link-row { display: flex; gap: .5rem; }
 .account-link { flex: 1; min-width: 0; font-size: .85rem; }
 
+/* ---------- one-time codes ---------- */
+
+.sign-in-code { max-width: 440px; }
+.code-steps { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .7rem; font-size: .92rem; }
+.qr { display: block; width: 200px; height: 200px; margin: .6rem 0; border-radius: 8px; }
+.code-key { display: block; margin-top: .4rem; font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+.recovery-codes { margin: .8rem 0; font-family: var(--mono); font-size: 1rem; line-height: 1.7; user-select: all; }
+.sign-in-code .recovery-codes { margin: 0; text-align: center; }
+.codes-reminder { margin-bottom: 1rem; }
+.codes-form { margin-top: 1rem; }
+.codes-buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
+
 /* ---------- vault ---------- */
 
 .vault {
