@@ -509,6 +509,54 @@ public class OneTimeCodeTests : IDisposable
         Assert.Equal(CodeResult.Recovery, await UseAsync(site, (await site.Codes.FindFreshAsync(ada, "set-up", code))![0]));
     }
 
+    [Theory]
+    [InlineData("expired")]
+    [InlineData("pushed out")]
+    public async Task Nor_with_a_sign_in_that_is_dropped_while_they_are_saved(string how)
+    {
+        var hook = new CommandHook();
+        var site = NewSite(SecondFactorPolicy.Required, directory: new FakeDirectory(), onDisk: true, hook: hook);
+        var pending = (await PasswordAsync(site, "bob", "bob")).Pending!;
+        var code = CodeOf(site.Codes.BeginSetup(pending, "bob").Key);
+        hook.Before(sql => sql.Contains("INSERT INTO \"SecondFactors\""), async () =>
+        {
+            _clock.Advance(how == "expired" ? SignInService.PendingSetupLifetime : TimeSpan.FromSeconds(1));
+            for (var i = 0; i < 5; i++)
+            {
+                await PasswordAsync(site, "bob", "bob");
+            }
+        });
+
+        var outcome = await CodeAsync(site, pending, code);
+
+        Assert.Equal(10, outcome.RecoveryCodes!.Count);
+        Assert.Equal(outcome.RecoveryCodes, (await site.SignIn.FindRecoveryCodesAsync(pending))!.RecoveryCodes);
+    }
+
+    [Fact]
+    public async Task A_code_is_not_used_up_for_nothing_by_a_closed_connection()
+    {
+        var hook = new CommandHook();
+        var site = NewSite(onDisk: true, hook: hook);
+        var ada = await site.SetUpAsync();
+        var (_, recovery) = await TurnOnAsync(site, ada);
+        using var closed = new CancellationTokenSource();
+        hook.Before(sql => sql.Contains("INSERT INTO \"UsedRecoveryCodes\""), () => // the code is being used up
+        {
+            hook.Before(sql => sql.Contains("FROM \"SecondFactors\""), () =>
+            {
+                closed.Cancel();
+                return Task.CompletedTask;
+            });
+            return Task.CompletedTask;
+        });
+
+        var renewed = await site.Codes.RenewRecoveryCodesAsync(ada, recovery[0], null, closed.Token);
+
+        Assert.True(closed.IsCancellationRequested);
+        Assert.Equal(CodeResult.Recovery, await UseAsync(site, renewed[0]));
+    }
+
     // ---- several sign-ins at once ----
 
     [Fact]
@@ -1110,10 +1158,30 @@ public class OneTimeCodeTests : IDisposable
     }
 
     [Fact]
-    public async Task A_database_with_codes_from_before_these_tables_can_be_migrated()
+    public async Task Wrong_passwords_on_the_account_page_are_audited_and_so_is_the_block()
     {
+        var site = NewSite(); // blocks after three
+        var ada = await site.SetUpAsync();
+        var code = CodeOf(site.Codes.BeginSetup(ada).Key);
+
+        await RefusedAsync(() => site.Codes.ConfirmSetupAsync(ada, code, "wrong", null));
+        await RefusedAsync(() => site.Accounts.ChangePasswordAsync(ada, "wrong", "another fine long one", null));
+        await RefusedAsync(() => site.Accounts.ChangePasswordAsync(ada, "wrong", "another fine long one", null));
+
+        var audit = await AuditAsync(site);
+        Assert.Contains((AuditActions.SecondFactor, "ada", "wrong password given to set them up"), audit);
+        Assert.Equal(2, audit.Count(e => e == (AuditActions.AccountPassword, "ada", "wrong current password given to change it")));
+        Assert.Contains(audit, e => e.Action == AuditActions.LoginBlocked);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_database_with_codes_from_before_these_tables_can_be_migrated(bool interrupted)
+    {
+        var hook = new CommandHook();
         var path = Path.Combine(Path.GetTempPath(), $"harpo-codes-{Guid.NewGuid():N}.db");
-        var options = new DbContextOptionsBuilder<HarpoDbContext>().UseSqlite($"Data Source={path};Pooling=False").Options;
+        var options = new DbContextOptionsBuilder<HarpoDbContext>().UseSqlite($"Data Source={path};Pooling=False").AddInterceptors(hook).Options;
         try
         {
             await using var db = new TestDbFactory(options, _clock, "hq").CreateDbContext();
@@ -1122,6 +1190,11 @@ public class OneTimeCodeTests : IDisposable
                 "INSERT INTO SecondFactors (Id, Username, EncryptedSecret, RecoveryCodeHashes, SetAtUtc, OriginSiteId, OriginSeq, UpdatedAtUtc, IsDeleted) "
                 + "VALUES ('6F9619FF-8B86-D011-B42D-00C04FC964FF', 'ann', 'secret', 'A1B2', '2026-12-01', 'hq', 1, '2026-12-01', 0)");
 
+            if (interrupted) // as by a full disk, at the very last step
+            {
+                hook.Before(sql => sql.Contains("INSERT INTO \"__EFMigrationsHistory\""), () => throw new IOException("the disk is full"));
+                await Assert.ThrowsAnyAsync<Exception>(() => db.GetService<IMigrator>().MigrateAsync());
+            }
             await db.GetService<IMigrator>().MigrateAsync();
 
             var row = await db.SecondFactors.SingleAsync();

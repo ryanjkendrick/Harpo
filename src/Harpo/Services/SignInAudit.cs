@@ -123,17 +123,29 @@ public sealed class SignInAudit
     /// The right password but a wrong one-time code. Worth telling apart from other
     /// failures: whoever that was may know the password.
     /// </summary>
-    /// <param name="signedIn">Given on the account page, to change the codes, and not to sign in.</param>
-    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks, bool signedIn = false)
+    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks)
     {
         if (!Enabled)
         {
             return;
         }
-        await (signedIn
-            ? RecordCappedAsync(username, AuditActions.SecondFactor, username, "wrong code given to change them", address)
-            : RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
-                spendAs: OwnAllowance(username)));
+        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
+            spendAs: OwnAllowance(username));
+        await BlockedAsync(username, address, blocks);
+    }
+
+    /// <summary>
+    /// A wrong password or code from someone who is signed in, to change their own
+    /// (<paramref name="action"/>): perhaps somebody else at an unlocked computer.
+    /// </summary>
+    public async Task WrongOnAccountPageAsync(
+        string username, string action, string detail, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        await RecordCappedAsync(username, action, username, detail, address);
         await BlockedAsync(username, address, blocks);
     }
 
@@ -221,7 +233,7 @@ public sealed class SignInAudit
     private Allowance Spend(string action, string account, bool named, int maxPerHour)
     {
         var now = _time.GetUtcNow();
-        lock (_hourly) // four entries per known account at most, so it stays small
+        lock (_hourly) // a handful of entries per known account at most, so it stays small
         {
             if (!_hourly.TryGetValue((action, account), out var hour))
             {

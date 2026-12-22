@@ -62,6 +62,7 @@ public sealed class AccountService
     private readonly LocalPasswords _passwords;
     private readonly SessionService _sessions;
     private readonly AuditService _audit;
+    private readonly SignInAudit _signInAudit;
     private readonly LoginThrottle _throttle;
     private readonly IDirectory _directory;
     private readonly ReplicationStatusTracker _tracker;
@@ -71,7 +72,7 @@ public sealed class AccountService
 
     public AccountService(
         IDbContextFactory<HarpoDbContext> dbFactory, SignInMethods methods, LocalPasswords passwords,
-        SessionService sessions, AuditService audit, LoginThrottle throttle, IDirectory directory,
+        SessionService sessions, AuditService audit, SignInAudit signInAudit, LoginThrottle throttle, IDirectory directory,
         ReplicationStatusTracker tracker, IOptions<ReplicationOptions> replication, TimeProvider time, ILogger<AccountService> logger)
     {
         _dbFactory = dbFactory;
@@ -79,6 +80,7 @@ public sealed class AccountService
         _passwords = passwords;
         _sessions = sessions;
         _audit = audit;
+        _signInAudit = signInAudit;
         _throttle = throttle;
         _directory = directory;
         _tracker = tracker;
@@ -425,7 +427,8 @@ public sealed class AccountService
         }
         if (!_passwords.Verify(account.Password!.EncryptedHash, current))
         {
-            _throttle.RecordFailure(user.Username, address);
+            await _signInAudit.WrongOnAccountPageAsync(user.Username, AuditActions.AccountPassword, "wrong current password given to change it",
+                address, _throttle.RecordFailure(user.Username, address));
             throw new VaultValidationException("That is not your current password.", "current");
         }
         RequireGoodPassword(password, user.Username);

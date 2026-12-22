@@ -89,7 +89,7 @@
     private static CookieOptions Options(HttpContext http) => new()
     {
         HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = "/login",
-        MaxAge = SignInService.PendingSetupLifetime, IsEssential = true,
+        IsEssential = true, // gone with the browser, like a session: the server knows when it is over
     };
 
     private string? PendingId => HttpContext?.Request.Cookies[CookieName];
@@ -147,8 +147,7 @@
         if (outcome.RecoveryCodes is not null)
         {
             // To a page that can be loaded again, unlike the answer to a form. Not signed in
-            // yet: see SignInService.SavedAsync. The cookie is to last as long as that page.
-            Remember(HttpContext, PendingId!);
+            // yet: see SignInService.SavedAsync.
             Navigation.NavigateTo(Here());
         }
         else if (outcome.Principal is { } principal)

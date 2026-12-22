@@ -468,12 +468,13 @@ public sealed class SecondFactorService
         OnceAsync(user, "renew", code, async () =>
         {
             await RequireCodeAsync(user, code, address, "code", ct);
+            // The code is used up now, so a closed connection changes nothing any more.
             var recovery = NewRecoveryCodes();
-            await using var db = await _dbFactory.CreateDbContextAsync(ct);
-            using var gate = await db.BeginExclusiveWriteAsync(ct);
-            var row = await FindAsync(db, user.Username, ct)
+            await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+            using var gate = await db.BeginExclusiveWriteAsync(CancellationToken.None);
+            var row = await FindAsync(db, user.Username, CancellationToken.None)
                 ?? throw new VaultValidationException("You have no one-time codes any more. Set them up again.");
-            await SetRecoveryCodesAsync(db, row, recovery, ct);
+            await SetRecoveryCodesAsync(db, row, recovery, CancellationToken.None);
             await db.SaveChangesAsync(CancellationToken.None);
             return recovery;
         }, () => RecordAsync(user.Username, "new recovery codes"), ct);
@@ -486,7 +487,7 @@ public sealed class SecondFactorService
             throw new VaultValidationException("Everybody signs in with a code on this site, so yours can only be moved to another app.");
         }
         await RequireCodeAsync(user, code, address, "code", ct);
-        await ClearAsync(user.Username, "", ct);
+        await ClearAsync(user.Username, "", CancellationToken.None);
         await RecordAsync(user.Username, "turned off");
     }
 
@@ -502,7 +503,8 @@ public sealed class SecondFactorService
         {
             // Somebody at an unlocked computer, perhaps: as worth knowing as at the sign-in page.
             var blocks = _throttle.RecordFailure(user.Username, address);
-            await _signInAudit.WrongCodeAsync(user.Username, address, check.And(blocks), signedIn: true);
+            await _signInAudit.WrongOnAccountPageAsync(
+                user.Username, AuditActions.SecondFactor, "wrong code given to change them", address, check.And(blocks));
         }
         if (check.Problem is { } problem)
         {
@@ -528,7 +530,8 @@ public sealed class SecondFactorService
         }
         if (result?.Username.Equals(user.Username, StringComparison.OrdinalIgnoreCase) != true)
         {
-            _throttle.RecordFailure(user.Username, address);
+            await _signInAudit.WrongOnAccountPageAsync(user.Username, AuditActions.SecondFactor, "wrong password given to set them up",
+                address, _throttle.RecordFailure(user.Username, address));
             throw new VaultValidationException("That is not your password.", "proof");
         }
     }

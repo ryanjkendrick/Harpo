@@ -251,6 +251,10 @@ public sealed class SignInService
     {
         step.Done = (code, outcome);
         step.Expires = _time.GetUtcNow() + (outcome.RecoveryCodes is null ? RepeatLifetime : PendingSetupLifetime);
+        lock (_pending)
+        {
+            _pending[step.Info.Id] = step; // it may have expired, or been pushed out, while the code was checked
+        }
     }
 
     // Not stopped by a closed connection: a browser closes it for the second click of a

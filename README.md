@@ -343,13 +343,17 @@ hold, see "2FA codes (TOTP)": these protect Harpo itself.)
   the app is accepted for 5 minutes, and every further one doubles that, up to an
   hour. Recovery codes are too long to guess, so this limit does not apply to them.
   The one on failed sign-ins does, so whoever knows the password can still block
-  the account for a few minutes at a time, as anybody can with wrong passwords. After the password there are five minutes to give the code.
-  A code counts for 30 seconds before and after its own, so the clocks of server
-  and phone must agree roughly. It works once.
+  the account for a few minutes at a time, as anybody can with wrong passwords.
+- **Timing**: after the password there are five minutes to give the code. A code
+  counts for 30 seconds before and after its own, so the clocks of server and
+  phone must agree roughly. It works once.
+- **Sessions already open**: turning codes on ends the person's others on that site
+  only, not at other sites, and setting `Required` ends nobody's. Those go on
+  without a code until they expire or the person signs out.
 - **Audited**: `account.codes` when codes are set up, moved, renewed, turned off or
-  removed, or a wrong code is given to change them. `login.success` says when a code or recovery code was used, and
-  `login.failure` when the password was right and the code wrong, which can mean
-  that somebody else knows the password.
+  removed, or a wrong code or password is given to do so. `login.success` says
+  when a code or recovery code was used, and `login.failure` when the password was
+  right and the code wrong, which can mean that somebody else knows the password.
 - **Several sites**: codes set up at one site count at all of them, and the key is
   encrypted with the master key like every other secret. The setting is per site,
   so set it alike everywhere. **A site older than 0.10 never asks for a code**, so
@@ -658,7 +662,7 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
-| `account.codes` | someone's one-time codes for signing in are set up, moved to another app, turned off or removed, or get new recovery codes; or a wrong code is given to do that |
+| `account.codes` | someone's one-time codes for signing in are set up, moved to another app, turned off or removed, or get new recovery codes; or a wrong code or password is given to do that |
 | `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
 | `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
 | `login.blocked` | an account or a client address reaches its limit of failed sign-ins, or someone's one-time codes that of wrong ones; once per block, not per refused attempt |

@@ -87,11 +87,11 @@ public sealed class LocalSite : IDisposable
             Site.Time, NullLogger<LoginThrottle>.Instance);
         Sessions = SessionsWith((IAccountStatus)authenticator, Methods);
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
-        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
-        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, Throttle, (IDirectory)authenticator, Tracker,
-            Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
+        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
+        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, signInAudit, Throttle, (IDirectory)authenticator, Tracker,
+            Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, signInAudit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
         SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
@@ -1059,6 +1059,7 @@ public class LocalAccountTests : IDisposable
         var tracker = new ReplicationStatusTracker();
         var passwords = new LocalPasswords(site.Crypto, Options.Create(new LocalPasswordOptions()));
         var accounts = new AccountService(site.Db, new SignInMethods(true, false), passwords, site.Sessions, site.Audit,
+            new SignInAudit(site.Db, site.Audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()), site.Time, NullLogger<SignInAudit>.Instance),
             new LoginThrottle(Options.Create(new LoginThrottleOptions()), site.Time, NullLogger<LoginThrottle>.Instance),
             site.Directory, tracker, Options.Create(new ReplicationOptions()), site.Time, NullLogger<AccountService>.Instance);
         var admin = TestSite.User("root", siteAdmin: true);

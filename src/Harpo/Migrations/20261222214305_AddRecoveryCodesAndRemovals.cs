@@ -12,9 +12,9 @@ public partial class AddRecoveryCodesAndRemovals : Migration
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         // Not renamed, as was generated: hashes are no ids. No release has the old column.
-        migrationBuilder.DropColumn(
-            name: "RecoveryCodeHashes",
-            table: "SecondFactors");
+        // Not DropColumn either: EF copies the table for that, in several transactions, and
+        // a site stopped between them would not start again.
+        migrationBuilder.Sql("ALTER TABLE \"SecondFactors\" DROP COLUMN \"RecoveryCodeHashes\";");
 
         migrationBuilder.AddColumn<Guid>(
             name: "KeyId",
@@ -113,9 +113,7 @@ public partial class AddRecoveryCodesAndRemovals : Migration
         migrationBuilder.DropTable(
             name: "UsedRecoveryCodes");
 
-        migrationBuilder.DropColumn(
-            name: "KeyId",
-            table: "SecondFactors");
+        migrationBuilder.Sql("ALTER TABLE \"SecondFactors\" DROP COLUMN \"KeyId\";");
 
         migrationBuilder.AddColumn<string>(
             name: "RecoveryCodeHashes",

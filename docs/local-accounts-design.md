@@ -256,7 +256,11 @@ admin; links made and used; passwords changed; second factors added, removed; re
   has the old phone can still move or turn off the codes at a site that has not yet heard of
   the new one.
 - Someone who knows the password can block the account for a few minutes at a time with wrong
-  codes, recovery codes included, as anybody can with wrong passwords.
+  codes, recovery codes included, as anybody can with wrong passwords. From ten addresses or
+  more they can also push the owner's sign-in out of the 50 per person that may wait for a
+  code. The owner then has to start again.
+- Turning codes on ends the person's other sessions on that site only, and `Required` ends
+  nobody's. Sessions opened without a code go on until they expire.
 - With `Required`, whoever first signs in as someone without codes sets them up. The person
   notices at their next sign-in, and a site admin can remove them.
 - A site older than 0.10 does not ask for codes. The Administration page says which.

@@ -398,6 +398,8 @@ async function takeLink(page) {
         check("where codes are required, the way in leads through setting them up", at(ada) === "/login/code" && (await text(ada, "h1")) === "Set up one-time codes", ada.url());
         await shot(ada, "codes-required");
         const adasKey = await keyOn(ada);
+        const waiting = (await ada.cookies()).find((c) => c.name === ".harpo.pending");
+        check("which ends with the browser", waiting?.session === true && waiting.httpOnly, JSON.stringify(waiting));
         const sent = await ada.evaluate((code) => {
             const body = new URLSearchParams(new FormData(document.querySelector("form")));
             body.set("Model.Code", code);
