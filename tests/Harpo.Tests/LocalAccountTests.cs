@@ -935,6 +935,34 @@ public class LocalAccountTests : IDisposable
         await Assert.ThrowsAsync<SessionRefusedException>(() => _site.Sessions.CreateAsync(vouchedFor));
     }
 
+    [Theory]
+    [InlineData("at the sign-in page")]
+    [InlineData("on the account page")]
+    public async Task Guesses_sent_all_at_once_are_held_to_the_limit(string where)
+    {
+        using var site = new LocalSite(onDisk: true);
+        var ada = await site.SetUpAsync();
+        var answers = await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(async () =>
+        {
+            if (where == "at the sign-in page")
+            {
+                return (await site.SignIn.WithPasswordAsync("ada", $"guess {i}", IPAddress.Parse($"198.51.100.{i}"), default)).Error!;
+            }
+            return (await Assert.ThrowsAsync<VaultValidationException>(
+                () => site.Accounts.ChangePasswordAsync(ada, $"guess {i}", Other, $"198.51.100.{i}"))).Message;
+        })));
+        Assert.Equal(3, answers.Count(a => !a.StartsWith("Too many", StringComparison.Ordinal))); // the limit here
+    }
+
+    [Fact]
+    public async Task Many_right_passwords_at_once_all_get_in()
+    {
+        using var site = new LocalSite(onDisk: true);
+        await site.SetUpAsync();
+        var signedIn = await Task.WhenAll(Enumerable.Range(0, 24).Select(_ => Task.Run(() => site.TrySignInAsync("ada"))));
+        Assert.DoesNotContain(signedIn, user => user is null);
+    }
+
     [Fact]
     public async Task A_sweep_that_overlaps_a_password_change_spares_the_session_that_made_it()
     {

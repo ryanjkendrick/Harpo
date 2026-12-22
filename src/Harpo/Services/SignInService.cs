@@ -41,10 +41,10 @@ public sealed class SignInService
         // Brute-force gate: while an account or address is blocked, nothing
         // reaches the authenticator (and therefore nothing reaches the DC).
         var address = LoginThrottle.NormalizeAddress(remoteAddress);
-        var gate = _throttle.Check(username, address);
-        if (!gate.Allowed)
+        using var attempt = await _throttle.BeginAsync(username, address, requestAborted);
+        if (!attempt.Gate.Allowed)
         {
-            return SignInOutcome.Refused(TooManyAttempts(gate));
+            return SignInOutcome.Refused(TooManyAttempts(attempt.Gate));
         }
 
         AuthResult? result;
