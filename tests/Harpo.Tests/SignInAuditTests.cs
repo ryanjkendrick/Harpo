@@ -287,24 +287,41 @@ public class SignInAuditTests : IDisposable
     [Fact]
     public async Task Made_up_names_do_not_use_up_the_day_for_known_accounts()
     {
-        await _site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
-        var signIns = Create();
-        for (var hour = 0; hour < 11; hour++) // enough for either day's total
+        const int Hours = 5;
+        var alice = TestSite.User("alice");
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        string[] accounts = [.. Enumerable.Range(0, SignInAudit.MaxNamedPerDay / SignInAudit.MaxPerAccountPerHour / Hours).Select(i => $"user{i}")];
+        _site.Directory.Unavailable = true; // added as typed
+        foreach (var account in accounts)
         {
-            for (var i = 0; i <= SignInAudit.MaxUnnamedPerHour; i++)
+            await _site.Groups.AddMemberAsync(alice, group.Id, account, "", GroupRole.Member);
+        }
+        var signIns = Create();
+        for (var hour = 0; hour <= SignInAudit.MaxUnnamedPerDay / SignInAudit.MaxUnnamedPerHour; hour++)
+        {
+            for (var i = 0; i < SignInAudit.MaxUnnamedPerHour; i++)
             {
                 await signIns.FailedAsync("guess", null, NoBlocks);
             }
             _site.Time.Advance(TimeSpan.FromHours(1));
         }
-        for (var i = 0; i < 3; i++)
-        {
-            await signIns.FailedAsync("bob", null, NoBlocks);
-        }
+        Assert.Single(await EventsAsync(), e => e.Detail.Contains("within a day")); // the made-up names' day is used up
 
+        // Known accounts still have all of theirs.
+        for (var hour = 0; hour < Hours; hour++)
+        {
+            foreach (var account in accounts)
+            {
+                for (var i = 0; i < SignInAudit.MaxPerAccountPerHour; i++)
+                {
+                    await signIns.FailedAsync(account, null, NoBlocks);
+                }
+            }
+            _site.Time.Advance(TimeSpan.FromHours(1));
+        }
         var events = await EventsAsync();
-        Assert.Contains(events, e => e.Detail.Contains("within a day"));
-        Assert.Equal(3, events.Count(e => e.Username == "bob"));
+        Assert.Equal(SignInAudit.MaxNamedPerDay, events.Count(e => e.Username.StartsWith("user") && e.Action == AuditActions.LoginFailure));
+        Assert.Single(events, e => e.Detail.Contains("within a day"));
     }
 
     [Fact]
