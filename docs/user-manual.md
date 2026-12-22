@@ -428,6 +428,33 @@ Every entry name is a link that opens the vault with that entry filtered, so
 fixing a finding is a click and an edit away. **Refresh** recalculates the
 report.
 
+### Passwords to rotate
+
+Someone who leaves a group can no longer open its passwords, but may remember
+or have kept the ones they used. **Passwords to rotate**, at the bottom of the
+page, lists those that are still in use. Pick a person, or follow the link the
+group page shows after you remove a member.
+
+![The passwords a former member still knows](manual/rotate.png)
+
+- **How they know it:** they set it, saw it (revealed or copied it), exported
+  it, or had it in an offline copy. *Same password as …* means the entry shares
+  its password with one they know.
+- **2FA too:** they also have the entry's 2FA secret, from an export, an offline
+  copy or because they set it. Set up 2FA again as well as changing the password.
+- **Lost access** shows groups the person is not in now. **Everything** adds the
+  groups they are still in, for someone who is about to leave.
+- **Could have seen** lists passwords that were in use while they were a member
+  but that they are not recorded as opening.
+
+Change a password in its account *and* in Harpo, and it leaves the list: work
+through it until it is empty.
+
+The list is only as complete as the audit log, which is why it says how far back
+the log goes. Harpo does not record who reads notes, so recovery codes kept there
+cannot be listed, and site administrators can open every group. If in doubt,
+rotate.
+
 ## The offline vault
 
 If your administrator has enabled it, **Offline vault** in the sidebar lets
@@ -512,22 +539,28 @@ thing.
 ![The audit log](manual/admin-audit.png)
 
 The audit log records who revealed, copied or deleted what, when, from which
-site and address, with membership changes, 2FA events, offline syncs and
-health-report views alongside. Events from every site are shown together,
+site and address, with sign-ins, membership changes, 2FA events, offline syncs
+and report views alongside. Events from every site are shown together,
 newest first.
 
 - The chips narrow the list to **Reveals** (passwords and 2FA codes shown or
   copied, vaults or all groups exported), **Changes** (membership, icons, takeovers,
-  imports), **Deletions**, or
-  **Background** (offline syncs and report views, which are shown dimmed in
-  the full list).
-- The filter box matches on the person, the action, the target or the detail,
-  across the whole log, not only the events on screen.
+  imports), **Deletions**, **Sign-ins** (sign-ins and sign-outs, refused and
+  blocked attempts, and sessions Harpo ended because an account was disabled, its
+  role changed or it could not be re-checked in time), or **Background** (offline syncs and report views). In the
+  full list, background events and ordinary sign-ins and sign-outs are dimmed.
+- A refused sign-in shows the account only if Harpo knows it. Otherwise it says
+  "(unknown account)", because what was typed might have been a password. The
+  name is only what was typed: anyone can try to sign in as someone else. If it was
+  typed with an unexpected domain, the event says which account it matches. A dash
+  means the event belongs to an address rather than to one account.
+- The filter box matches on the person, the action, the target, the detail or
+  the address, across the whole log, not only the events on screen.
 - The log is shown 50 events at a time. **First**, **Previous**, **Next** and
   **Last** under it move between pages, and the count between them says how
   many events match.
-- A run of the same person doing the same thing to the same object is folded
-  into one row with a count (×2, ×3) so routine use does not bury the event
+- A run of the same person doing the same thing to the same object from the same
+  address is folded into one row with a count (×2, ×3) so routine use does not bury the event
   you are looking for; hover the time to see the span. A run is folded within
   the page shown.
 

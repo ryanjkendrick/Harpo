@@ -1,4 +1,5 @@
 using Harpo.Security;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Harpo.Tests;
@@ -77,17 +78,36 @@ public class LdapIdentityTests
     }
 
     [Theory]
-    [InlineData("Harpo Admins", true)]
-    [InlineData(RealGroup, false)]
-    [InlineData("", false)] // no admin group is not a risky one
-    [InlineData("  ", false)]
-    public void Only_a_short_admin_group_name_draws_the_warning(string setting, bool warned)
+    [InlineData("Harpo Admins", "is the short name")]
+    [InlineData("", "nobody is a site admin")]
+    [InlineData("  ", "nobody is a site admin")]
+    [InlineData(RealGroup, null)]
+    public void A_short_or_missing_admin_group_draws_its_own_warning(string setting, string? warning)
     {
         var logger = new RecordingLogger();
         _ = new LdapAuthenticator(
             Microsoft.Extensions.Options.Options.Create(new LdapOptions { Server = "dc01", AdminGroup = setting }), logger);
 
-        Assert.Equal(warned, logger.Warnings.Any(w => w.Contains("Auth:Ldap:AdminGroup") && w.Contains("full DN")));
+        var about = logger.Warnings.Where(w => w.Contains("Auth:Ldap:AdminGroup")).ToList();
+        if (warning is null)
+        {
+            Assert.Empty(about);
+        }
+        else
+        {
+            Assert.Contains(warning, Assert.Single(about));
+        }
+    }
+
+    [Fact]
+    public void Nobody_is_a_site_admin_unless_the_operator_names_a_group()
+    {
+        // The settings Harpo ships with: a default here would match a group of that name in any OU.
+        var shipped = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false).Build();
+
+        Assert.True(shipped.GetSection("Auth:Ldap").Exists());
+        Assert.Equal("", shipped["Auth:Ldap:AdminGroup"]);
     }
 
     private sealed class RecordingLogger : ILogger<LdapAuthenticator>

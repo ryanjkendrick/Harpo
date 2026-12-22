@@ -61,7 +61,7 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   their own Harpo with their own database and continuously merge changes, AD-style.
 - **Encrypted at rest** — passwords, 2FA secrets and entry notes are
   AES-256-GCM encrypted under a master key that never lives in the database.
-- **Audit log** — who revealed, copied, or deleted what, when, from where;
+- **Audit log** — who signed in, and who revealed, copied, or deleted what, when, from where;
   append-only, replicated to every site, browsable by site admins, with
   configurable retention — and an admin kill switch.
 - **2FA codes (TOTP)** — entries can hold an authenticator secret and show the
@@ -71,6 +71,8 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   computed from keyed fingerprints and stored strength scores so nothing is
   decrypted to build the page. Site admins see everything; group admins see
   their groups (cross-scope reuse appears as a count, never as names).
+- **Passwords to rotate** — when someone leaves a group, the passwords they know
+  that are still in use, from the password history and the audit log.
 - **Import and export** — bring passwords in from a CSV export of Bitwarden,
   1Password, KeePass, LastPass or Chrome/Edge (columns recognised from the
   header, previewed before anything is created), and take a vault out as
@@ -205,8 +207,8 @@ running with an empty key.
 **Set `Auth__Ldap__AdminGroup` to the group's full DN.** A short name such as
 `Harpo Admins` matches a group of that name in any OU, so anyone who can create
 a group anywhere in the directory could make its members site admins. Short
-names still work, and `Harpo Admins` is the default if the setting is left out,
-but Harpo logs a warning at every start. A full DN has to match the directory's
+names still work, but Harpo logs a warning at every start. There is no default:
+if the setting is left out nobody is a site admin, which is also logged. A full DN has to match the directory's
 `memberOf` value exactly apart from case, so a stray space after a comma means
 nobody is an admin; check with `dsquery group -name "Harpo Admins"`. Only direct
 members count: AD's `memberOf` does not list groups nested inside the admin group
@@ -600,16 +602,20 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
+| `login.success` / `logout` | someone signs in or out |
+| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below) |
+| `login.blocked` | an account or a client address reaches its limit of failed sign-ins; once per block, not per refused attempt |
+| `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
 renames, deletions and purges — the audit trail itself is never purged), the
 site it happened on, and a best-effort client address. Events are **append-only and replicate between sites** like password
 revisions, so every site's admins see the whole organisation's trail on the
 **Administration** page, newest first and 50 events a page. A search over the person,
-action, target and detail runs across the whole trail, not just the page shown. It can be narrowed to a category —
-*Reveals*, *Changes*, *Deletions*, or *Background* (routine events such as
-offline syncs and health-report views) — and a run of the same person doing
-the same thing to the same object is folded into one row with a count, so
+action, target, detail and address runs across the whole trail, not just the page shown. It can be narrowed to a category —
+*Reveals*, *Changes*, *Deletions*, *Sign-ins*, or *Background* (routine events such as
+offline syncs and report views) — and a run of the same person doing
+the same thing to the same object from the same address is folded into one row with a count, so
 routine activity doesn't bury the events you are looking for.
 
 Controls:
@@ -617,7 +623,35 @@ Controls:
 ```yaml
 Harpo__Audit__Enabled: "false"     # stop recording on this site
 Harpo__Audit__RetentionDays: "90"  # hard-delete older events (default 365; 0 = keep forever)
+Harpo__Audit__SignIns: "false"     # record no sign-in events: none of the login.*, logout and session.ended rows above
 ```
+
+**Sign-ins are personal data.** With the default settings the log shows site
+admins when each person signed in and out and from which address, for a year.
+Tell people, and shorten the retention or turn sign-ins off if that is more than
+you need. Two limits apply to the attempts that fail, because anyone who can
+reach the sign-in page can cause them:
+
+- **What was typed is stored only if Harpo knows that account** (it has opened
+  Harpo, or has been added to a group). Anything else is recorded as
+  `(unknown account)`: people type their password into the username box, and
+  audit events are copied to every site and cannot be edited. The name is the one
+  typed, so it is a lead and not proof: someone who signs in with a UPN whose
+  prefix is not their account name shows as unknown when they mistype their
+  password. So does a name given with a domain other than `Auth__Ldap__UpnSuffix`
+  (or, as `DOMAIN\name`, its first label), since it may be someone else, but the
+  detail then says which account the name matches.
+- **Only so many failures and blocks are recorded per site.**
+  - In an hour: 10 failures and 10 blocks for each account Harpo knows, 200 of each
+    for attempts that match no account, and 200 blocks of addresses.
+  - In a day: 2,000 for all known accounts together, after which only the first
+    against each account is recorded, and 1,000 for everything else.
+
+  One more event says when a limit was reached, and the container log still has the
+  rest, with account and address. Attempts with made-up names therefore cannot hide
+  those that give a real account's name, and an attack that never stops adds at most
+  about 3,000 events a day (roughly 300 MB a year), plus one for each account.
+  Successful sign-ins are never left out.
 
 The toggle governs *recording on that site*; events already recorded (or
 replicated from other sites) remain visible. Retention purges run daily per
@@ -930,6 +964,37 @@ audit events. Rows written before this feature (or replicated from a site
 without it) are analyzed lazily the first time a report needs them, without
 touching their replication stamps.
 
+### Passwords to rotate
+
+When someone leaves a group, they may still know its passwords. The same page
+answers which ones are **still in use**: pick a person (former members included),
+or follow the link shown after removing a member. Rotating a password takes it
+off the list.
+
+It is worked out on each visit from the password history and the audit log:
+passwords the person set, revealed, copied or exported, or that were in a group
+they belonged to when they synced an offline copy. Matching uses the
+fingerprints above, so it also finds a password that was changed back, and the
+same password on an entry they never opened. A **2FA too** mark means they hold
+the entry's 2FA secret as well.
+
+When in doubt an entry is listed, and it never calls a password safe: entries
+the person could have opened, with no record that they did, are listed
+separately. Know its limits:
+
+- It sees no further back than the audit log. Events that expired, or happened
+  while recording was off, are missing.
+- Sites' clocks can differ a little, so a password someone saw on one site less
+  than 5 minutes before it was changed on another stays listed. Changing it once
+  more clears it.
+- Opening notes is not audited, so recovery codes kept in notes are not tracked.
+- Site administrators can open every group without being a member. What they
+  opened is listed; what they *could have* opened is every shared password.
+
+Scope is the same as for the rest of the page, so a group admin sees who opened
+what in their own groups. Personal vaults are never listed or used for matching.
+Opening the report is an audit event (`exposure.report`).
+
 Honesty note on fingerprints: to someone holding the master key they reveal
 password *equality* (and enable offline guessing) — but a master-key holder
 can decrypt outright anyway, so they add no new exposure. Disable computation
@@ -951,7 +1016,8 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__PreviousDatabaseKey` | — | Set for one start (with a new `DatabaseKey`) to rotate the file key |
 | `Harpo__RemoveDatabaseEncryption` | `false` | Set `true` for one start (with the current key) to decrypt the file |
 | `Harpo__DataProtectionKeysPath` | *(image: `/data/keys`)* | Where cookie/antiforgery keys persist; the ring is encrypted at rest with `Harpo__MasterKey` |
-| `Harpo__Audit__Enabled` | `true` | Record audit events (reveals, copies, deletions, membership changes) on this site |
+| `Harpo__Audit__Enabled` | `true` | Record audit events (reveals, copies, deletions, membership changes, sign-ins) on this site |
+| `Harpo__Audit__SignIns` | `true` | Also record sign-ins, sign-outs, refused or blocked attempts and sessions Harpo ended on this site (needs `Harpo__Audit__Enabled`) |
 | `Harpo__Health__Enabled` | `true` | Compute password fingerprints/strength and offer the vault health report |
 | `Harpo__Health__StalePasswordDays` | `365` | Age at which an unchanged password counts as stale |
 | `Harpo__Icons__ImportPath` | *(image: `/data/icons`)* | Folder of images imported into the icon catalogue at startup |
@@ -1158,7 +1224,7 @@ for testing. Forks: change the `IMAGE` name in
 `.github/workflows/release.yml` and in `docker-compose.yml`.
 
 Two things are pinned on purpose and move only by hand. `docker-compose.yml`
-names a release line (`:0.8`) rather than `latest`, so a new minor version
+names a release line (`:0.9`) rather than `latest`, so a new minor version
 means updating that tag as part of the release. And the workflow's actions are
 pinned to commit SHAs rather than tags — the file's header says how to update
 one.
@@ -1168,6 +1234,16 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.8 to 0.9: set `Auth__Ldap__AdminGroup` if you never did.**
+  Up to 0.8 a site that left it out treated any AD group named `Harpo Admins` as
+  its site admins; from 0.9 it has none, and says so in the log at every start.
+  The shipped `docker-compose.yml` has always set it. Check yours before
+  upgrading, on every site, since each has its own settings. Nothing is lost if
+  you miss it: groups and their admins stay as they are, and site admins are back
+  after setting it, restarting and signing in again. Nothing else needs doing:
+  there is no schema change, 0.8 and 0.9 sites replicate with each other in both
+  directions, and changing the tag back to 0.8 works too. A 0.8 site lists the new
+  sign-in events under "Changes".
 - **Upgrading from 0.7 to 0.8 (.NET 11)** needs nothing beyond the new tag,
   and the x64 CPU floor above. There is no schema change and the database
   file keeps its format, encrypted or not, so changing the tag back to 0.7

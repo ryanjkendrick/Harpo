@@ -1,0 +1,271 @@
+@* "Passwords to rotate" on the Vault health page: pick a person, get the shared
+   passwords they know that are still in use (see RotationService). *@
+@inject RotationService Rotation
+@inject IJSRuntime JS
+
+<section class="panel" id="rotate">
+    <h2>Passwords to rotate</h2>
+    <p class="muted">
+        When someone leaves a group they can no longer open its passwords, but they may remember or have
+        kept the ones they used. Pick a person to see which of those are still in use.
+    </p>
+
+    @if (_people is null)
+    {
+        <p class="muted">Loading…</p>
+    }
+    else
+    {
+        <div class="list-controls">
+            <label class="visually-hidden" for="rotate-person">Person</label>
+            <select id="rotate-person" value="@_person" @onchange="OnPersonAsync">
+                <option value="">Choose a person…</option>
+                @if (_people.Any(p => p.Former))
+                {
+                    <optgroup label="Former members">
+                        @foreach (var p in _people.Where(p => p.Former))
+                        {
+                            <option value="@p.Username">@Label(p)</option>
+                        }
+                    </optgroup>
+                }
+                <optgroup label="Everyone else">
+                    @foreach (var p in _people.Where(p => !p.Former))
+                    {
+                        <option value="@p.Username">@Label(p)</option>
+                    }
+                </optgroup>
+            </select>
+            @if (_report is not null)
+            {
+                <div class="filter-chips" role="group" aria-label="Show">
+                    <button type="button" class="chip @(_everything ? "" : "selected")" aria-pressed="@(_everything ? "false" : "true")"
+                            title="Only groups they are not a member of now" @onclick="() => ShowEverything(false)">Lost access</button>
+                    <button type="button" class="chip @(_everything ? "selected" : "")" aria-pressed="@(_everything ? "true" : "false")"
+                            title="Also the groups they are still a member of: for someone about to leave" @onclick="() => ShowEverything(true)">Everything</button>
+                </div>
+                @if (_group is not null)
+                {
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ShowAllGroups">Show all groups</button>
+                }
+            }
+        </div>
+
+        @if (_error is not null)
+        {
+            <div class="alert alert-error">@_error</div>
+        }
+        else if (_loading)
+        {
+            <p class="muted">Looking through the history…</p>
+        }
+        else if (_report is not null)
+        {
+            var known = Shown(_report.Known);
+            var possible = Shown(_report.Possible);
+            <p class="muted">
+                @if (_report.EventsSinceUtc is { } since)
+                {
+                    <text>The audit log goes back to @since.ToString("yyyy-MM-dd"); anything seen before that is not in this list.</text>
+                }
+                else
+                {
+                    <text>The audit log is empty, so only passwords they set themselves can be in this list.</text>
+                }
+                Recovery codes and other notes are not tracked, and site administrators can open every group.
+            </p>
+            @if (!_report.Recording)
+            {
+                <div class="alert alert-warning">This site does not record audit events, so passwords seen here are missing from this list.</div>
+            }
+
+            @if (known.Count == 0)
+            {
+                <p class="rotate-none">
+                    No record of @_report.Person.Username knowing a password that is still in use@(_everything ? "" : " in a group they are not in")@(possible.Count > 0 ? ", but see below." : ".")
+                </p>
+            }
+            else
+            {
+                <p class="rotate-count"><strong>@(known.Count == 1 ? "1 password" : $"{known.Count:N0} passwords")</strong> to rotate. Changing a password takes it off this list.</p>
+                <div class="table-scroll">
+                    <table class="rotate-table">
+                        <thead><tr><th>Entry</th><th>Group</th><th>How they know it</th><th>Last record</th></tr></thead>
+                        <tbody>
+                            @foreach (var e in Page(known, _knownPage))
+                            {
+                                <tr>
+                                    <td class="cell-name">@EntryLink(e)</td>
+                                    <td><a href="/vault/@e.GroupId">@e.GroupName</a></td>
+                                    <td>
+                                        @How(e)
+                                        @if (e.TotpToo)
+                                        {
+                                            <span class="badge badge-error" title="They also have this entry's 2FA secret, which has not been changed since. Set up 2FA again as well.">2FA too</span>
+                                        }
+                                    </td>
+                                    <td class="muted">@e.LastUtc?.ToString("yyyy-MM-dd")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <Pager Page="_knownPage" PageSize="PageSize" Total="known.Count" Label="Pages of passwords to rotate"
+                       OnPage="p => _knownPage = p" ScrollTo="#rotate" />
+            }
+
+            @if (possible.Count > 0)
+            {
+                <details class="rotate-possible">
+                    <summary class="muted">Could have seen (@possible.Count.ToString("N0"))</summary>
+                    <p class="muted small">
+                        These were in use while they were a member. There is no record of them being opened, which is not proof that they were not.
+                    </p>
+                    <div class="table-scroll">
+                        <table>
+                            <thead><tr><th>Entry</th><th>Group</th></tr></thead>
+                            <tbody>
+                                @foreach (var e in Page(possible, _possiblePage))
+                                {
+                                    <tr>
+                                        <td class="cell-name">
+                                            @EntryLink(e)
+                                            @if (e.TotpToo)
+                                            {
+                                                <span class="badge badge-error" title="They have this entry's 2FA secret, which has not been changed since.">2FA</span>
+                                            }
+                                        </td>
+                                        <td><a href="/vault/@e.GroupId">@e.GroupName</a></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <Pager Page="_possiblePage" PageSize="PageSize" Total="possible.Count" Label="Pages of passwords they could have seen"
+                           OnPage="p => _possiblePage = p" ScrollTo=".rotate-possible" />
+                </details>
+            }
+        }
+    }
+</section>
+
+@code {
+    private const int PageSize = 25;
+
+    [Parameter, EditorRequired] public UserContext User { get; set; } = default!;
+    /// <summary>Whom to open the report for at once: the group page links here after removing someone.</summary>
+    [Parameter] public string? Person { get; set; }
+    /// <summary>With <see cref="Person"/>: show only this group at first.</summary>
+    [Parameter] public Guid? Group { get; set; }
+
+    private List<RotationPerson>? _people;
+    private RotationReport? _report;
+    private string _person = "";
+    private Guid? _group;
+    private bool _everything;
+    private bool _loading;
+    private string? _error;
+    private int _knownPage = 1;
+    private int _possiblePage = 1;
+
+    // Not while prerendering: every look is audited, and it would be done twice.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+        _people = await Rotation.GetPeopleAsync(User) ?? [];
+        if (!string.IsNullOrWhiteSpace(Person))
+        {
+            _group = Group;
+            await LoadAsync(Person.Trim().ToLowerInvariant());
+            StateHasChanged();
+            await JS.InvokeVoidAsync("harpoScrollIntoView", "#rotate");
+        }
+        StateHasChanged();
+    }
+
+    private async Task OnPersonAsync(ChangeEventArgs e)
+    {
+        _group = null;
+        var person = e.Value?.ToString() ?? "";
+        // Rotating means going to the vault and back, so Back has to return to this person.
+        await JS.InvokeVoidAsync("harpoReplaceAddress",
+            person.Length == 0 ? "/health" : $"/health?person={Uri.EscapeDataString(person)}");
+        await LoadAsync(person);
+    }
+
+    private async Task LoadAsync(string person)
+    {
+        _person = person;
+        _report = null;
+        _everything = false;
+        _error = null;
+        _knownPage = _possiblePage = 1;
+        if (person.Length == 0)
+        {
+            return;
+        }
+        _loading = true;
+        StateHasChanged();
+        try
+        {
+            var report = await Rotation.GetReportAsync(User, person);
+            if (_person == person) // or someone else was picked meanwhile
+            {
+                _report = report;
+                // Someone who has left no group yet: an empty list would look like an all-clear.
+                _everything = report is not null && Shown(report.Known).Count == 0 && Shown(report.Possible).Count == 0;
+            }
+        }
+        catch (Exception ex) when (ex is VaultNotFoundException or VaultAccessDeniedException)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = _person != person;
+        }
+    }
+
+    private void ShowEverything(bool everything)
+    {
+        _everything = everything;
+        _knownPage = _possiblePage = 1;
+    }
+
+    private void ShowAllGroups()
+    {
+        _group = null;
+        _knownPage = _possiblePage = 1;
+    }
+
+    private List<KnownPassword> Shown(List<KnownPassword> all) =>
+        [.. all.Where(e => (_everything || !e.IsMember) && (_group is null || e.GroupId == _group))];
+
+    private static IEnumerable<KnownPassword> Page(List<KnownPassword> all, int page) => all.Skip((page - 1) * PageSize).Take(PageSize);
+
+    private static string Label(RotationPerson p) => p.DisplayName == p.Username ? p.Username : $"{p.DisplayName} ({p.Username})";
+
+    private static string How(KnownPassword e)
+    {
+        if (e.How == KnownHow.SamePassword)
+        {
+            return e.SameAs is null ? "Same password as an entry outside your groups" : $"Same password as {e.SameAs}";
+        }
+        var ways = new List<string>();
+        if (e.How.HasFlag(KnownHow.SetIt)) ways.Add("set it");
+        if (e.How.HasFlag(KnownHow.SawIt)) ways.Add("saw it");
+        if (e.How.HasFlag(KnownHow.ExportedIt)) ways.Add("exported it");
+        if (e.How.HasFlag(KnownHow.OfflineCopy)) ways.Add("offline copy");
+        var text = string.Join(", ", ways);
+        return text.Length == 0 ? "" : char.ToUpperInvariant(text[0]) + text[1..];
+    }
+
+    private static RenderFragment EntryLink(KnownPassword e) =>
+        @<text>
+            <EntryIcon Icon="@e.Icon" />
+            <a class="entry-name" href="@($"/vault/{e.GroupId}?q={Uri.EscapeDataString(e.Name)}")" title="Open this entry in the vault">@e.Name</a>
+        </text>;
+}

@@ -162,11 +162,17 @@
                 </div>
             }
         </section>
+
+        <RotationPanel User="_user!" Person="@Person" Group="Group" />
     }
 </div>
 
 @code {
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+
+    /// <summary>Whose passwords to rotate to show at once, and in which group (see <see cref="RotationPanel"/>).</summary>
+    [SupplyParameterFromQuery(Name = "person")] public string? Person { get; set; }
+    [SupplyParameterFromQuery(Name = "group")] public Guid? Group { get; set; }
 
     private UserContext? _user;
     private VaultHealthReport? _report;

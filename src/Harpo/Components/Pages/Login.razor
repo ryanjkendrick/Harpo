@@ -4,6 +4,7 @@
 @inject IAuthenticator Authenticator
 @inject LoginThrottle Throttle
 @inject Harpo.Services.SessionService Sessions
+@inject Harpo.Services.SignInAudit SignIns
 @inject NavigationManager Navigation
 @inject ILogger<Login> Logger
 @using Microsoft.AspNetCore.Authentication
@@ -84,14 +85,18 @@
                 Model.Username, Model.Password, HttpContext.RequestAborted);
             if (result is null)
             {
-                Throttle.RecordFailure(Model.Username, address);
+                var blocks = Throttle.RecordFailure(Model.Username, address);
+                await SignIns.FailedAsync(Model.Username, address, blocks);
                 _error = "Invalid username or password.";
                 Model.Password = ""; // never echo a failed password back into the form
                 return;
             }
             Throttle.RecordSuccess(Model.Username);
 
-            var sessionId = await Sessions.CreateAsync(result, HttpContext.RequestAborted);
+            // From here on a closed connection changes nothing: a correct password
+            // must not be confirmed (its failure count is cleared) and go unrecorded.
+            var sessionId = await Sessions.CreateAsync(result, CancellationToken.None);
+            await SignIns.SucceededAsync(result);
             var principal = HarpoClaims.CreatePrincipal(result, sessionId);
             await HttpContext.SignInAsync(
                 CookieAuthenticationDefaults.AuthenticationScheme,

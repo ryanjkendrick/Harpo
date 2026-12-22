@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @inject GroupService Groups
+@inject RotationService Rotation
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IDisposable
@@ -97,6 +98,13 @@
                         <input class="search member-filter" type="search" placeholder="Find a member by username or name…"
                                aria-label="Filter the members shown" @bind="_memberFilter" @bind:event="oninput"
                                @bind:after="() => _memberPage = 1" />
+                    </div>
+                }
+                @if (_removed is not null && CanAdmin && Rotation.Enabled && _members.All(m => m.Username != _removed))
+                {
+                    <div class="alert alert-warning removed-note" role="status">
+                        <strong>@_removed</strong> was removed, but may still know passwords from this group.
+                        <a href="/health?person=@Uri.EscapeDataString(_removed)&group=@Id">See which to rotate →</a>
                     </div>
                 }
                 @if (matching.Count == 0)
@@ -268,6 +276,8 @@
     private string _newMemberDisplayName = "";
     private GroupRole _newMemberRole = GroupRole.Member;
     private string? _error;
+    /// <summary>Who was removed last, to offer the passwords they may still know.</summary>
+    private string? _removed;
     private string? _loadError;
 
     // ---- the member list: held in full, filtered and drawn a page at a time ----
@@ -518,6 +528,7 @@
         await Guarded(async () =>
         {
             await Groups.RemoveMemberAsync(_user!, Id, member.Username);
+            _removed = member.Username;
             await LoadAsync();
         });
     }
