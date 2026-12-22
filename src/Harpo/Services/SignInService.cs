@@ -44,7 +44,7 @@ public sealed class SignInService
         var gate = _throttle.Check(username, address);
         if (!gate.Allowed)
         {
-            return SignInOutcome.Refused($"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.");
+            return SignInOutcome.Refused(TooManyAttempts(gate));
         }
 
         AuthResult? result;
@@ -63,14 +63,22 @@ public sealed class SignInService
             return SignInOutcome.Refused("Invalid username or password.");
         }
         _throttle.RecordSuccess(username);
+        return new SignInOutcome(await SignInAsync(result), null);
+    }
 
+    /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>
+    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result)
+    {
         // From here on a closed connection changes nothing: a correct password
         // must not be confirmed (its failure count is cleared) and go unrecorded.
         var sessionId = await _sessions.CreateAsync(result, CancellationToken.None);
         await _audit.SucceededAsync(result);
         _logger.LogInformation("{User} signed in", result.Username);
-        return new SignInOutcome(HarpoClaims.CreatePrincipal(result, sessionId), null);
+        return HarpoClaims.CreatePrincipal(result, sessionId);
     }
+
+    public static string TooManyAttempts(LoginGate gate) =>
+        $"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.";
 
     private static string FormatRetry(TimeSpan retryAfter) =>
         retryAfter.TotalMinutes >= 1.5

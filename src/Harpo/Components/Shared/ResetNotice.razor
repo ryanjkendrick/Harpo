@@ -1,0 +1,34 @@
+@* Tells people that a site admin made a link with which someone could sign in as
+   them. Drawn with every page until they say they have read it on their account page. *@
+@inject AccountService Accounts
+
+@if (_notice is { } notice)
+{
+    <div class="alert alert-warning reset-notice" role="status">
+        <strong>@notice.LinkMadeBy</strong> made a link to reset your password on
+        @notice.LinkMadeAtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC. If you did not ask for one, find out why.
+        <a href="/account">See your account</a>
+    </div>
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private AccountNotice? _notice;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Accounts.Enabled || AuthState is null || (await AuthState).User is not { Identity.IsAuthenticated: true } user)
+        {
+            return;
+        }
+        try
+        {
+            _notice = (await Accounts.GetMineAsync(UserContext.FromPrincipal(user)))?.Notice is { Seen: false } unread ? unread : null;
+        }
+        catch (VaultAccessDeniedException)
+        {
+            // The session has just ended; the page itself deals with that.
+        }
+    }
+}

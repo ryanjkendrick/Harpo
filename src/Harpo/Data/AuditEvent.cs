@@ -59,6 +59,20 @@ public static class AuditActions
     public const string IconDelete = "icon.delete";
     public const string KeyRotate = "key.rotate";
     public const string PersonalTakeover = "personal.takeover";
+    /// <summary>A local account was made; the detail says how, and what it took over if the name was in use.</summary>
+    public const string AccountCreate = "account.create";
+    public const string AccountDisable = "account.disable";
+    public const string AccountEnable = "account.enable";
+    /// <summary>Admin rights were given or taken away; the detail says which.</summary>
+    public const string AccountAdmin = "account.admin";
+    /// <summary>A one-time link was made for choosing a password. Whoever holds it can sign in as that person.</summary>
+    public const string AccountLink = "account.link";
+    /// <summary>A password was set; the detail says whether with a link or by the person changing it.</summary>
+    public const string AccountPassword = "account.password";
+    /// <summary>One of two accounts of the same name was removed.</summary>
+    public const string AccountRemove = "account.remove";
+    /// <summary>Access was restored from the server with Auth:RecoverAdmin.</summary>
+    public const string AccountRecover = "account.recover";
     /// <summary>A whole vault was downloaded as a plain-text file (a bulk decrypt).</summary>
     public const string VaultExport = "vault.export";
     /// <summary>Entries were created in a vault from an imported file.</summary>
@@ -80,7 +94,7 @@ public static class AuditActions
         [PasswordReveal, PasswordCopy, RevisionReveal, RevisionCopy, TotpReveal, VaultExport, SiteExport];
 
     public static readonly string[] Deletions =
-        [EntryDelete, GroupDelete, MemberRemove, IconDelete, EntryPurge, BinEmpty, GroupPurge];
+        [EntryDelete, GroupDelete, MemberRemove, IconDelete, EntryPurge, BinEmpty, GroupPurge, AccountRemove];
 
     /// <summary>
     /// Recorded for completeness but routine and frequent: a device syncing its

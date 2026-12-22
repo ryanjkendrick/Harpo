@@ -84,6 +84,25 @@ public class SecondFactor : IReplicatedRow
 }
 
 /// <summary>
+/// The last reset link a site admin made for an account that already had a
+/// password. With such a link the admin could sign in as that person, so the
+/// person is told. <see cref="Id"/> is the account's.
+/// </summary>
+public class AccountNotice : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public string LinkMadeBy { get; set; } = "";
+    public DateTime LinkMadeAtUtc { get; set; }
+    /// <summary>Set once the person says they have read it. Their account page goes on showing it.</summary>
+    public bool Seen { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
 /// A one-time link for choosing a password. Site-local and never replicated:
 /// two sites holding the same link could each accept it once.
 /// </summary>

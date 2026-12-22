@@ -32,6 +32,9 @@ public class AuthSessionOptions
 public sealed record EndedSessions(string Username, string Reason, int Count, DateTime AtUtc)
 {
     public const string Disabled = "disabled in the directory";
+    /// <summary>A local account was disabled, or shares its name with another one.</summary>
+    public const string AccountDisabled = "account disabled";
+    public const string PasswordChanged = "password changed";
     public const string RoleChanged = "admin role changed";
     public const string Unreachable = "directory unreachable";
     /// <summary>The grace period ran out, but nothing shows the directory was at fault: Harpo itself may have been stopped.</summary>
@@ -119,6 +122,7 @@ public sealed class SessionService
             Id = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32)),
             Username = result.Username.ToLowerInvariant(),
             IsSiteAdmin = result.IsSiteAdmin,
+            CredentialStamp = result.CredentialStamp,
             CreatedAtUtc = now,
             LastSeenAtUtc = now,
             LastValidatedAtUtc = now,
@@ -246,6 +250,27 @@ public sealed class SessionService
         // Not vouched for by the directory for longer than the policy allows:
         // it has been unreachable past the grace period (or the sweep stopped).
         return RevalidationEnabled && now >= session.LastValidatedAtUtc + RevalidateInterval + Grace;
+    }
+
+    /// <summary>
+    /// Ends the sessions of local accounts that were disabled, lost or gained
+    /// admin rights, or got another password — on another site, normally: a change
+    /// made here ends them at once. Returns the number ended.
+    /// </summary>
+    public async Task<int> EndOutdatedAsync(CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var sessions = await db.UserSessions.AsNoTracking().ToListAsync(ct);
+        var ended = 0;
+        foreach (var group in (await _accounts.FindOutdatedAsync(sessions, ct)).GroupBy(o => (o.Session.Username, o.Reason)))
+        {
+            var ids = group.Select(o => o.Session.Id).ToList();
+            var count = await db.UserSessions.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync(ct);
+            ended += count;
+            NoteEnded(group.Key.Username, group.Key.Reason, count);
+            _logger.LogInformation("Ended {Count} session(s) of {User}: {Reason}", count, group.Key.Username, group.Key.Reason);
+        }
+        return ended;
     }
 
     /// <summary>
@@ -409,6 +434,7 @@ public sealed class SessionMaintenanceService : BackgroundService
             {
                 try
                 {
+                    await _sessions.EndOutdatedAsync(stoppingToken);
                     await _sessions.RevalidateDueAsync(stoppingToken);
                     await _sessions.PurgeExpiredAsync(stoppingToken);
                     await _signIns.SessionsEndedAsync(_sessions.TakeEnded());

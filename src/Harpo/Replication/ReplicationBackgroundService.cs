@@ -96,6 +96,7 @@ public class ReplicationBackgroundService : BackgroundService
                 ?? throw new InvalidOperationException("Peer returned an empty response.");
 
             _tracker.NoteSite(response.SiteId, response.KnowsAccounts);
+            status.KnowsAccounts = response.KnowsAccounts;
             if (response.UtcNow != default)
             {
                 status.ClockSkew = response.UtcNow - DateTime.UtcNow;

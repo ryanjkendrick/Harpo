@@ -1,0 +1,278 @@
+// End-to-end check of accounts kept in Harpo itself, from an empty install:
+//
+//  1. An empty site with a peer waits for it, then leads every page to "Set up
+//     Harpo", which wants the code from the log and creates the first site admin.
+//  2. That admin adds an account and gets a one-time link; its owner opens the
+//     link in another browser, chooses a password and signs in, on either site.
+//  3. The link's secret is in no server log and not left in the address.
+//  4. Changing the password signs out the person's other browsers, a reset link
+//     is made known to them, and disabling closes their open page on both sites.
+//  5. A locked-out admin gets back in with the code from the log.
+//
+// Starts its own two throwaway sites (accounts-compose.yml) and removes them
+// afterwards, with their data. Needs an image: `docker build -t harpo:latest .`
+// or HARPO_IMAGE. Run with: npm run test:accounts
+const { execFileSync } = require("child_process");
+const path = require("path");
+const puppeteer = require("puppeteer");
+
+const HQ = `http://localhost:${process.env.HARPO_HQ_PORT || 8087}`;
+// Another host name, as in real life: browsers share cookies between the ports of one.
+const BRANCH = `http://127.0.0.1:${process.env.HARPO_BRANCH_PORT || 8088}`;
+const SHOTS = process.env.HARPO_SHOTS; // a folder for screenshots of the new pages
+const FIRST = "correct horse battery";
+const SECOND = "a different passphrase";
+const THIRD = "yet another passphrase";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+function check(name, ok, detail = "") {
+    results.push({ name, ok });
+    console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? "  [" + detail + "]" : ""}`);
+}
+
+const compose = (args, env = {}) => execFileSync("docker", ["compose", "-f", path.join(__dirname, "accounts-compose.yml"), ...args],
+    { env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+async function until(what, probe, ms = 30000) {
+    const end = Date.now() + ms;
+    for (;;) {
+        const value = await Promise.resolve().then(probe).catch(() => null);
+        if (value) {
+            return value;
+        }
+        if (Date.now() > end) {
+            throw new Error("gave up waiting for " + what);
+        }
+        await sleep(250);
+    }
+}
+
+const codeIn = (service) => until(`a code in ${service}'s log`, () =>
+    compose(["logs", "--no-log-prefix", service]).match(/^\s+((?:[2-9A-Z]{5}-){3}[2-9A-Z]{5})\s*$/m)?.[1]);
+
+// Synthetic interaction only: see "Things headless Chrome does differently".
+const setValue = (page, selector, value) => page.evaluate((sel, val) => {
+    const el = document.querySelector(sel);
+    if (!el) {
+        throw new Error("missing " + sel);
+    }
+    el.focus();
+    el.value = val;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+}, selector, value);
+
+// Fills in a plain form by its fields' names and sends it.
+async function submit(page, form, fields) {
+    for (const [name, value] of Object.entries(fields)) {
+        await setValue(page, `input[name="Model.${name}"]`, value);
+    }
+    await Promise.all([
+        page.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
+        page.evaluate((sel) => document.querySelector(sel).requestSubmit(), form),
+    ]);
+    await sleep(300);
+}
+
+const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
+const at = (page) => new URL(page.url()).pathname;
+const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png") });
+
+async function signIn(page, site, username, password) {
+    await page.goto(`${site}/login`, { waitUntil: "networkidle2" });
+    await submit(page, "form", { Username: username, Password: password });
+    return at(page) === "/";
+}
+
+// A click on an interactive page counts only once its connection is up: repeat until it shows.
+const press = (page, find, shows) => until(shows, async () => {
+    await page.evaluate(find);
+    await sleep(400);
+    return page.evaluate((s) => !!document.querySelector(s), shows);
+});
+
+async function openAccounts(page, site) {
+    await page.goto(`${site}/admin`, { waitUntil: "networkidle2" });
+    await page.waitForSelector(".accounts-table");
+}
+
+const rowButton = (username, label) => `(() => {
+    if (document.querySelector(".confirm-change")) return;
+    const row = [...document.querySelectorAll(".accounts-table tbody tr")].find((r) => r.querySelector(".mono").textContent === "${username}");
+    [...row.querySelectorAll("button")].find((b) => b.textContent.includes("${label}")).click();
+})()`;
+const statusOf = (page, username) => page.evaluate((name) =>
+    [...document.querySelectorAll(".accounts-table tbody tr")].find((r) => r.querySelector(".mono").textContent === name)
+        ?.children[1].textContent.trim(), username);
+
+async function change(page, username, label) {
+    await press(page, rowButton(username, label), ".confirm-change");
+    await page.evaluate(() => document.querySelector(".confirm-change").click());
+}
+
+async function takeLink(page) {
+    await page.waitForSelector(".account-link");
+    const link = await page.evaluate(() => document.querySelector(".account-link").value);
+    await page.evaluate(() => [...document.querySelectorAll(".modal-footer button")].find((b) => b.textContent.trim() === "Done").click());
+    return link;
+}
+
+(async () => {
+    compose(["down", "-v", "--remove-orphans"]);
+    const browser = await puppeteer.launch({ headless: "new" });
+    const logs = [];
+    try {
+        const visitor = async () => {
+            const page = await (await browser.createBrowserContext()).newPage();
+            await page.setViewport({ width: 1100, height: 900 });
+            page.on("console", (m) => m.type() === "error" && logs.push(m.text()));
+            return page;
+        };
+        const [ada, bob, bobThere] = [await visitor(), await visitor(), await visitor()];
+
+        // 1. Setup
+        compose(["up", "-d", "hq"]);
+        await until("hq", async () => (await fetch(`${HQ}/login`)).ok, 60000);
+        await ada.goto(`${HQ}/`, { waitUntil: "networkidle2" });
+        check("an empty site with a peer that has not answered waits for it", at(ada) === "/setup" && (await text(ada)).includes("Setup starts once a peer has answered")
+            && !(await ada.$("form")), await text(ada));
+        await shot(ada, "setup-waiting");
+
+        compose(["up", "-d", "branch"]);
+        const code = await codeIn("hq");
+        for (const page of ["/", "/admin", "/login"]) {
+            await ada.goto(HQ + page, { waitUntil: "networkidle2" });
+            check(`${page} leads to setup once the peer has answered`, at(ada) === "/setup" && !!(await ada.$('input[name="Model.Code"]')), ada.url());
+        }
+        await shot(ada, "setup");
+        const admin = { Code: "AAAAA-AAAAA-AAAAA-AAAAA", Username: "Ada", DisplayName: "Ada Lovelace", Password: FIRST, Repeat: FIRST };
+        await submit(ada, "form", admin);
+        check("a wrong setup code is refused, and the password is not sent back", (await text(ada)).includes("That is not the code")
+            && await ada.evaluate(() => document.querySelector('input[type="password"]').value === ""), await text(ada));
+        await submit(ada, "form", { ...admin, Code: code });
+        check("the code from the log creates the first admin, signed in", at(ada) === "/" && (await text(ada, ".user-chip")) === "Ada Lovelace", ada.url());
+        await ada.goto(`${HQ}/setup`, { waitUntil: "networkidle2" });
+        check("setup is closed afterwards", at(ada) !== "/setup", ada.url());
+        await until("the account on branch", async () => new URL((await fetch(`${BRANCH}/setup`)).url).pathname === "/login");
+        check("the other site gets the account and needs no setup of its own", true);
+
+        // 2. An invitation
+        await openAccounts(ada, HQ);
+        await press(ada, () => document.querySelector(".modal-panel") || document.querySelector(".add-account").click(), ".new-account-username");
+        await setValue(ada, ".new-account-username", "bob");
+        await setValue(ada, ".new-account-name", "Bob Loblaw");
+        await shot(ada, "add-account");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        await ada.waitForSelector(".account-link");
+        await shot(ada, "account-link");
+        const invitation = await takeLink(ada);
+        check("adding an account gives a link to this site", invitation.startsWith(`${HQ}/choose-password#bob:`), invitation.split(":").slice(0, 3).join(":"));
+        await until("the new row", async () => (await statusOf(ada, "bob")) === "no password yet");
+        check("the account is listed as having no password yet", true);
+
+        await bob.goto(`${HQ}/choose-password`, { waitUntil: "networkidle2" });
+        check("without the link's code the page says what is missing", await bob.evaluate(() => document.querySelector(".link-missing").getClientRects().length > 0));
+        await bob.goto(invitation, { waitUntil: "networkidle2" });
+        const secret = invitation.split(":").pop();
+        await until("the link to be read", () => !bob.url().includes("#"), 5000).catch(() => { });
+        check("the link fills in the username and leaves the address", bob.url() === `${HQ}/choose-password`
+            && await bob.evaluate(() => document.getElementById("link-username").value === "bob"
+                && document.querySelector(".link-missing").getClientRects().length === 0), bob.url().split("#")[0]);
+        await shot(bob, "choose-password");
+        await submit(bob, "form", { Password: "too short", Repeat: "too short" });
+        check("a short password is refused with the reason", (await text(bob)).includes("Use at least 15 characters"), await text(bob));
+        await submit(bob, "form", { Password: FIRST, Repeat: SECOND });
+        check("two different ones are refused", (await text(bob)).includes("not the same"), await text(bob));
+        await submit(bob, "form", { Password: FIRST, Repeat: FIRST });
+        check("the link still works after that", (await text(bob)).includes("Your password is set"), await text(bob));
+        await bob.goto("about:blank");
+        await bob.goto(invitation, { waitUntil: "networkidle2" });
+        await submit(bob, "form", { Password: SECOND, Repeat: SECOND });
+        check("and only once", (await text(bob)).includes("has been used already"), await text(bob));
+        check("the new account signs in", await signIn(bob, HQ, "bob", FIRST), await text(bob));
+        await until("bob on branch", () => signIn(bobThere, BRANCH, "bob", FIRST), 15000).catch(() => { });
+        check("on the other site too", at(bobThere) === "/", await text(bobThere));
+
+        // 3. Secrets
+        const everything = compose(["logs"]);
+        check("the link's secret and the passwords are in no server log", secret.length > 40 && !everything.includes(secret) && !everything.includes(FIRST));
+
+        // 4. Changing, resetting, disabling
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        await shot(bob, "account");
+        await submit(bob, ".account-form", { Current: "not my password", Password: SECOND, Repeat: SECOND });
+        check("changing the password needs the current one", (await text(bob)).includes("That is not your current password"), await text(bob));
+        await submit(bob, ".account-form", { Current: FIRST, Password: SECOND, Repeat: SECOND });
+        check("the password is changed and this browser stays signed in", (await text(bob)).includes("Your password is changed"), await text(bob));
+        // Takes up to a minute (arriving, the sweep, the page's own check): goes on beside the next steps.
+        const signedOutThere = until("bob to be signed out on branch", () => at(bobThere) === "/login", 75000).catch(() => { });
+
+        await openAccounts(ada, HQ);
+        await change(ada, "bob", "Reset password");
+        const reset = await takeLink(ada);
+        await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" });
+        check("a reset link ends nothing, but the person is told who made it", at(bob) === "/"
+            && (await text(bob, ".reset-notice")).startsWith("ada made a link to reset your password"), await text(bob, ".reset-notice"));
+        await shot(bob, "reset-notice");
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        await Promise.all([bob.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
+            bob.evaluate(() => document.querySelector(".reset-detail form").requestSubmit())]);
+        await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" });
+        check("until they have read it", !(await bob.$(".reset-notice")));
+        await signedOutThere;
+        check("the open page on the other site was sent to sign-in", at(bobThere) === "/login", bobThere.url());
+        await bobThere.goto(reset, { waitUntil: "networkidle2" });
+        await submit(bobThere, "form", { Password: THIRD, Repeat: THIRD });
+        await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        check("using the link signs them out", at(bob) === "/login", bob.url());
+
+        await signIn(bob, HQ, "bob", THIRD);
+        await until("bob on branch again", () => signIn(bobThere, BRANCH, "bob", THIRD), 15000).catch(() => { });
+        check("the new password works on both sites", at(bob) === "/" && at(bobThere) === "/");
+        await change(ada, "bob", "Disable");
+        await until("the disabled row", async () => (await statusOf(ada, "bob")) === "disabled");
+        await shot(ada, "accounts");
+        await until("both pages to close", () => at(bob) === "/login" && at(bobThere) === "/login", 75000).catch(() => { });
+        check("disabling closes the open pages on both sites", at(bob) === "/login" && at(bobThere) === "/login", `${bob.url()} ${bobThere.url()}`);
+        check("a disabled account cannot sign in on either", !(await signIn(bob, HQ, "bob", THIRD)) && !(await signIn(bobThere, BRANCH, "bob", THIRD)));
+
+        await change(ada, "ada", "Disable");
+        await until("a refusal", async () => (await text(ada, ".modal-panel .alert-error")).includes("only site admin"), 5000).catch(() => { });
+        check("the only site admin cannot be disabled", (await text(ada, ".modal-panel .alert-error")).includes("only site admin"));
+        const audit = await until("the audit log", async () => {
+            await ada.goto(`${HQ}/admin`, { waitUntil: "networkidle2" });
+            return ada.evaluate(() => document.querySelector(".audit-table")?.textContent);
+        });
+        check("the audit log has all of it", ["account.create", "account.link", "account.password", "account.disable"].every((a) => audit.includes(a)));
+
+        // 5. Locked out
+        compose(["up", "-d", "hq"], { HARPO_RECOVER_ADMIN: "ada" });
+        await until("hq again", async () => (await fetch(`${HQ}/login`)).ok, 60000);
+        const recovery = await codeIn("hq");
+        await ada.goto(`${HQ}/recover`, { waitUntil: "networkidle2" });
+        await shot(ada, "recover");
+        await submit(ada, "form", { Code: code, Password: SECOND, Repeat: SECOND });
+        check("recovery refuses the old setup code", (await text(ada)).includes("That is not the code"), await text(ada));
+        await submit(ada, "form", { Code: recovery, Password: SECOND, Repeat: SECOND });
+        check("the code from the log sets a new password for the admin", (await text(ada)).includes("has a new password")
+            && await signIn(ada, HQ, "ada", SECOND), await text(ada));
+
+        check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
+        const lines = compose(["logs", "--no-log-prefix"]).split("\n");
+        const errors = lines.flatMap((l, i) => /^\s*(fail|crit):/.test(l) ? [lines.slice(i, i + 3).join(" ")] : []);
+        check("the server logged no errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+    } catch (err) {
+        check("suite ran to completion", false, err.message);
+        if (SHOTS) {
+            require("fs").writeFileSync(path.join(SHOTS, "server.log"), compose(["logs"]));
+        }
+    } finally {
+        await browser.close();
+        compose(["down", "-v", "-t", "3"]);
+    }
+
+    const failed = results.filter((r) => !r.ok).length;
+    console.log(`\n${results.length - failed}/${results.length} checks passed`);
+    process.exit(failed ? 1 : 0);
+})();

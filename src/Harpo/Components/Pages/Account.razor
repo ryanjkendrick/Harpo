@@ -1,0 +1,117 @@
+@page "/account"
+@attribute [Authorize]
+@inject AccountService Accounts
+
+<PageTitle>Your account · Harpo</PageTitle>
+
+<div class="page-narrow">
+    <h1>Your account</h1>
+
+    <section class="panel">
+        <h2>@_user!.DisplayName</h2>
+        <p class="muted">
+            You are signed in as <span class="mono">@_user.Username</span>@(_user.IsSiteAdmin ? ", a site administrator." : ".")
+        </p>
+    </section>
+
+    @if (_mine is null)
+    {
+        <section class="panel" id="password">
+            <h2>Password</h2>
+            <p class="muted">Your password is not kept in Harpo. Change it where you do for your other work accounts.</p>
+        </section>
+    }
+    else
+    {
+        <section class="panel" id="password">
+            <h2>Password</h2>
+            <p class="muted password-set">
+                Set on @When(_mine.PasswordSetAtUtc)@(_mine.PasswordSetBy.Length > 0 ? $", with {_mine.PasswordSetBy}" : "").
+            </p>
+            @if (_mine.Notice is { } notice)
+            {
+                <div class="alert @(notice.Seen ? "alert-quiet" : "alert-warning") reset-detail">
+                    <strong>@notice.LinkMadeBy</strong> made a link to reset your password on @When(notice.LinkMadeAtUtc).
+                    Whoever had it could sign in as you, your personal vault included. If you did not ask for it, find out why.
+                    @if (!notice.Seen)
+                    {
+                        <EditForm Model="_nothing" OnSubmit="DismissAsync" FormName="dismiss-notice">
+                            <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
+                        </EditForm>
+                    }
+                </div>
+            }
+            @if (_changed)
+            {
+                <div class="alert alert-ok" role="status">Your password is changed. Anywhere else you were signed in, you no longer are.</div>
+            }
+            <EditForm Model="Model" OnValidSubmit="ChangeAsync" FormName="change-password" class="form-grid account-form">
+                @if (_error is not null)
+                {
+                    <div class="alert alert-error" role="alert">@_error</div>
+                }
+                <input type="text" name="username" value="@_user.Username" autocomplete="username" hidden readonly />
+                <label class="field">
+                    <span class="field-label">Current password</span>
+                    <InputText type="password" @bind-Value="Model!.Current" autocomplete="current-password" required />
+                </label>
+                <NewPasswordFields MinLength="Accounts.MinPasswordLength">
+                    <Password><InputText type="password" @bind-Value="Model!.Password" autocomplete="new-password" required /></Password>
+                    <Repeat><InputText type="password" @bind-Value="Model!.Repeat" autocomplete="new-password" required /></Repeat>
+                </NewPasswordFields>
+                <div><button type="submit" class="btn btn-primary">Change password</button></div>
+            </EditForm>
+        </section>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+    [CascadingParameter] public HttpContext? HttpContext { get; set; }
+    [SupplyParameterFromForm(FormName = "change-password")] private ChangeModel? Model { get; set; }
+
+    private readonly object _nothing = new();
+    private UserContext? _user;
+    private MyAccount? _mine;
+    private string? _error;
+    private bool _changed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Model ??= new ChangeModel();
+        _user = UserContext.FromPrincipal((await AuthState).User);
+        _mine = await Accounts.GetMineAsync(_user);
+    }
+
+    private async Task ChangeAsync()
+    {
+        try
+        {
+            NewPasswordFields.RequireSame(Model!.Password, Model.Repeat);
+            await Accounts.ChangePasswordAsync(_user!, Model.Current, Model.Password,
+                LoginThrottle.NormalizeAddress(HttpContext?.Connection.RemoteIpAddress));
+            _changed = true;
+            _mine = await Accounts.GetMineAsync(_user!);
+        }
+        catch (Exception ex) when (ex is VaultValidationException or VaultAccessDeniedException)
+        {
+            _error = ex.Message;
+        }
+        Model = new ChangeModel(); // nothing typed is sent back
+    }
+
+    private async Task DismissAsync()
+    {
+        await Accounts.DismissNoticeAsync(_user!);
+        _mine = await Accounts.GetMineAsync(_user!);
+    }
+
+    private static string When(DateTime utc) => utc.ToString("d MMMM yyyy 'at' HH:mm") + " UTC";
+
+    public sealed class ChangeModel
+    {
+        public string Current { get; set; } = "";
+        public string Password { get; set; } = "";
+        public string Repeat { get; set; } = "";
+    }
+}

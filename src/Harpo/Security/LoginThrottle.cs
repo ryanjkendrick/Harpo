@@ -104,6 +104,18 @@ public class LoginThrottle
         return started;
     }
 
+    /// <summary>
+    /// Counts a failed attempt that names no account: a wrong setup code or link.
+    /// Only the address is limited, so nobody can block these for everyone else.
+    /// </summary>
+    public void RecordFailure(string? address)
+    {
+        if (_options.Enabled && address is not null)
+        {
+            Fail(_byAddress, address, _options.MaxFailuresPerIp, LoginBlock.Address);
+        }
+    }
+
     /// <summary>A successful sign-in clears the account's failure count — but not the address budget.</summary>
     public void RecordSuccess(string username) =>
         _byAccount.TryRemove(NormalizeUsername(username), out _);

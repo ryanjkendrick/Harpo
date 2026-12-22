@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222044804_AddAccounts";
+    public override string LastMigrationId => "20261222050840_AddAccountNotices";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -104,6 +104,42 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("AccountId");
 
                 b.ToTable("AccountLinks");
+            });
+
+        modelBuilder.Entity("Harpo.Data.AccountNotice", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("LinkMadeAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("LinkMadeBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Seen")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("AccountNotices");
             });
 
         modelBuilder.Entity("Harpo.Data.AccountPassword", b =>
@@ -595,6 +631,10 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT");
 
                 b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("CredentialStamp")
+                    .IsRequired()
                     .HasColumnType("TEXT");
 
                 b.Property<bool>("IsSiteAdmin")

@@ -311,14 +311,14 @@ public class GroupService
                 var account = lookup.Account!;
                 if (account.Disabled)
                 {
-                    throw new VaultValidationException($"'{account.Username}' is disabled in the directory.");
+                    throw new VaultValidationException($"'{account.Username}' is disabled.");
                 }
                 username = account.Username;
                 displayName = account.DisplayName;
                 verified = true;
                 break;
             case DirectoryLookupStatus.NotFound:
-                throw new VaultValidationException($"No account named '{username}' in the directory.");
+                throw new VaultValidationException($"There is no account named '{username}'.");
             case DirectoryLookupStatus.Ambiguous:
                 throw new VaultValidationException(
                     $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");

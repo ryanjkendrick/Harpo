@@ -1,0 +1,37 @@
+# Two empty sites that keep their own accounts, for accounts.e2e.js, which starts
+# and removes them itself. Nothing about signing in is configured: that is what
+# someone trying Harpo for the first time has.
+name: harpo-e2e-accounts
+
+x-site: &site
+  image: ${HARPO_IMAGE:-harpo:latest}
+
+x-env: &env
+  Harpo__MasterKey: "e2e-accounts-master-key"
+  Replication__Key: "e2e-accounts-replication-key"
+  Replication__IntervalSeconds: "2"
+  Auth__RecoverAdmin: "${HARPO_RECOVER_ADMIN:-}"
+
+services:
+  hq:
+    <<: *site
+    ports: ["${HARPO_HQ_PORT:-8087}:8080"]
+    environment:
+      <<: *env
+      Harpo__SiteId: "hq"
+      Replication__Peers__0__Name: "branch"
+      Replication__Peers__0__Url: "http://branch:8080"
+    volumes: ["hq:/data"]
+  branch:
+    <<: *site
+    ports: ["${HARPO_BRANCH_PORT:-8088}:8080"]
+    environment:
+      <<: *env
+      Harpo__SiteId: "branch"
+      Replication__Peers__0__Name: "hq"
+      Replication__Peers__0__Url: "http://hq:8080"
+    volumes: ["branch:/data"]
+
+volumes:
+  hq:
+  branch:

@@ -1,0 +1,332 @@
+@* The Accounts section of the Administration page: the local accounts of every site. *@
+@inject AccountService Accounts
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<section class="panel" id="accounts">
+    <h2>Accounts</h2>
+    <p class="muted">
+        The accounts kept in Harpo itself. A new one comes with a link its owner opens to choose a password;
+        nobody else ever needs to know it. Accounts are disabled rather than deleted, so that a name is
+        never given to someone else along with what belongs to it.
+    </p>
+
+    @if (_accounts is null)
+    {
+        <p class="muted">Loading…</p>
+    }
+    else
+    {
+        if (_older.Count > 0)
+        {
+            <div class="alert alert-warning older-sites">
+                <strong>@string.Join(", ", _older)</strong> @(_older.Count == 1 ? "runs" : "run") a version of Harpo without local
+                accounts. Upgrade @(_older.Count == 1 ? "it" : "them") before adding any here.
+            </div>
+        }
+        if (_accounts.Any(a => a.Clashes))
+        {
+            <div class="alert alert-error name-clash">
+                Two accounts have the same name, made on two sites before those had synced. Neither can sign in until
+                you remove one: check with the people first. What belongs to the name goes to the one you keep.
+            </div>
+        }
+
+        var matching = Matching;
+        var shown = Paging.Slice(matching, ref _page, PageSize);
+        <div class="accounts-toolbar">
+            @if (_accounts.Count > PageSize || _filter.Length > 0)
+            {
+                <input class="search list-filter accounts-filter" type="search" placeholder="Find an account by username or name…"
+                       aria-label="Filter the accounts shown" @bind="_filter" @bind:event="oninput" @bind:after="() => _page = 1" />
+            }
+            <button class="btn btn-primary btn-sm add-account" disabled="@(_older.Count > 0)" @onclick="OpenAdd">Add an account…</button>
+        </div>
+        @if (_accounts.Count == 0)
+        {
+            <p class="muted">None yet. One made here still works when the directory cannot be reached.</p>
+        }
+        else if (matching.Count == 0)
+        {
+            <p class="muted">No accounts match.</p>
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="accounts-table">
+                    <thead><tr><th>Account</th><th>Status</th><th>Added</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var account in shown)
+                        {
+                            <tr @key="account.Id">
+                                <td>
+                                    <span class="mono">@account.Username</span>
+                                    @if (account.DisplayName != account.Username)
+                                    {
+                                        <span class="muted"> · @account.DisplayName</span>
+                                    }
+                                    @if (account.IsSiteAdmin)
+                                    {
+                                        <span class="badge badge-admin">site admin</span>
+                                    }
+                                </td>
+                                <td>@Status(account)</td>
+                                <td class="muted" title="by @account.CreatedBy, @account.CreatedAtUtc.ToString("yyyy-MM-dd HH:mm") UTC">
+                                    @account.CreatedAtUtc.ToString("yyyy-MM-dd")
+                                </td>
+                                <td class="cell-actions">
+                                    @if (account.Clashes)
+                                    {
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Remove, account)">Remove…</button>
+                                    }
+                                    else
+                                    {
+                                        @if (!account.IsDisabled)
+                                        {
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Link, account)">@(account.HasPassword ? "Reset password…" : "New link…")</button>
+                                        }
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsSiteAdmin ? Change.Demote : Change.Promote, account)">
+                                            @(account.IsSiteAdmin ? "Remove as admin…" : "Make admin…")
+                                        </button>
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsDisabled ? Change.Enable : Change.Disable, account)">
+                                            @(account.IsDisabled ? "Enable…" : "Disable…")
+                                        </button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <Pager Page="_page" PageSize="PageSize" Total="matching.Count" Label="Pages of accounts"
+               OnPage="p => _page = p" ScrollTo="#accounts" />
+    }
+</section>
+
+<Modal Visible="_adding" Title="Add an account" OnClose="() => _adding = false" CloseOnBackdrop="false">
+    <form class="form-grid" @onsubmit="AddAsync">
+        <label class="field">
+            <span class="field-label">Username</span>
+            <input class="new-account-username" @bind="_newUsername" @bind:after="() => _inUse = null" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
+            <span class="field-help">Letters, digits, dots, hyphens and underscores. It cannot be changed later.</span>
+        </label>
+        <label class="field">
+            <span class="field-label">Name</span>
+            <input class="new-account-name" @bind="_newName" autocomplete="off" placeholder="e.g. Jo Smith" />
+        </label>
+        <label class="check-line">
+            <input type="checkbox" @bind="_newAdmin" /> Site administrator: manages accounts, groups and settings for everyone
+        </label>
+        @if (_inUse is not null)
+        {
+            <div class="alert alert-warning name-in-use" role="alert">@_inUse Only go on if it is the same person.</div>
+        }
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @onclick="() => _adding = false">Cancel</button>
+            <button type="submit" class="btn btn-primary" disabled="@_busy">@(_inUse is null ? "Add" : "It is the same person: add")</button>
+        </div>
+    </form>
+</Modal>
+
+<Modal Visible="_link is not null" Title="@($"Link for {_link?.Username}")" OnClose="CloseLink" CloseOnBackdrop="false">
+    @if (_link is { } link)
+    {
+        <div class="form-grid">
+            <p>
+                Send this to <strong>@link.Username</strong> yourself, some way that only they can read. Whoever opens it
+                can choose the password and sign in as them.
+            </p>
+            <div class="account-link-row">
+                <input class="mono account-link" readonly value="@Address(link)" aria-label="One-time link" />
+                <button type="button" class="btn btn-primary" @onclick="CopyAsync">@(_copied ? "Copied" : "Copy")</button>
+            </div>
+            <p class="muted small">
+                It works once, on this site only, until @link.ExpiresAtUtc.ToString("d MMMM 'at' HH:mm") UTC. It is not shown again;
+                making another one cancels it.
+            </p>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost" @onclick="CloseLink">Done</button>
+            </div>
+        </div>
+    }
+</Modal>
+
+<Modal Visible="_asked is not null" Title="@Question.Title" OnClose="() => _asked = null">
+    <div class="form-grid">
+        <p>@Question.Text</p>
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @onclick="() => _asked = null">Cancel</button>
+            <button type="button" class="btn @(Question.Danger ? "btn-danger" : "btn-primary") confirm-change" disabled="@_busy" @onclick="ApplyAsync">@Question.Button</button>
+        </div>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public UserContext User { get; set; } = default!;
+    /// <summary>After any change, so that the page can refresh its audit log.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private enum Change { Link, Promote, Demote, Disable, Enable, Remove }
+
+    private const int PageSize = 25;
+    private List<AccountSummary>? _accounts;
+    private IReadOnlyList<string> _older = [];
+    private string _filter = "";
+    private int _page = 1;
+
+    private bool _adding;
+    private string _newUsername = "";
+    private string _newName = "";
+    private bool _newAdmin;
+    private string? _inUse;
+
+    private NewAccountLink? _link;
+    private bool _copied;
+
+    private Change? _asked;
+    private AccountSummary? _account;
+    private string? _error;
+    private bool _busy;
+
+    private List<AccountSummary> Matching
+    {
+        get
+        {
+            var term = _filter.Trim();
+            return (_accounts ?? [])
+                .Where(a => term.Length == 0
+                    || a.Username.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || a.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(a => a.Clashes) // they need settling: never on a later page
+                .ToList();
+        }
+    }
+
+    private (string Title, string Text, string Button, bool Danger) Question
+    {
+        get
+        {
+            var name = _account?.Username ?? "";
+            return _asked switch
+            {
+                Change.Link when _account!.HasPassword => ($"Reset the password of {name}?",
+                    $"You get a link with which {name} can choose another password. The current one works until the link is used. "
+                    + $"{name} is told that you made it.", "Make a link", false),
+                Change.Link => ($"New link for {name}?", "The earlier link stops working.", "Make a link", false),
+                Change.Promote => ($"Make {name} a site admin?",
+                    "Site admins manage every account and group. They cannot open other people's personal vaults without taking them over, "
+                    + "which is recorded. " + SignedOut(name), "Make a site admin", false),
+                Change.Demote => ($"Remove {name} as a site admin?", SignedOut(name), "Remove as admin", true),
+                Change.Disable => ($"Disable {name}?",
+                    $"{name} is signed out everywhere and cannot sign in until you enable the account again. Their groups and personal vault stay as they are.",
+                    "Disable", true),
+                Change.Enable => ($"Enable {name}?", $"{name} can sign in again, with the password they had.", "Enable", false),
+                Change.Remove => ($"Remove this account named {name}?",
+                    $"The one that {_account!.CreatedBy} made on {_account.CreatedAtUtc:yyyy-MM-dd} at {_account.CreatedAtUtc:HH:mm} UTC"
+                    + $"{(_account.DisplayName != name ? $", for {_account.DisplayName}" : "")}. This cannot be undone.", "Remove", true),
+                _ => ("", "", "", false),
+            };
+        }
+    }
+
+    private static string SignedOut(string name) => $"{name} has to sign in again.";
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _accounts = await Accounts.GetAccountsAsync(User);
+        _older = Accounts.SitesWithoutAccounts;
+    }
+
+    private static RenderFragment Status(AccountSummary account) =>
+        account.Clashes ? @<span class="badge badge-error">name clash</span>
+        : account.IsDisabled ? @<span class="badge">disabled</span>
+        : account.HasPassword ? @<span class="badge badge-ok">active</span>
+        : account.LinkExpiresAtUtc is { } expires
+            ? @<span class="badge" title="The link expires @expires.ToString("yyyy-MM-dd HH:mm") UTC">no password yet</span>
+        : @<span class="badge badge-unverified" title="No link for it works on this site. Make a new one, unless one was made on another site.">no password, no link here</span>;
+
+    private void OpenAdd()
+    {
+        (_newUsername, _newName, _newAdmin, _inUse, _error) = ("", "", false, null, null);
+        _adding = true;
+    }
+
+    private Task AddAsync() => RunAsync(async () =>
+    {
+        try
+        {
+            _link = await Accounts.CreateAsync(User, _newUsername, _newName, _newAdmin, confirmNameInUse: _inUse is not null);
+            _adding = false;
+        }
+        catch (NameInUseException ex)
+        {
+            _inUse = ex.Message;
+        }
+    });
+
+    private void Ask(Change change, AccountSummary account)
+    {
+        (_asked, _account, _error) = (change, account, null);
+    }
+
+    private Task ApplyAsync() => RunAsync(async () =>
+    {
+        var id = _account!.Id;
+        switch (_asked)
+        {
+            case Change.Link:
+                _link = await Accounts.CreateLinkAsync(User, id);
+                break;
+            case Change.Promote or Change.Demote:
+                await Accounts.SetSiteAdminAsync(User, id, _asked == Change.Promote);
+                break;
+            case Change.Disable or Change.Enable:
+                await Accounts.SetDisabledAsync(User, id, _asked == Change.Disable);
+                break;
+            case Change.Remove:
+                await Accounts.RemoveClashingAsync(User, id);
+                break;
+        }
+        _asked = null;
+    });
+
+    private async Task RunAsync(Func<Task> change)
+    {
+        if (_busy)
+        {
+            return;
+        }
+        (_busy, _error, _copied) = (true, null, false);
+        try
+        {
+            await change();
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is VaultValidationException or VaultAccessDeniedException or VaultNotFoundException)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private string Address(NewAccountLink link) => Navigation.ToAbsoluteUri("/" + link.Path).ToString();
+
+    private async Task CopyAsync() => _copied = await JS.InvokeAsync<bool>("harpoCopy", Address(_link!), 0);
+
+    private void CloseLink() => _link = null;
+}
