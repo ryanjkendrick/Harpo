@@ -17,12 +17,13 @@ public static class ReplicationEndpoints
     {
         var group = app.MapGroup("/api/replication").AllowAnonymous();
 
-        group.MapPost("/pull", async (PullRequest request, ReplicationEngine engine, IOptions<ReplicationOptions> options, HttpContext http, CancellationToken ct) =>
+        group.MapPost("/pull", async (PullRequest request, ReplicationEngine engine, ReplicationStatusTracker tracker, IOptions<ReplicationOptions> options, HttpContext http, CancellationToken ct) =>
         {
             if (!IsAuthorized(http, options.Value))
             {
                 return DenyResult(options.Value);
             }
+            tracker.NoteSite(request.SiteId, request.AccountVector is not null);
             var response = await engine.BuildResponseAsync(request, ct);
             return Results.Ok(response);
         });
