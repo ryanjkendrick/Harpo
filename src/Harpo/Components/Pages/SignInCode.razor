@@ -24,14 +24,14 @@
             <div class="alert alert-error" role="alert">@_error</div>
         }
         <RecoveryCodes Codes="_recovery" />
-        <a class="btn btn-primary btn-block" href="@(_error is null ? Login.SafeReturnUrl(ReturnUrl) : "/login")">I have saved them</a>
+        <a class="btn btn-primary btn-block" href="@Here("saved=true")" data-enhance-nav="false">I have saved them</a>
     }
     else if (_pending is null)
     {
         <div class="alert alert-error" role="alert">@(_error ?? "That took too long. Sign in again.")</div>
         <a class="btn btn-primary btn-block" href="/login">Back to sign-in</a>
         @* Never shown: a code sent too late needs a form of this name here, or the answer is a bare error page. *@
-        <form method="post" hidden @onsubmit="() => { }" @formname="code"></form>
+        <form method="post" hidden @onsubmit="HandleAsync" @formname="code"></form>
     }
     else
     {
@@ -75,6 +75,9 @@
     [SupplyParameterFromQuery]
     private string? ReturnUrl { get; set; }
 
+    [SupplyParameterFromQuery]
+    private bool Saved { get; set; }
+
     private PendingSignIn? _pending;
     private string? _error;
     private IReadOnlyList<string>? _recovery;
@@ -88,39 +91,65 @@
         MaxAge = SignInService.PendingSetupLifetime, IsEssential = true,
     };
 
+    private string? PendingId => HttpContext?.Request.Cookies[CookieName];
+
+    private string Here(string query = "") => "/login/code?"
+        + (string.IsNullOrEmpty(ReturnUrl) ? query : $"ReturnUrl={Uri.EscapeDataString(ReturnUrl)}&{query}");
+
     protected override void OnInitialized()
     {
         Model ??= new CodeModel();
-        if (HttpContext?.User.Identity?.IsAuthenticated == true)
+        if (HttpContext is not { } http)
         {
+            return;
+        }
+        if (Saved)
+        {
+            SignIn.Forget(PendingId);
+            http.Response.Cookies.Delete(CookieName, Options(http));
             Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
             return;
         }
-        _pending = SignIn.FindPending(HttpContext?.Request.Cookies[CookieName]);
+        if (HttpMethods.IsGet(http.Request.Method))
+        {
+            if (SignIn.FindRecoveryCodes(PendingId) is { } done)
+            {
+                (_recovery, _error) = (done.RecoveryCodes, done.Error);
+                return;
+            }
+            if (http.User.Identity?.IsAuthenticated == true)
+            {
+                Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+                return;
+            }
+        }
+        _pending = SignIn.FindPending(PendingId);
     }
 
     private async Task HandleAsync()
     {
-        if (HttpContext is null || _pending is null)
+        if (HttpContext is null)
         {
-            return; // Only reachable during static server-side rendering, with the form shown.
+            return; // Only reachable during static server-side rendering.
         }
-        var outcome = _pending.MustSetUp
-            ? await SignIn.WithSetupAsync(_pending.Id, Model!.Code, HttpContext.RequestAborted)
-            : await SignIn.WithCodeAsync(_pending.Id, Model!.Code, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
+        // Also for a sign-in that is over: the second click of a double click gets the answer to the first.
+        var outcome = await SignIn.WithCodeAsync(
+            PendingId, Model!.Code, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
         _error = outcome.Error;
-        _recovery = outcome.RecoveryCodes;
-        _pending = SignIn.FindPending(_pending.Id);
+        _pending = SignIn.FindPending(PendingId);
         Model = new CodeModel();
-        if (outcome.Principal is null)
+        if (outcome.Principal is { } principal)
         {
-            return;
+            await HttpContext.SignInAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
         }
-        HttpContext.Response.Cookies.Delete(CookieName, Options(HttpContext));
-        await HttpContext.SignInAsync(
-            CookieAuthenticationDefaults.AuthenticationScheme, outcome.Principal, new AuthenticationProperties { IsPersistent = false });
-        if (_recovery is null)
+        if (outcome.RecoveryCodes is not null)
         {
+            Navigation.NavigateTo(Here()); // a page that can be loaded again, unlike the answer to a form
+        }
+        else if (outcome.Principal is not null)
+        {
+            HttpContext.Response.Cookies.Delete(CookieName, Options(HttpContext));
             Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
         }
     }

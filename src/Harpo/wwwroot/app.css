@@ -315,7 +315,6 @@ input:focus, select:focus, textarea:focus {
 .sign-in-code .recovery-codes { margin: 0; text-align: center; }
 .codes-reminder { margin-bottom: 1rem; }
 .codes-form { margin-top: 1rem; }
-.codes-buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
 
 /* ---------- vault ---------- */
 

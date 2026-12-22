@@ -1,6 +1,7 @@
 @* Tells people that a site admin made a link with which someone could sign in as
-   them. Drawn with every page until they say they have read it on their account page. *@
+   them, or removed their one-time codes. Drawn with every page until they say they have read it on their account page. *@
 @inject AccountService Accounts
+@inject SecondFactorService Codes
 
 @if (_notice is { } notice)
 {
@@ -11,21 +12,32 @@
     </div>
 }
 
+@if (_removal is { } removal)
+{
+    <div class="alert alert-warning reset-notice codes-removed-notice" role="status">
+        <strong>@removal.By</strong> removed your one-time codes on @removal.AtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC.
+        If you did not ask for that, find out why. <a href="/account">See your account</a>
+    </div>
+}
+
 @code {
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private AccountNotice? _notice;
     private int _more;
+    private CodesRemoved? _removal;
 
     protected override async Task OnInitializedAsync()
     {
-        if (!Accounts.Enabled || AuthState is null || (await AuthState).User is not { Identity.IsAuthenticated: true } user)
+        if (AuthState is null || (await AuthState).User is not { Identity.IsAuthenticated: true } user)
         {
             return;
         }
         try
         {
-            var unread = (await Accounts.GetMineAsync(UserContext.FromPrincipal(user)))?.Unread.ToList() ?? [];
+            var me = UserContext.FromPrincipal(user);
+            _removal = await Codes.GetRemovalAsync(me) is { Read: false } removal ? removal : null;
+            var unread = Accounts.Enabled ? (await Accounts.GetMineAsync(me))?.Unread.ToList() ?? [] : [];
             (_notice, _more) = (unread.FirstOrDefault(), unread.Count - 1);
         }
         catch (VaultAccessDeniedException)

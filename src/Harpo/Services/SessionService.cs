@@ -154,15 +154,15 @@ public sealed class SessionService
         return session.Id;
     }
 
-    /// <summary>Whether <see cref="CreateAsync"/> would refuse this at the moment.</summary>
-    public async Task<bool> WouldRefuseAsync(AuthResult result, CancellationToken ct = default)
+    /// <summary>Why <see cref="CreateAsync"/> would refuse this at the moment; null if it would not.</summary>
+    public async Task<string?> WhyRefusedAsync(AuthResult result, CancellationToken ct = default)
     {
         var session = new UserSession
         {
             Username = result.Username.ToLowerInvariant(), IsSiteAdmin = result.IsSiteAdmin, CredentialStamp = result.CredentialStamp,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault()) is not null;
+        return OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault());
     }
 
     /// <summary>
@@ -224,6 +224,13 @@ public sealed class SessionService
         var normalized = username.Trim().ToLowerInvariant();
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         return await db.UserSessions.Where(s => s.Username == normalized).ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>Ends every session of someone, on this site, but the one they are using.</summary>
+    public async Task EndOthersAsync(UserContext user, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        await db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId).ExecuteDeleteAsync(ct);
     }
 
     /// <summary>

@@ -90,6 +90,21 @@ function appCode(key, at = Date.now()) {
 }
 const keyOn = (page) => page.evaluate(() => document.querySelector(".code-key").textContent);
 
+// Two clicks on a slow connection: the browser shows only the answer to the second.
+async function submitTwice(page, form, fields) {
+    for (const [name, value] of Object.entries(fields)) {
+        await setValue(page, `input[name="${name}"]`, value);
+    }
+    await page.emulateNetworkConditions({ download: 1e6, upload: 1e6, latency: 400 });
+    await page.evaluate((sel) => {
+        document.querySelector(sel).requestSubmit();
+        setTimeout(() => document.querySelector(sel).requestSubmit(), 200);
+    }, form);
+    await sleep(3000);
+    await page.emulateNetworkConditions(null);
+}
+const recoveryOn = async (page) => (await page.evaluate(() => document.querySelector(".recovery-codes")?.textContent ?? "")).trim().split("\n");
+
 const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
 const at = (page) => new URL(page.url()).pathname;
 const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png") });
@@ -275,20 +290,30 @@ async function takeLink(page) {
         const key = await keyOn(bob);
         const oldTab = await bob.browserContext().newPage();
         await oldTab.goto(`${HQ}/account/codes`, { waitUntil: "networkidle2" });
+        await bob.bringToFront(); // a tab behind another cannot be photographed on Linux
         check("the page to set codes up draws a QR code and gives the key", /^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/.test(key)
             && await bob.evaluate(() => document.querySelector(".qr").getBoundingClientRect().width === 200), key.length + " characters");
         await shot(bob, "codes-set-up");
-        await submit(bob, "#set-up form", { "SetUp.Code": "000000" });
+        await submit(bob, "#set-up form", { "SetUp.Code": "000000", "SetUp.Password": FOURTH });
         check("a wrong code turns nothing on, and the key stays", (await text(bob)).includes("That is not the code") && await keyOn(bob) === key, await text(bob));
-        await submit(bob, "#set-up form", { "SetUp.Code": appCode(key) });
-        const saved = (await bob.evaluate(() => document.querySelector(".recovery-codes")?.textContent ?? "")).trim().split("\n");
-        check("a right one does, and shows ten recovery codes", saved.length === 10 && saved.every((c) => /^([2-9A-Z]{5}-){2}[2-9A-Z]{5}$/.test(c)), await text(bob));
+        await submit(bob, "#set-up form", { "SetUp.Code": appCode(key), "SetUp.Password": FIRST });
+        check("nor does a right one with a wrong password", (await text(bob)).includes("That is not your password") && await keyOn(bob) === key, await text(bob));
+        await submitTwice(bob, "#set-up form", { "SetUp.Code": appCode(key), "SetUp.Password": FOURTH });
+        const saved = await recoveryOn(bob);
+        check("both right do, and a double click still shows the ten recovery codes", saved.length === 10 && saved.every((c) => /^([2-9A-Z]{5}-){2}[2-9A-Z]{5}$/.test(c)), await text(bob));
         await shot(bob, "codes-recovery");
+        await bob.reload({ waitUntil: "networkidle2" });
+        check("which a reload shows again, until they are saved", (await recoveryOn(bob)).join() === saved.join());
+        await Promise.all([bob.waitForNavigation({ waitUntil: "networkidle2" }), bob.evaluate(() => document.querySelector('a[href*="saved=true"]').click())]);
+        check("which leads back to the account page", at(bob) === "/account", bob.url());
+        await bob.goto(`${HQ}/account/codes?made=true`, { waitUntil: "networkidle2" });
+        check("and not after that", !(await bob.$(".recovery-codes")) && !!(await bob.$("#manage")), await text(bob));
         await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
         check("the account page says so", (await text(bob, "#codes")).includes("10 recovery codes are left"), await text(bob, "#codes"));
         await shot(bob, "account-codes");
-        await submit(oldTab, "#set-up form", { "SetUp.Code": "000000" });
-        check("a page that is out of date does nothing and says why", (await text(oldTab)).includes("Nothing was done") && !!(await oldTab.$("#manage")), await text(oldTab));
+        await submit(oldTab, "#set-up form", { "SetUp.Code": "000000", "SetUp.Password": FOURTH });
+        check("a page that is out of date does nothing and says why", (await text(oldTab)).includes("This page was out of date") && !!(await oldTab.$("#manage")), await text(oldTab));
+        await oldTab.close();
         await bob.goto(`${HQ}/account/codes`, { waitUntil: "networkidle2" });
         await shot(bob, "codes-manage");
 
@@ -322,6 +347,13 @@ async function takeLink(page) {
         await until("the row to go", async () => !(await ada.$(".codes-table")), 5000).catch(() => { });
         const again = await visitor();
         check("once a site admin has removed them the password is enough", await signIn(again, HQ, "bob", FOURTH), await text(again));
+        check("and they are told who did that", (await text(again, ".codes-removed-notice")).startsWith("ada removed your one-time codes"), await text(again));
+        await shot(again, "codes-removed-notice");
+        await again.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
+        await shot(again, "codes-removed-account");
+        await submitTwice(again, ".codes-removed form", {});
+        check("until they have read it, though their account page goes on saying so", at(again) === "/account" && !(await again.$(".codes-removed-notice"))
+            && (await text(again, ".codes-removed")).startsWith("ada removed"), await text(again));
 
         await openAccounts(ada, HQ);
         await bob.goto(`${HQ}/`, { waitUntil: "networkidle2" }); // a page that is open, unlike the plain forms
@@ -363,13 +395,18 @@ async function takeLink(page) {
         check("where codes are required, the way in leads through setting them up", at(ada) === "/login/code" && (await text(ada, "h1")) === "Set up one-time codes", ada.url());
         await shot(ada, "codes-required");
         const adasKey = await keyOn(ada);
-        await submit(ada, "form", { Code: appCode(adasKey) });
-        check("which shows the recovery codes and signs in", (await text(ada)).includes("One-time codes are on") && !!(await ada.$(".recovery-codes")), await text(ada));
+        await submitTwice(ada, "form", { "Model.Code": appCode(adasKey) });
+        const adas = await recoveryOn(ada);
+        check("which shows the recovery codes and signs in", (await text(ada)).includes("One-time codes are on") && adas.length === 10, await text(ada));
+        await ada.reload({ waitUntil: "networkidle2" });
+        check("again after a reload", (await recoveryOn(ada)).join() === adas.join(), await text(ada));
         await shot(ada, "codes-required-done");
+        await Promise.all([ada.waitForNavigation({ waitUntil: "networkidle2" }), ada.evaluate(() => document.querySelector('a[href*="saved=true"]').click())]);
+        check("and then lets them in", at(ada) === "/", ada.url());
         await ada.goto(`${HQ}/admin`, { waitUntil: "networkidle2" });
         check("as a site admin", at(ada) === "/admin", ada.url());
         const secrets = compose(["logs"]);
-        check("no key or recovery code is in a server log", [key, adasKey, key.replace(/ /g, ""), adasKey.replace(/ /g, ""), ...saved].every((s) => !secrets.includes(s)));
+        check("no key or recovery code is in a server log", [key, adasKey, key.replace(/ /g, ""), adasKey.replace(/ /g, ""), ...saved, ...adas].every((s) => !secrets.includes(s)));
 
         check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
         const lines = compose(["logs", "--no-log-prefix"]).split("\n");

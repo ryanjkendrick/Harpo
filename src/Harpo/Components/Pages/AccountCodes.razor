@@ -1,6 +1,7 @@
 @page "/account/codes"
 @attribute [Authorize]
 @inject SecondFactorService Codes
+@inject NavigationManager Navigation
 
 <PageTitle>One-time codes · Harpo</PageTitle>
 
@@ -8,20 +9,20 @@
     <h1>One-time codes</h1>
     @if (_changedMeanwhile)
     {
-        <div class="alert alert-warning" role="status">Nothing was done: your codes were changed in another tab or browser meanwhile. This is how they are now.</div>
+        <div class="alert alert-warning" role="status">This page was out of date, so nothing more was done. This is how your codes are now.</div>
     }
-    @foreach (var name in _shown is null ? [] : new[] { "set-up", "manage" }.Where(f => f != _shown))
+    @foreach (var name in _shown is null ? [] : new[] { "set-up", "renew", "turn-off" }.Except(_shown))
     {
         @* Never shown: a form sent from a page that is out of date needs one of its name here, or the answer is a bare error page. *@
-        <form method="post" hidden @onsubmit="() => _changedMeanwhile = true" @formname="@name"></form>
+        <form method="post" hidden @onsubmit="() => OutOfDateAsync(name)" @formname="@name"></form>
     }
 
     @if (_recovery is not null)
     {
         <section class="panel">
-            <h2>@_done</h2>
+            <h2>Your recovery codes</h2>
             <RecoveryCodes Codes="_recovery" />
-            <p><a class="btn btn-primary" href="/account">I have saved them</a></p>
+            <p><a class="btn btn-primary" href="/account/codes?saved=true" data-enhance-nav="false">I have saved them</a></p>
         </section>
     }
     else if (_mine is null || Move)
@@ -55,6 +56,14 @@
                             <InputText @bind-Value="SetUp!.Current" autocomplete="off" spellcheck="false" required />
                         </label>
                     }
+                    else
+                    {
+                        <label class="field">
+                            <span class="field-label">Your password</span>
+                            <InputText @bind-Value="SetUp!.Password" type="password" autocomplete="current-password" required />
+                        </label>
+                    }
+                    <p class="muted small">Anywhere else you are signed in to this site, you will no longer be.</p>
                     <div>
                         <button type="submit" class="btn btn-primary">@(_mine is null ? "Turn on" : "Move")</button>
                         <a class="btn btn-ghost" href="@(_mine is null ? "/account" : "/account/codes")">Cancel</a>
@@ -72,26 +81,34 @@
                 @(_mine.RecoveryCodesLeft == 1 ? "1 recovery code" : $"{_mine.RecoveryCodesLeft} recovery codes") left.
             </p>
             <p><a class="btn btn-ghost" href="/account/codes?move=true">Move to another app or phone…</a></p>
-            <EditForm Model="Manage" OnValidSubmit="ManageAsync" FormName="manage" class="form-grid account-form codes-form">
-                @if (_error is not null)
-                {
-                    <div class="alert alert-error" role="alert">@_error</div>
-                }
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <h3>New recovery codes</h3>
+            <EditForm Model="Renew" OnValidSubmit="RenewAsync" FormName="renew" class="form-grid account-form">
                 <label class="field">
                     <span class="field-label">Code from your app, or a recovery code</span>
-                    <InputText @bind-Value="Manage!.Code" autocomplete="one-time-code" spellcheck="false" required />
+                    <InputText @bind-Value="Renew!.Code" autocomplete="off" spellcheck="false" required />
+                    <span class="field-help">The recovery codes you have now stop working.</span>
                 </label>
-                <div class="codes-buttons">
-                    <button type="submit" class="btn btn-primary renew-recovery" name="Manage.Action" value="renew">Make new recovery codes</button>
-                    @if (Codes.Policy != SecondFactorPolicy.Required)
-                    {
-                        <button type="submit" class="btn btn-danger turn-off" name="Manage.Action" value="off">Turn off one-time codes</button>
-                    }
-                </div>
-                <p class="muted small">
-                    New recovery codes replace the old ones.@(Codes.Policy == SecondFactorPolicy.Required ? " Everybody signs in with a code on this site, so they cannot be turned off." : "")
-                </p>
+                <div><button type="submit" class="btn btn-primary">Make new recovery codes</button></div>
             </EditForm>
+            @if (Codes.Policy == SecondFactorPolicy.Required)
+            {
+                <p class="muted small codes-form">Everybody signs in with a code on this site, so yours cannot be turned off.</p>
+            }
+            else
+            {
+                <h3 class="codes-form">Turn off</h3>
+                <EditForm Model="TurnOff" OnValidSubmit="TurnOffAsync" FormName="turn-off" class="form-grid account-form">
+                    <label class="field">
+                        <span class="field-label">Code from your app, or a recovery code</span>
+                        <InputText @bind-Value="TurnOff!.Code" autocomplete="off" spellcheck="false" required />
+                    </label>
+                    <div><button type="submit" class="btn btn-danger">Turn off one-time codes</button></div>
+                </EditForm>
+            }
         </section>
     }
 </div>
@@ -100,16 +117,21 @@
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
     [CascadingParameter] public HttpContext? HttpContext { get; set; }
     [SupplyParameterFromForm(FormName = "set-up")] private SetUpModel? SetUp { get; set; }
-    [SupplyParameterFromForm(FormName = "manage")] private ManageModel? Manage { get; set; }
+    [SupplyParameterFromForm(FormName = "renew")] private CodeModel? Renew { get; set; }
+    [SupplyParameterFromForm(FormName = "turn-off")] private CodeModel? TurnOff { get; set; }
     [SupplyParameterFromQuery] private bool Move { get; set; }
+    /// <summary>To the recovery codes just made: a page that can be loaded again, unlike the answer to a form.</summary>
+    [SupplyParameterFromQuery] private bool Made { get; set; }
+    [SupplyParameterFromQuery] private bool Saved { get; set; }
+
+    private const string MadePage = "/account/codes?made=true";
 
     private UserContext? _user;
     private SecondFactorSummary? _mine;
     private IReadOnlyList<string>? _recovery;
-    private string _done = "";
     private string? _error;
     private bool _wasTurnedOff;
-    private string? _shown; // the form on the page as it loads; null until that is known
+    private string[]? _shown; // the forms on the page as it loads; null until that is known
     private bool _changedMeanwhile;
 
     private string? Address => LoginThrottle.NormalizeAddress(HttpContext?.Connection.RemoteIpAddress);
@@ -117,38 +139,52 @@
     protected override async Task OnInitializedAsync()
     {
         SetUp ??= new SetUpModel();
-        Manage ??= new ManageModel();
+        Renew ??= new CodeModel();
+        TurnOff ??= new CodeModel();
         _user = UserContext.FromPrincipal((await AuthState).User);
+        if (Saved)
+        {
+            Codes.ForgetFresh(_user);
+            Navigation.NavigateTo("/account");
+            return;
+        }
         _mine = await Codes.GetMineAsync(_user);
-        _shown = _mine is not null && !Move ? "manage" : Codes.Policy == SecondFactorPolicy.Off ? "" : "set-up";
+        _recovery = Made ? await Codes.FindFreshAsync(_user) : null;
+        _shown = _recovery is not null ? []
+            : _mine is not null && !Move ? (Codes.Policy == SecondFactorPolicy.Required ? ["renew"] : ["renew", "turn-off"])
+            : Codes.Policy == SecondFactorPolicy.Off ? [] : ["set-up"];
     }
 
-    private async Task SetUpAsync()
+    private Task SetUpAsync() => TryAsync(async () =>
     {
-        await TryAsync(async () =>
-        {
-            _recovery = await Codes.ConfirmSetupAsync(_user!, SetUp!.Code, SetUp.Current, Address);
-            _done = "One-time codes are on";
-        });
-        SetUp = new SetUpModel();
-    }
+        await Codes.ConfirmSetupAsync(_user!, SetUp!.Code, _mine is null ? SetUp.Password : SetUp.Current, Address);
+        Navigation.NavigateTo(MadePage);
+    });
 
-    private async Task ManageAsync()
+    private Task RenewAsync() => TryAsync(async () =>
     {
-        await TryAsync(async () =>
+        await Codes.RenewRecoveryCodesAsync(_user!, Renew!.Code, Address);
+        Navigation.NavigateTo(MadePage);
+    });
+
+    private Task TurnOffAsync() => TryAsync(async () =>
+    {
+        await Codes.TurnOffAsync(_user!, TurnOff!.Code, Address);
+        _wasTurnedOff = true;
+    });
+
+    /// <summary>A form that the page no longer has: a double click, whose first click has done it, or another tab.</summary>
+    private async Task OutOfDateAsync(string form)
+    {
+        var code = form == "set-up" ? SetUp!.Code : Renew!.Code;
+        if (form != "turn-off" && await Codes.FindFreshAsync(_user!, form, code) is not null)
         {
-            if (Manage!.Action == "off")
-            {
-                await Codes.TurnOffAsync(_user!, Manage.Code, Address);
-                _wasTurnedOff = true;
-            }
-            else
-            {
-                _recovery = await Codes.RenewRecoveryCodesAsync(_user!, Manage.Code, Address);
-                _done = "Your new recovery codes";
-            }
-        });
-        Manage = new ManageModel();
+            Navigation.NavigateTo(MadePage);
+        }
+        else
+        {
+            _changedMeanwhile = true;
+        }
     }
 
     private async Task TryAsync(Func<Task> action)
@@ -161,6 +197,7 @@
         {
             _error = ex.Message;
         }
+        (SetUp, Renew, TurnOff) = (new SetUpModel(), new CodeModel(), new CodeModel()); // nothing typed is sent back
         _mine = await Codes.GetMineAsync(_user!);
     }
 
@@ -168,11 +205,11 @@
     {
         public string Code { get; set; } = "";
         public string Current { get; set; } = "";
+        public string Password { get; set; } = "";
     }
 
-    public sealed class ManageModel
+    public sealed class CodeModel
     {
         public string Code { get; set; } = "";
-        public string Action { get; set; } = "";
     }
 }

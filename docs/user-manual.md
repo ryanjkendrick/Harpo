@@ -67,7 +67,7 @@ A few things to know:
 - **One-time codes** make your password useless to anybody who finds it out:
   signing in then also takes the six digits an authenticator app on your phone
   shows. Click your name at the top right, then **Set up one-time codes**, scan
-  the picture with the app and enter the code it shows. Harpo then shows ten
+  the picture with the app and enter the code it shows, with your password. Harpo then shows ten
   **recovery codes**, once: print them or write them down, since each lets you in
   once if the phone is lost. If both are gone, ask a site administrator. Your
   organisation may require codes; Harpo then leads you through this when you sign

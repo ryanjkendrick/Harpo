@@ -24,6 +24,8 @@ public sealed record LoginBlock(string Kind, TimeSpan Duration)
 {
     public const string Account = "account";
     public const string Address = "address";
+    /// <summary>For wrong one-time codes, which are counted on their own; see SecondFactorService.</summary>
+    public const string Codes = "one-time codes";
 }
 
 /// <summary>

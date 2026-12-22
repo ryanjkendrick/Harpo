@@ -31,6 +31,9 @@ public sealed class SignInService
     /// <summary>Setting codes up takes longer: an app may have to be installed first.</summary>
     public static readonly TimeSpan PendingSetupLifetime = SecondFactorService.SetupLifetime;
 
+    /// <summary>How long after a sign-in the same form, sent again, gets the same answer.</summary>
+    private static readonly TimeSpan RepeatLifetime = TimeSpan.FromMinutes(1);
+
     private const int MaxPendingPerPerson = 5;
 
     private const string Expired = "That took too long. Sign in again.";
@@ -44,7 +47,20 @@ public sealed class SignInService
     private readonly ILogger<SignInService> _logger;
 
     // In memory: a restart only means starting the sign-in again. Under its own lock.
-    private readonly Dictionary<string, PendingSignIn> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Step> _pending = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A pending sign-in, and for a while after it succeeded how it went: a browser
+    /// shows only the answer to the second click of a double click, which must be the
+    /// same as to the first.
+    /// </summary>
+    private sealed class Step(PendingSignIn info)
+    {
+        public PendingSignIn Info { get; } = info;
+        public DateTimeOffset Expires { get; set; } = info.Expires;
+        public SemaphoreSlim Turn { get; } = new(1);
+        public (string Code, SignInOutcome Outcome)? Done { get; set; }
+    }
 
     public SignInService(
         IAuthenticator authenticator, LoginThrottle throttle, SessionService sessions,
@@ -98,6 +114,11 @@ public sealed class SignInService
     {
         if (_codes.Policy != SecondFactorPolicy.Off)
         {
+            // Before anything is asked of them: it may be somebody else's code, or codes set up in vain.
+            if (await _sessions.WhyRefusedAsync(result, CancellationToken.None) is { } reason)
+            {
+                return await RefuseAsync(result, reason);
+            }
             var has = await _codes.HasAsync(result.Username, CancellationToken.None);
             if (has || _codes.Policy == SecondFactorPolicy.Required)
             {
@@ -110,21 +131,73 @@ public sealed class SignInService
     }
 
     /// <summary>The sign-in behind the id in the browser's cookie; null once it is over or took too long.</summary>
-    public PendingSignIn? FindPending(string? id)
+    public PendingSignIn? FindPending(string? id) => Find(id) is { Done: null } step ? step.Info : null;
+
+    /// <summary>How a sign-in ended that made recovery codes, for a few minutes: the page that shows them may be loaded again.</summary>
+    public SignInOutcome? FindRecoveryCodes(string? id) =>
+        Find(id)?.Done?.Outcome is { RecoveryCodes: not null } outcome ? outcome : null;
+
+    /// <summary>The recovery codes have been saved.</summary>
+    public void Forget(string? id)
     {
         lock (_pending)
         {
-            return id is not null && _pending.TryGetValue(id, out var pending) && pending.Expires > _time.GetUtcNow() ? pending : null;
+            _pending.Remove(id ?? "");
         }
     }
 
-    /// <summary>The second step: a code from the app, or a recovery code.</summary>
+    private Step? Find(string? id)
+    {
+        lock (_pending)
+        {
+            return id is not null && _pending.TryGetValue(id, out var step) && step.Expires > _time.GetUtcNow() ? step : null;
+        }
+    }
+
+    /// <summary>
+    /// The second step: a code from the app or a recovery code or, where codes are
+    /// required and this person has none, the first code from the app just set up.
+    /// </summary>
     public async Task<SignInOutcome> WithCodeAsync(string? pendingId, string code, IPAddress? remoteAddress, CancellationToken requestAborted)
     {
-        if (FindPending(pendingId) is not { MustSetUp: false } pending)
+        if (Find(pendingId) is not { } step)
         {
             return SignInOutcome.Refused(Expired);
         }
+        await step.Turn.WaitAsync(requestAborted);
+        try
+        {
+            if (step.Done is { } done)
+            {
+                return done.Code == code ? done.Outcome : SignInOutcome.Refused(Expired);
+            }
+            var pending = step.Info;
+            if (await _sessions.WhyRefusedAsync(pending.Result, requestAborted) is { } reason)
+            {
+                // The password was reset or the account disabled since. Setting codes up now
+                // would lock out the person that was done for.
+                Forget(pending.Id);
+                return await RefuseAsync(pending.Result, reason);
+            }
+            var outcome = pending.MustSetUp
+                ? await SetUpAsync(pending, code, requestAborted)
+                : await CheckCodeAsync(pending, code, remoteAddress, requestAborted);
+            if (outcome.Principal is not null || outcome.RecoveryCodes is not null)
+            {
+                step.Done = (code, outcome);
+                step.Expires = _time.GetUtcNow() + (outcome.RecoveryCodes is null ? RepeatLifetime : SecondFactorService.ShownAgainFor);
+            }
+            return outcome;
+        }
+        finally
+        {
+            step.Turn.Release();
+        }
+    }
+
+    private async Task<SignInOutcome> CheckCodeAsync(
+        PendingSignIn pending, string code, IPAddress? remoteAddress, CancellationToken requestAborted)
+    {
         var username = pending.Result.Username;
         var address = LoginThrottle.NormalizeAddress(remoteAddress);
         using var attempt = await _throttle.BeginAsync(username, address, requestAborted);
@@ -132,39 +205,23 @@ public sealed class SignInService
         {
             return SignInOutcome.Refused(TooManyAttempts(attempt.Gate));
         }
-        var used = await _codes.UseCodeAsync(username, code, CancellationToken.None);
-        if (used == CodeResult.Wrong)
+        var check = await _codes.UseCodeAsync(username, code, CancellationToken.None);
+        if (check.Result == CodeResult.Wrong)
         {
             var blocks = _throttle.RecordFailure(username, address);
-            await _audit.WrongCodeAsync(username, address, blocks);
+            await _audit.WrongCodeAsync(username, address,
+                check.Wait > TimeSpan.Zero ? [.. blocks, new LoginBlock(LoginBlock.Codes, check.Wait)] : blocks);
         }
-        if (used == CodeResult.NotSetUp)
+        if (check.Result == CodeResult.NotSetUp)
         {
-            Forget(pending);
+            Forget(pending.Id);
         }
-        if (SecondFactorService.Explain(used) is { } problem)
-        {
-            return SignInOutcome.Refused(problem);
-        }
-        return !Forget(pending)
-            ? SignInOutcome.Refused(Expired) // finished in another tab meanwhile
-            : await FinishAsync(pending.Result, pending.Typed, used == CodeResult.Recovery ? "with a recovery code" : "with a one-time code");
+        return check.Problem is { } problem ? SignInOutcome.Refused(problem)
+            : await FinishAsync(pending.Result, pending.Typed, check.Result == CodeResult.Recovery ? "with a recovery code" : "with a one-time code");
     }
 
-    /// <summary>The second step where codes are required and this person has none: the first code from the app just set up.</summary>
-    public async Task<SignInOutcome> WithSetupAsync(string? pendingId, string code, CancellationToken requestAborted)
+    private async Task<SignInOutcome> SetUpAsync(PendingSignIn pending, string code, CancellationToken requestAborted)
     {
-        if (FindPending(pendingId) is not { MustSetUp: true } pending)
-        {
-            return SignInOutcome.Refused(Expired);
-        }
-        if (await _sessions.WouldRefuseAsync(pending.Result, requestAborted))
-        {
-            // The password was reset or the account disabled since. Setting codes up now
-            // would lock out the person that was done for.
-            Forget(pending);
-            return SignInOutcome.Refused("Your account was changed just now. Sign in again.");
-        }
         IReadOnlyList<string> recovery;
         try
         {
@@ -174,10 +231,8 @@ public sealed class SignInService
         {
             return SignInOutcome.Refused(ex.Message);
         }
-        Forget(pending);
-        var outcome = await FinishAsync(pending.Result, pending.Typed, "with a one-time code");
         // Even if the sign-in is refused at the last moment: the codes are on now.
-        return outcome with { RecoveryCodes = recovery };
+        return await FinishAsync(pending.Result, pending.Typed, "with a one-time code") with { RecoveryCodes = recovery };
     }
 
     private PendingSignIn AddPending(AuthResult result, string typed, bool mustSetUp)
@@ -189,56 +244,55 @@ public sealed class SignInService
         lock (_pending)
         {
             var over = _pending.Values.Where(p => p.Expires <= now)
-                .Concat(_pending.Values.Where(p => p.Result.Username == result.Username).OrderByDescending(p => p.Expires).Skip(MaxPendingPerPerson - 1))
-                .Select(p => p.Id).ToList();
+                .Concat(_pending.Values.Where(p => p.Done is null && p.Info.Result.Username == result.Username)
+                    .OrderByDescending(p => p.Expires).Skip(MaxPendingPerPerson - 1))
+                .Select(p => p.Info.Id).ToList();
             over.ForEach(id => _pending.Remove(id));
-            _pending.Add(pending.Id, pending);
+            _pending.Add(pending.Id, new Step(pending));
         }
         return pending;
-    }
-
-    private bool Forget(PendingSignIn pending)
-    {
-        lock (_pending)
-        {
-            return _pending.Remove(pending.Id);
-        }
     }
 
     private async Task<SignInOutcome> FinishAsync(AuthResult result, string typed, string detail)
     {
         try
         {
-            var principal = await SignInAsync(result, detail);
+            var principal = await SignInAsync(result, detail, typed);
             _throttle.RecordSuccess(typed);
             _throttle.RecordSuccess(result.Username); // codes count against this one
             return new SignInOutcome(principal, null);
         }
         catch (SessionRefusedException ex)
         {
-            // The password was right, so this does not count towards the limits.
-            await _audit.RefusedAsync(result.Username, ex.Reason);
-            return SignInOutcome.Refused(ex.Reason == EndedSessions.NameTaken
-                ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to sort it out."
-                : "Your account was changed just now. Try again.");
+            return await RefuseAsync(result, ex.Reason);
         }
     }
 
+    /// <summary>The password was right, but there can be no session; see <see cref="SessionRefusedException"/>.</summary>
+    private async Task<SignInOutcome> RefuseAsync(AuthResult result, string reason)
+    {
+        // The password was right, so this does not count towards the limits.
+        await _audit.RefusedAsync(result.Username, reason);
+        return SignInOutcome.Refused(reason == EndedSessions.NameTaken
+            ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to sort it out."
+            : "Your account was changed just now. Sign in again.");
+    }
+
     /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>
-    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result, string detail = "")
+    public async Task<ClaimsPrincipal> SignInAsync(AuthResult result, string detail = "", string typed = "")
     {
         // From here on a closed connection changes nothing: a correct password
         // must not be confirmed (its failure count is cleared) and go unrecorded.
         var sessionId = await _sessions.CreateAsync(result, CancellationToken.None);
         await _audit.SucceededAsync(result, detail);
         _logger.LogInformation("{User} signed in", result.Username);
-        return HarpoClaims.CreatePrincipal(result, sessionId);
+        return HarpoClaims.CreatePrincipal(result, sessionId, typed.Trim());
     }
 
     public static string TooManyAttempts(LoginGate gate) =>
-        $"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.";
+        $"Too many failed sign-in attempts. Try again in about {FormatWait(gate.RetryAfter)}.";
 
-    private static string FormatRetry(TimeSpan retryAfter) =>
+    internal static string FormatWait(TimeSpan retryAfter) =>
         retryAfter.TotalMinutes >= 1.5
             ? $"{Math.Ceiling(retryAfter.TotalMinutes):0} minutes"
             : "a minute";

@@ -102,6 +102,7 @@ public class ReplicationEngine
             .Concat(db.AccountStates.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.AccountPasswords.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.SecondFactors.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
+            .Concat(db.SecondFactorMarks.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .Concat(db.AccountNotices.Where(x => x.OriginSiteId == _siteId).Select(x => x.OriginSeq))
             .MaxAsync(seq => (long?)seq, ct);
         vector[_siteId] = Math.Max(vector.GetValueOrDefault(_siteId), own ?? 0);
@@ -238,6 +239,7 @@ public class ReplicationEngine
             .Union(db.AccountStates.Select(x => x.OriginSiteId))
             .Union(db.AccountPasswords.Select(x => x.OriginSiteId))
             .Union(db.SecondFactors.Select(x => x.OriginSiteId))
+            .Union(db.SecondFactorMarks.Select(x => x.OriginSiteId))
             .Union(db.AccountNotices.Select(x => x.OriginSiteId))
             .ToListAsync(ct);
         foreach (var origin in origins.Where(o => o.Length > 0).Order(StringComparer.Ordinal))
@@ -248,6 +250,7 @@ public class ReplicationEngine
             rows.AddRange(await NewerAsync(db.AccountStates));
             rows.AddRange(await NewerAsync(db.AccountPasswords));
             rows.AddRange(await NewerAsync(db.SecondFactors));
+            rows.AddRange(await NewerAsync(db.SecondFactorMarks));
             rows.AddRange(await NewerAsync(db.AccountNotices));
             rows.Sort((a, b) => a.OriginSeq.CompareTo(b.OriginSeq));
             if (rows.Count > limit)
@@ -260,6 +263,7 @@ public class ReplicationEngine
             response.AccountStates.AddRange(rows.OfType<AccountState>());
             response.AccountPasswords.AddRange(rows.OfType<AccountPassword>());
             response.SecondFactors.AddRange(rows.OfType<SecondFactor>());
+            response.SecondFactorMarks.AddRange(rows.OfType<SecondFactorMark>());
             response.AccountNotices.AddRange(rows.OfType<AccountNotice>());
 
             Task<List<T>> NewerAsync<T>(IQueryable<T> table) where T : class, IReplicatedRow =>
@@ -680,7 +684,10 @@ public class ReplicationEngine
                 to.EncryptedSecret = from.EncryptedSecret;
                 to.RecoveryCodeHashes = from.RecoveryCodeHashes;
                 to.SetAtUtc = from.SetAtUtc;
+                to.RemovedBy = from.RemovedBy;
+                to.RemovedAtUtc = from.RemovedAtUtc;
             })
+            + await MergeAsync(db.SecondFactorMarks, response.SecondFactorMarks, (from, to) => to.Username = from.Username)
             + await MergeAsync(db.AccountNotices, response.AccountNotices, (from, to) =>
             {
                 to.AccountId = from.AccountId;
@@ -825,6 +832,7 @@ public class ReplicationEngine
             .Concat(r.AccountStates)
             .Concat(r.AccountPasswords)
             .Concat(r.SecondFactors)
+            .Concat(r.SecondFactorMarks)
             .Concat(r.AccountNotices);
 
     private static void Track(Dictionary<string, long> highWater, IReplicatedRow row)

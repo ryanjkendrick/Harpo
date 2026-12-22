@@ -26,7 +26,7 @@ public class SignInServiceTests : IDisposable
         var throttle = new LoginThrottle(Options.Create(new LoginThrottleOptions { MaxFailuresPerAccount = 3 }),
             _site.Time, NullLogger<LoginThrottle>.Instance);
         var codes = new SecondFactorService(_site.Db, _site.Crypto, SecondFactorPolicy.Optional, _site.Sessions, _site.Audit,
-            throttle, _site.Time, NullLogger<SecondFactorService>.Instance);
+            throttle, _authenticator, _site.Time, NullLogger<SecondFactorService>.Instance);
         _signIn = new SignInService(_authenticator, throttle, _site.Sessions, audit, codes, _site.Time, NullLogger<SignInService>.Instance);
     }
 

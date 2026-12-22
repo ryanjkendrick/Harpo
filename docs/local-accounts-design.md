@@ -142,18 +142,29 @@ accounts alike. With `Optional`, site admins who have none are reminded to set o
 - **Signing in:** after a correct password Harpo asks for the six-digit code. Until it is
   right there is no session, only a pending sign-in that lasts 5 minutes, or 15 where codes
   must be set up first.
-- **Limits:** wrong codes count as failed sign-ins, and the count is cleared only when both
-  steps succeed. A wrong code after a correct password gets its own audit detail, since
-  it may mean the password is known to someone else.
+- **Limits:** wrong codes have a count of their own, per person and site, which applies even
+  where the sign-in lockout is switched off. Only a right code clears it. After the fifth
+  wrong one no code is accepted for 5 minutes, doubling with each further one up to an hour,
+  which leaves someone who knows the password 24 guesses a day. Recovery codes still work
+  meanwhile, so that person cannot lock the owner out. Wrong codes count as failed sign-ins
+  too, which the right password alone does not clear. A wrong code after a correct password
+  gets its own audit detail, since it may mean the password is known to someone else.
 - **Each code works once** per site, and so does no earlier one. A code counts for the 30
   seconds before and after its own.
 - **Setting it up:** scan a QR code or type the key, then confirm with a code. With
   `Required`, people without one do this at their next sign-in, before they get in.
-- **Ten recovery codes** are shown once and stored as hashes.
+- **Ten recovery codes** are shown once and stored as hashes. For five minutes the same
+  browser can load the page again, so that a double click or a reload doesn't lose them.
+- **A used recovery code is a row of its own**, only ever added. If using one changed the row
+  with the key, it could bring back a key that was replaced or removed at another site
+  moments earlier.
+- **Turning them on** takes the current password, or somebody at an unlocked computer could
+  put their own phone on the account. It ends the person's other sessions on that site.
 - **Changing them** (another app, new recovery codes, turning them off) takes a code or a
   recovery code, so an unlocked computer is not enough.
-- **Lost phone and codes:** a site admin can remove the factor, which is audited. Not their
-  own: that takes a code like everybody else's.
+- **Lost phone and codes:** a site admin can remove the factor, which is audited. The person
+  is told, as for a reset link, and their account page goes on saying it until they set codes
+  up again. An admin can't remove their own that way: it takes a code like everybody else's.
 - **Recovery from the server** (`Auth__RecoverAdmin`) removes the factor of that account too.
 - **Removing an account** leaves the factor with the username, like groups and the personal
   vault, and says so first: it may be the same person moving to the directory.
@@ -187,7 +198,8 @@ Offline copies already on a device keep working until they expire, as today.
 | `Accounts` | Name, display name, site admin | Yes |
 | `AccountStates` | Whether the account is disabled | Yes |
 | `AccountPasswords` | Encrypted hash, when and by whom it was set | Yes |
-| `SecondFactors` | Encrypted secret, recovery code hashes, by username | Yes |
+| `SecondFactors` | Encrypted secret, recovery code hashes, who removed them, by username | Yes |
+| `SecondFactorMarks` | That a recovery code was used, or the notice of a removal read | Yes |
 | `AccountNotices` | One row for each reset link: who made it and when, and whether it was marked as read | Yes |
 | `AccountLinks` | Hash, expiry, who made it, what it was made for | No |
 
@@ -234,7 +246,7 @@ admin; links made and used; passwords changed; second factors added, removed; re
 - Someone who can read the container log before setup finishes can claim the site.
 - Two sites can each accept the same one-time code while it is valid, and a site that
   restarts in that minute can accept it again. Two sites out of contact can each accept the
-  same recovery code, and if a different one is used at each, one of them stays usable.
+  same recovery code. Each site also keeps its own count of wrong codes, in memory.
 - With `Required`, whoever first signs in as someone without codes sets them up. The person
   notices at their next sign-in, and a site admin can remove them.
 - A site older than 0.10 does not ask for codes. The Administration page says which.
@@ -266,7 +278,8 @@ This is smaller than the plan in one way: matching full names containing `@` mov
 - **Unit:** each rule above, especially name clashes, disabling against a later password
   change, links used twice or late, and codes used twice.
 - **End to end, new suite:** empty install, setup code, invitation, sign-in with a code,
-  reset, disable. The QR code is read back by an independent decoder.
+  reset, disable. The QR code was read back by an independent decoder (Apple's) for every
+  length it can have, and a unit test holds on to what was drawn then.
 - **Two and three sites:** accounts arriving, a name clash, a peer on 0.9 and then upgraded,
   including one that syncs through it.
 - **AD:** the Samba lab with an emergency account and codes for an AD user, and an

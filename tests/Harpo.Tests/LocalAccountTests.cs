@@ -74,7 +74,7 @@ public sealed class LocalSite : IDisposable
     /// locked"); with a file each caller has its own, as on a real site.
     /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
-        bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, bool lockout = true, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
         Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
@@ -83,7 +83,7 @@ public sealed class LocalSite : IDisposable
         var local = new LocalAuthenticator(Site.Db, Passwords);
         var combined = directory is null ? null : new DirectoryAndLocalAuthenticator<FakeDirectory>(local, directory);
         IAuthenticator authenticator = directory is null ? local : localAccounts ? combined! : directory;
-        Throttle = new LoginThrottle(Options.Create(new LoginThrottleOptions { MaxFailuresPerAccount = 3, MaxFailuresPerIp = 6 }),
+        Throttle = new LoginThrottle(Options.Create(new LoginThrottleOptions { Enabled = lockout, MaxFailuresPerAccount = 3, MaxFailuresPerIp = 6 }),
             Site.Time, NullLogger<LoginThrottle>.Instance);
         Sessions = SessionsWith((IAccountStatus)authenticator, Methods);
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
@@ -92,7 +92,7 @@ public sealed class LocalSite : IDisposable
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, Throttle, Site.Time,
+        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
         SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }

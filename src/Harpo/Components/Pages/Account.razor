@@ -15,7 +15,7 @@
         </p>
     </section>
 
-    @if (Codes.Policy != SecondFactorPolicy.Off || _codes is not null)
+    @if (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removal is not null)
     {
         <section class="panel" id="codes">
             <h2>One-time codes</h2>
@@ -37,6 +37,20 @@
             }
             else
             {
+                @if (_removal is { } removal)
+                {
+                    <div class="alert alert-warning codes-removed">
+                        <div><strong>@removal.By</strong> removed your one-time codes on @When(removal.AtUtc).</div>
+                        If you did not ask for that, find out why: together with a new password it is enough to sign in as you, your
+                        personal vault included. This stays here until you set codes up again.
+                        @if (!removal.Read)
+                        {
+                            <EditForm Model="Read" OnSubmit="DismissRemovalAsync" FormName="dismiss-removal">
+                                <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
+                            </EditForm>
+                        }
+                    </div>
+                }
                 <p class="muted">
                     Off. With them, signing in also takes a code from an app on your phone, so your password alone is of no use to
                     whoever finds it out.
@@ -44,6 +58,16 @@
                 <a class="btn btn-primary" href="/account/codes">Set up one-time codes</a>
             }
         </section>
+    }
+
+    @* Never shown: "I have read this" clicked twice needs a form of its name here, or the answer is a bare error page. *@
+    @if (_loaded && _removal is not { Read: false })
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-removal"></form>
+    }
+    @if (_loaded && _mine?.Unread.Any() != true)
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-notice"></form>
     }
 
     @if (_mine is null)
@@ -126,6 +150,8 @@
     private UserContext? _user;
     private MyAccount? _mine;
     private SecondFactorSummary? _codes;
+    private CodesRemoved? _removal;
+    private bool _loaded;
     private string? _error;
     private bool _changed;
 
@@ -136,6 +162,8 @@
         _user = UserContext.FromPrincipal((await AuthState).User);
         _mine = await Accounts.GetMineAsync(_user);
         _codes = await Codes.GetMineAsync(_user);
+        _removal = await Codes.GetRemovalAsync(_user);
+        _loaded = true;
     }
 
     private async Task ChangeAsync()
@@ -160,6 +188,12 @@
         var shown = Read!.Shown.Split(',').Select(id => Guid.TryParse(id, out var parsed) ? parsed : Guid.Empty).ToList();
         await Accounts.DismissNoticesAsync(_user!, shown);
         _mine = await Accounts.GetMineAsync(_user!);
+    }
+
+    private async Task DismissRemovalAsync()
+    {
+        await Codes.DismissRemovalAsync(_user!);
+        _removal = await Codes.GetRemovalAsync(_user!);
     }
 
     private static string When(DateTime utc) => utc.ToString("d MMMM yyyy 'at' HH:mm") + " UTC";

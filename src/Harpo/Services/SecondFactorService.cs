@@ -28,9 +28,28 @@ public sealed record CodeSetup(string Key, string Uri, bool[,]? Modules);
 /// <summary>Someone's one-time codes, as they and site admins see them.</summary>
 public sealed record SecondFactorSummary(string Username, DateTime SetAtUtc, int RecoveryCodesLeft);
 
+/// <summary>That a site admin removed someone's codes: whoever can also reset their password can then sign in as them.</summary>
+public sealed record CodesRemoved(string By, DateTime AtUtc, bool Read);
+
+/// <summary>What came of a code. <see cref="Wait"/>: how long none is accepted, if this or an earlier wrong one led to that.</summary>
+public readonly record struct CodeCheck(CodeResult Result, TimeSpan Wait = default)
+{
+    /// <summary>What to tell the person, or null if the code was accepted.</summary>
+    public string? Problem => Result switch
+    {
+        CodeResult.Right or CodeResult.Recovery => null,
+        CodeResult.Used => "That code has been used already. Wait for the next one.",
+        CodeResult.NotSetUp => "Your one-time codes were removed just now. Start again.",
+        CodeResult.Blocked => $"Too many wrong codes. Try again in about {SignInService.FormatWait(Wait)}, or use a recovery code.",
+        _ => "That is not the code. Use the one your app shows now for Harpo, or a recovery code you have not used yet.",
+    };
+}
+
 public enum CodeResult
 {
     Wrong,
+    /// <summary>Not looked at: there were too many wrong ones. Recovery codes are still accepted.</summary>
+    Blocked,
     /// <summary>Right, but used already.</summary>
     Used,
     Right,
@@ -50,6 +69,16 @@ public sealed class SecondFactorService
     public const int RecoveryCodeCount = 10;
     public static readonly TimeSpan SetupLifetime = TimeSpan.FromMinutes(15);
 
+    /// <summary>How long after they were made the recovery codes are shown again to the same browser, if it asks.</summary>
+    public static readonly TimeSpan ShownAgainFor = TimeSpan.FromMinutes(5);
+
+    // Wrong codes of one key before none is accepted for a while. That while doubles with
+    // every further wrong one, and only a right code starts the count again: whoever knows
+    // the password gets 24 guesses a day, each with a chance of three in a million.
+    private const int MaxWrong = 5;
+    private static readonly TimeSpan FirstWait = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan LongestWait = TimeSpan.FromHours(1);
+
     private const string Issuer = "Harpo";
     private const int Period = 30;
     // As for setup codes: nothing that looks like something else.
@@ -61,6 +90,7 @@ public sealed class SecondFactorService
     private readonly SessionService _sessions;
     private readonly AuditService _audit;
     private readonly LoginThrottle _throttle;
+    private readonly IAuthenticator _authenticator;
     private readonly TimeProvider _time;
     private readonly ILogger<SecondFactorService> _logger;
 
@@ -69,13 +99,27 @@ public sealed class SecondFactorService
     // that the person themselves is about to use.
     private readonly ConcurrentDictionary<string, (byte[] Secret, DateTimeOffset Expires)> _setups = new(StringComparer.Ordinal);
 
-    // The latest code used here of each key, as the number of its 30 seconds. By key as
-    // well as person: moving to another app takes a code of both within the same 30.
-    private readonly ConcurrentDictionary<string, long> _lastUsed = new(StringComparer.Ordinal);
+    // What codes of each key were given here. By key as well as person: moving to another
+    // app takes a code of both within the same 30 seconds. Under its own lock.
+    private readonly Dictionary<string, KeyUse> _uses = new(StringComparer.Ordinal);
+
+    private sealed class KeyUse
+    {
+        public long LastUsed; // the latest code, as the number of its 30 seconds
+        public int Wrong;
+        public DateTimeOffset BlockedUntil;
+    }
+
+    // Recovery codes just made, by session: a double click or a reload must not lose them.
+    private readonly ConcurrentDictionary<string, (string Request, IReadOnlyList<string> Codes, DateTimeOffset Expires)> _fresh =
+        new(StringComparer.Ordinal);
+
+    // One request of a session at a time, or the second of a double click would not find what the first did.
+    private readonly SemaphoreSlim[] _turns = [.. Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1))];
 
     public SecondFactorService(
         IDbContextFactory<HarpoDbContext> dbFactory, CryptoService crypto, SecondFactorPolicy policy, SessionService sessions,
-        AuditService audit, LoginThrottle throttle, TimeProvider time, ILogger<SecondFactorService> logger)
+        AuditService audit, LoginThrottle throttle, IAuthenticator authenticator, TimeProvider time, ILogger<SecondFactorService> logger)
     {
         _dbFactory = dbFactory;
         _crypto = crypto;
@@ -83,6 +127,7 @@ public sealed class SecondFactorService
         _sessions = sessions;
         _audit = audit;
         _throttle = throttle;
+        _authenticator = authenticator;
         _time = time;
         _logger = logger;
     }
@@ -93,7 +138,8 @@ public sealed class SecondFactorService
     {
         var value = configuration["Auth:SecondFactor"]?.Trim() ?? "";
         return value.Length == 0 ? SecondFactorPolicy.Optional
-            : Enum.TryParse<SecondFactorPolicy>(value, ignoreCase: true, out var policy) && !char.IsDigit(value[0]) ? policy
+            : Enum.GetNames<SecondFactorPolicy>().FirstOrDefault(n => n.Equals(value, StringComparison.OrdinalIgnoreCase)) is { } name
+                ? Enum.Parse<SecondFactorPolicy>(name)
             : throw new InvalidOperationException($"Auth:SecondFactor is '{value}', which Harpo does not know. Use Off, Optional or Required.");
     }
 
@@ -106,67 +152,93 @@ public sealed class SecondFactorService
     }
 
     /// <summary>
-    /// Checks a code from the app, or a recovery code, and uses it up. Callers hold it
-    /// to the limit on failed attempts (<see cref="LoginThrottle.BeginAsync"/>).
+    /// Checks a code from the app, or a recovery code, and uses it up. Wrong codes are
+    /// limited here, whatever else limits the caller: changing the password clears the
+    /// count of failed sign-ins, and a site may have switched that limit off.
     /// </summary>
-    public async Task<CodeResult> UseCodeAsync(string username, string code, CancellationToken ct = default)
+    public async Task<CodeCheck> UseCodeAsync(string username, string code, CancellationToken ct = default)
     {
         username = Normalize(username);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         using var gate = await db.BeginExclusiveWriteAsync(ct); // a recovery code must not be used twice at once
         if (await FindAsync(db, username, ct) is not { } row)
         {
-            return CodeResult.NotSetUp;
+            return new(CodeResult.NotSetUp);
         }
         code = Plain(code);
-        if (code.Length == 6)
+        var readable = _crypto.TryDecrypt(row.EncryptedSecret, out var secret, out _);
+        if (code.Length != RecoveryCodeLength)
         {
-            if (!_crypto.TryDecrypt(row.EncryptedSecret, out var secret, out _))
+            if (!readable)
             {
                 _logger.LogError("The one-time code key of {Username} cannot be decrypted, so no code of theirs is accepted", username);
-                return CodeResult.Wrong;
+                return new(CodeResult.Wrong);
             }
-            return Use(username, Convert.FromBase64String(secret), code);
+            return Use(username, Convert.FromBase64String(secret), code, guessable: true);
         }
-        var hashes = Hashes(row);
+        // Too long to be guessed, so never blocked: whoever tries codes with a stolen
+        // password must not be able to keep the person themselves out.
         var given = HashOf(username, code);
-        if (code.Length != RecoveryCodeLength || !hashes.Remove(given))
+        var mark = UsedMark(username, given);
+        if (!Hashes(row).Contains(given) || await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct))
         {
-            return CodeResult.Wrong;
+            return new(CodeResult.Wrong);
         }
-        row.RecoveryCodeHashes = string.Join('\n', hashes);
+        db.SecondFactorMarks.Add(new SecondFactorMark { Id = mark, Username = username });
         await db.SaveChangesAsync(ct);
-        return CodeResult.Recovery;
+        if (readable)
+        {
+            lock (_uses)
+            {
+                if (_uses.TryGetValue(KeyOf(username, Convert.FromBase64String(secret)), out var use))
+                {
+                    (use.Wrong, use.BlockedUntil) = (0, default);
+                }
+            }
+        }
+        return new(CodeResult.Recovery);
     }
+
+    private static string KeyOf(string username, byte[] secret) => HashOf(username, Convert.ToBase64String(secret));
+
+    private static Guid UsedMark(string username, string hash) => DeterministicGuid.For("used-recovery-code", username, hash);
 
     /// <summary>
     /// A code counts for its own 30 seconds and the ones on either side, for clocks
     /// that differ a little; then never again, nor does one from before it.
     /// </summary>
-    private CodeResult Use(string username, byte[] secret, string code)
+    /// <param name="guessable">Whether wrong ones count; not while setting up, where the key is on the same page.</param>
+    private CodeCheck Use(string username, byte[] secret, string code, bool guessable)
     {
-        if (Matching(secret, code) is not { } used)
+        var now = _time.GetUtcNow();
+        lock (_uses)
         {
-            return CodeResult.Wrong;
-        }
-        var key = HashOf(username, Convert.ToBase64String(secret));
-        while (true)
-        {
-            if (!_lastUsed.TryGetValue(key, out var last))
+            var key = KeyOf(username, secret);
+            if (!_uses.TryGetValue(key, out var use))
             {
-                if (_lastUsed.TryAdd(key, used))
+                _uses[key] = use = new KeyUse();
+            }
+            if (use.BlockedUntil > now)
+            {
+                return new(CodeResult.Blocked, use.BlockedUntil - now);
+            }
+            if (Matching(secret, code) is not { } step)
+            {
+                if (!guessable || ++use.Wrong < MaxWrong)
                 {
-                    return CodeResult.Right;
+                    return new(CodeResult.Wrong);
                 }
+                var wait = FirstWait * Math.Pow(2, Math.Min(use.Wrong - MaxWrong, 10));
+                wait = wait < LongestWait ? wait : LongestWait;
+                use.BlockedUntil = now + wait;
+                return new(CodeResult.Wrong, wait);
             }
-            else if (used <= last)
+            if (step <= use.LastUsed)
             {
-                return CodeResult.Used;
+                return new(CodeResult.Used);
             }
-            else if (_lastUsed.TryUpdate(key, used, last))
-            {
-                return CodeResult.Right;
-            }
+            (use.LastUsed, use.Wrong) = (step, 0);
+            return new(CodeResult.Right);
         }
     }
 
@@ -229,7 +301,7 @@ public sealed class SecondFactorService
             // Set up meanwhile, perhaps by the person themselves on another device.
             throw new VaultValidationException("One-time codes have been set up already. Sign in again.");
         }
-        switch (Use(username, secret, Plain(code)))
+        switch (Use(username, secret, Plain(code), guessable: false).Result)
         {
             case CodeResult.Right:
                 break;
@@ -246,6 +318,7 @@ public sealed class SecondFactorService
         row.EncryptedSecret = _crypto.Encrypt(Convert.ToBase64String(secret));
         row.RecoveryCodeHashes = string.Join('\n', recovery.Select(c => HashOf(username, Plain(c))));
         (row.SetAtUtc, row.IsDeleted) = (_time.GetUtcNow().UtcDateTime, false);
+        (row.RemovedBy, row.RemovedAtUtc) = ("", null);
         await db.SaveChangesAsync(ct);
         _setups.TryRemove(holder, out _);
         return recovery;
@@ -262,6 +335,7 @@ public sealed class SecondFactorService
     internal async Task<IReadOnlyList<string>> ConfirmFirstAsync(string holder, string username, string code, CancellationToken ct)
     {
         var recovery = await ConfirmAsync(holder, username, code, replacing: false, ct);
+        await _sessions.EndAllForUserAsync(username, ct); // opened with the password alone
         await RecordAsync(username, "set up while signing in");
         return recovery;
     }
@@ -270,28 +344,78 @@ public sealed class SecondFactorService
     public CodeSetup BeginSetup(UserContext user) => BeginSetup(HolderOf(user), user.Username);
 
     /// <summary>
-    /// For someone who is signed in. If they have codes already, these are replaced
-    /// (another phone), which takes one from the old app or a recovery code.
+    /// For someone who is signed in. <paramref name="proof"/> is their password, or if they
+    /// have codes already, which are replaced (another phone), one from the old app or a
+    /// recovery code: an unlocked computer is not enough to put one's own phone on somebody's
+    /// account. Their other sessions on this site end.
     /// </summary>
-    public async Task<IReadOnlyList<string>> ConfirmSetupAsync(
-        UserContext user, string code, string currentCode, string? address, CancellationToken ct = default)
-    {
-        await _sessions.RequireLiveAsync(user, ct);
-        RequireOn();
-        var replacing = await HasAsync(user.Username, ct);
-        if (replacing)
+    public Task<IReadOnlyList<string>> ConfirmSetupAsync(
+        UserContext user, string code, string proof, string? address, CancellationToken ct = default) =>
+        OnceAsync(user, "set-up", code, async () =>
         {
+            RequireOn();
+            var replacing = await HasAsync(user.Username, ct);
             // First, or a slip here would have used up a recovery code for nothing.
             if (Matching(SetupSecret(HolderOf(user)), Plain(code)) is null)
             {
                 throw WrongNewCode();
             }
-            await RequireCodeAsync(user, currentCode, address, "currentCode", ct);
+            await (replacing ? RequireCodeAsync(user, proof, address, "proof", ct) : RequirePasswordAsync(user, proof, address, ct));
+            var recovery = await ConfirmAsync(HolderOf(user), user.Username, code, replacing, ct);
+            await _sessions.EndOthersAsync(user, ct);
+            await RecordAsync(user.Username, replacing ? "replaced by another app" : "set up");
+            return recovery;
+        }, ct);
+
+    /// <summary>
+    /// Makes recovery codes once for each request, however often it arrives: the browser
+    /// shows only the answer to the second click of a double click.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> OnceAsync(
+        UserContext user, string action, string code, Func<Task<IReadOnlyList<string>>> make, CancellationToken ct)
+    {
+        await _sessions.RequireLiveAsync(user, ct);
+        var holder = HolderOf(user);
+        var turn = _turns[(uint)holder.GetHashCode() % _turns.Length];
+        await turn.WaitAsync(ct);
+        try
+        {
+            if (await FindFreshAsync(user, action, code, ct) is { } made)
+            {
+                return made;
+            }
+            var codes = await make();
+            _fresh[holder] = (Request(action, code), codes, _time.GetUtcNow() + ShownAgainFor);
+            return codes;
         }
-        var recovery = await ConfirmAsync(HolderOf(user), user.Username, code, replacing, ct);
-        await RecordAsync(user.Username, replacing ? "replaced by another app" : "set up");
-        return recovery;
+        finally
+        {
+            turn.Release();
+        }
     }
+
+    /// <summary>
+    /// The recovery codes this session made in the last minutes; null if there are none,
+    /// or none made by this <paramref name="action"/> with this <paramref name="code"/>.
+    /// </summary>
+    public async Task<IReadOnlyList<string>?> FindFreshAsync(
+        UserContext user, string? action = null, string code = "", CancellationToken ct = default)
+    {
+        await _sessions.RequireLiveAsync(user, ct);
+        foreach (var (key, value) in _fresh)
+        {
+            if (value.Expires <= _time.GetUtcNow())
+            {
+                _fresh.TryRemove(key, out _);
+            }
+        }
+        return _fresh.TryGetValue(HolderOf(user), out var fresh) && (action is null || fresh.Request == Request(action, code)) ? fresh.Codes : null;
+    }
+
+    /// <summary>The person has saved them.</summary>
+    public void ForgetFresh(UserContext user) => _fresh.TryRemove(HolderOf(user), out _);
+
+    private static string Request(string action, string code) => $"{action} {Plain(code)}";
 
     // ---- afterwards ----
 
@@ -300,27 +424,62 @@ public sealed class SecondFactorService
     {
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await FindAsync(db, user.Username, ct) is { } row ? Summary(row) : null;
+        return await FindAsync(db, user.Username, ct) is { } row ? (await SummariesAsync(db, [row], ct))[0] : null;
     }
 
-    /// <summary>Ten new recovery codes; the old ones stop working.</summary>
-    public async Task<IReadOnlyList<string>> RenewRecoveryCodesAsync(
-        UserContext user, string code, string? address, CancellationToken ct = default)
+    /// <summary>That an admin removed the caller's codes, for as long as they have not set them up again.</summary>
+    public async Task<CodesRemoved?> GetRemovalAsync(UserContext user, CancellationToken ct = default)
     {
         await _sessions.RequireLiveAsync(user, ct);
-        await RequireCodeAsync(user, code, address, "code", ct);
-        var recovery = NewRecoveryCodes();
-        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var id = IdOf(user.Username);
+        var row = await db.SecondFactors.AsNoTracking().SingleOrDefaultAsync(f => f.Id == id, ct);
+        if (row is not { RemovedBy.Length: > 0, RemovedAtUtc: { } at } || IsOn(row))
         {
-            using var gate = await db.BeginExclusiveWriteAsync(ct);
-            var row = await FindAsync(db, user.Username, ct)
-                ?? throw new VaultValidationException("You have no one-time codes any more. Set them up again.");
-            row.RecoveryCodeHashes = string.Join('\n', recovery.Select(c => HashOf(row.Username, Plain(c))));
+            return null;
+        }
+        var mark = ReadMark(user.Username, row.RemovedBy, at);
+        return new CodesRemoved(row.RemovedBy, at, await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct));
+    }
+
+    /// <summary>The caller has read that. Their account page goes on saying it.</summary>
+    public async Task DismissRemovalAsync(UserContext user, CancellationToken ct = default)
+    {
+        if (await GetRemovalAsync(user, ct) is not { Read: false } removal)
+        {
+            return;
+        }
+        var mark = ReadMark(user.Username, removal.By, removal.AtUtc);
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        using var gate = await db.BeginExclusiveWriteAsync(ct);
+        if (!await db.SecondFactorMarks.AnyAsync(m => m.Id == mark, ct))
+        {
+            db.SecondFactorMarks.Add(new SecondFactorMark { Id = mark, Username = user.Username });
             await db.SaveChangesAsync(ct);
         }
-        await RecordAsync(user.Username, "new recovery codes");
-        return recovery;
     }
+
+    private static Guid ReadMark(string username, string by, DateTime at) =>
+        DeterministicGuid.For("codes-removed-read", username, by, at.Ticks.ToString());
+
+    /// <summary>Ten new recovery codes; the old ones stop working.</summary>
+    public Task<IReadOnlyList<string>> RenewRecoveryCodesAsync(
+        UserContext user, string code, string? address, CancellationToken ct = default) =>
+        OnceAsync(user, "renew", code, async () =>
+        {
+            await RequireCodeAsync(user, code, address, "code", ct);
+            var recovery = NewRecoveryCodes();
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+            {
+                using var gate = await db.BeginExclusiveWriteAsync(ct);
+                var row = await FindAsync(db, user.Username, ct)
+                    ?? throw new VaultValidationException("You have no one-time codes any more. Set them up again.");
+                row.RecoveryCodeHashes = string.Join('\n', recovery.Select(c => HashOf(row.Username, Plain(c))));
+                await db.SaveChangesAsync(ct);
+            }
+            await RecordAsync(user.Username, "new recovery codes");
+            return recovery;
+        }, ct);
 
     public async Task TurnOffAsync(UserContext user, string code, string? address, CancellationToken ct = default)
     {
@@ -330,7 +489,7 @@ public sealed class SecondFactorService
             throw new VaultValidationException("Everybody signs in with a code on this site, so yours can only be moved to another app.");
         }
         await RequireCodeAsync(user, code, address, "code", ct);
-        await ClearAsync(user.Username, ct);
+        await ClearAsync(user.Username, "", ct);
         await RecordAsync(user.Username, "turned off");
     }
 
@@ -341,25 +500,39 @@ public sealed class SecondFactorService
         {
             throw new VaultValidationException(SignInService.TooManyAttempts(attempt.Gate));
         }
-        var result = await UseCodeAsync(user.Username, code, ct);
-        if (result == CodeResult.Wrong)
+        var check = await UseCodeAsync(user.Username, code, ct);
+        if (check.Result == CodeResult.Wrong)
         {
             _throttle.RecordFailure(user.Username, address);
         }
-        if (Explain(result) is { } problem)
+        if (check.Problem is { } problem)
         {
             throw new VaultValidationException(problem, field);
         }
     }
 
-    /// <summary>What to tell the person, or null if the code was accepted.</summary>
-    public static string? Explain(CodeResult result) => result switch
+    private async Task RequirePasswordAsync(UserContext user, string password, string? address, CancellationToken ct)
     {
-        CodeResult.Right or CodeResult.Recovery => null,
-        CodeResult.Used => "That code has been used already. Wait for the next one.",
-        CodeResult.NotSetUp => "Your one-time codes were removed just now. Start again.",
-        _ => "That is not the code. Use the one your app shows now for Harpo, or a recovery code you have not used yet.",
-    };
+        using var attempt = await _throttle.BeginAsync(user.Username, address, ct);
+        if (!attempt.Gate.Allowed)
+        {
+            throw new VaultValidationException(SignInService.TooManyAttempts(attempt.Gate));
+        }
+        AuthResult? result;
+        try
+        {
+            result = await _authenticator.AuthenticateAsync(user.TypedName, password, ct);
+        }
+        catch (AuthenticationUnavailableException ex)
+        {
+            throw new VaultValidationException(ex.Message);
+        }
+        if (result?.Username.Equals(user.Username, StringComparison.OrdinalIgnoreCase) != true)
+        {
+            _throttle.RecordFailure(user.Username, address);
+            throw new VaultValidationException("That is not your password.", "proof");
+        }
+    }
 
     // ---- site admins ----
 
@@ -367,8 +540,8 @@ public sealed class SecondFactorService
     {
         await RequireAdminAsync(admin, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return (await db.SecondFactors.Where(f => !f.IsDeleted && f.EncryptedSecret != "").OrderBy(f => f.Username).ToListAsync(ct))
-            .Select(Summary).ToList();
+        return await SummariesAsync(
+            db, await db.SecondFactors.Where(f => !f.IsDeleted && f.EncryptedSecret != "").OrderBy(f => f.Username).ToListAsync(ct), ct);
     }
 
     /// <summary>For someone who has lost both phone and recovery codes. Their password is all they need until they set codes up again.</summary>
@@ -381,7 +554,7 @@ public sealed class SecondFactorService
             // Or an unlocked computer would be enough to get rid of them.
             throw new VaultValidationException("Turn off your own codes on your account page. That takes a code, or a recovery code.");
         }
-        if (await ClearAsync(username, ct))
+        if (await ClearAsync(username, admin.Username, ct))
         {
             await _audit.RecordAsync(admin, AuditActions.SecondFactor, username, "removed by a site admin");
         }
@@ -396,23 +569,25 @@ public sealed class SecondFactorService
 
     // ---- shared steps ----
 
-    private async Task<bool> ClearAsync(string username, CancellationToken ct)
+    private async Task<bool> ClearAsync(string username, string removedBy, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         using var gate = await db.BeginExclusiveWriteAsync(ct);
-        var cleared = await ClearAsync(db, username, ct);
+        var cleared = await ClearAsync(db, username, removedBy, _time.GetUtcNow().UtcDateTime, ct);
         await db.SaveChangesAsync(ct);
         return cleared;
     }
 
     /// <summary>Blanked, not deleted: the row has to tell the other sites. The caller saves. False if there were none.</summary>
-    internal static async Task<bool> ClearAsync(HarpoDbContext db, string username, CancellationToken ct)
+    internal static async Task<bool> ClearAsync(
+        HarpoDbContext db, string username, string removedBy, DateTime now, CancellationToken ct)
     {
         if (await FindAsync(db, username, ct) is not { } row)
         {
             return false;
         }
         (row.EncryptedSecret, row.RecoveryCodeHashes) = ("", "");
+        (row.RemovedBy, row.RemovedAtUtc) = (removedBy, now);
         return true;
     }
 
@@ -434,7 +609,14 @@ public sealed class SecondFactorService
     private static List<string> Hashes(SecondFactor row) =>
         [.. row.RecoveryCodeHashes.Split('\n', StringSplitOptions.RemoveEmptyEntries)];
 
-    private static SecondFactorSummary Summary(SecondFactor row) => new(row.Username, row.SetAtUtc, Hashes(row).Count);
+    private static async Task<List<SecondFactorSummary>> SummariesAsync(HarpoDbContext db, List<SecondFactor> rows, CancellationToken ct)
+    {
+        // For one person their marks; for a list all of them, a few dozen for each person at most.
+        var username = rows.Count == 1 ? rows[0].Username : null;
+        var marks = (await db.SecondFactorMarks.Where(m => username == null || m.Username == username).Select(m => m.Id).ToListAsync(ct)).ToHashSet();
+        return rows.Select(row => new SecondFactorSummary(
+            row.Username, row.SetAtUtc, Hashes(row).Count(h => !marks.Contains(UsedMark(row.Username, h))))).ToList();
+    }
 
     private static List<string> NewRecoveryCodes() => Enumerable.Range(0, RecoveryCodeCount)
         .Select(_ => string.Join('-', RandomNumberGenerator.GetString(Alphabet, RecoveryCodeLength).Chunk(5).Select(c => new string(c))))

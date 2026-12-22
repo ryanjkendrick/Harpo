@@ -129,9 +129,16 @@ public sealed class SignInAudit
         {
             return;
         }
-        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address);
+        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
+            spendAs: OwnAllowance(username));
         await BlockedAsync(username, address, blocks);
     }
+
+    /// <summary>
+    /// Wrong codes have an allowance of their own. Anybody can use up the one for
+    /// wrong passwords, and would hide the one event that says a password is known.
+    /// </summary>
+    private static string OwnAllowance(string username) => $"{username}\n{LoginBlock.Codes}";
 
     private async Task BlockedAsync(string account, string? address, IReadOnlyList<LoginBlock> blocks)
     {
@@ -140,9 +147,10 @@ public sealed class SignInAudit
             // An address is blocked for failures against any number of accounts,
             // so that event names none; the address is in its own column. A blocked
             // account is blocked whatever domain was typed, so that one is named.
-            var ofAccount = block.Kind == LoginBlock.Account;
+            var ofAccount = block.Kind != LoginBlock.Address;
             await RecordCappedAsync(ofAccount ? account : "", AuditActions.LoginBlocked, block.Kind,
-                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins", address);
+                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins", address,
+                spendAs: block.Kind == LoginBlock.Codes ? OwnAllowance(account) : null);
         }
     }
 
@@ -177,12 +185,13 @@ public sealed class SignInAudit
 
     /// <param name="account">Whose allowance it counts towards: a known account, <see cref="UnknownAccount"/> or, for an address, "".</param>
     /// <param name="recordAs">The name in the event, if not <paramref name="account"/>.</param>
+    /// <param name="spendAs">Whose allowance it uses, if not that of <paramref name="account"/>.</param>
     private async Task RecordCappedAsync(
-        string account, string action, string target, string detail, string? address, string? recordAs = null)
+        string account, string action, string target, string detail, string? address, string? recordAs = null, string? spendAs = null)
     {
         var named = account is not ("" or UnknownAccount);
         var max = named ? MaxPerAccountPerHour : MaxUnnamedPerHour;
-        var allowance = Spend(action, account, named, max);
+        var allowance = Spend(action, spendAs ?? account, named, max);
         if (allowance.Event)
         {
             await RecordAsync(recordAs ?? account, action, target, detail);
@@ -209,7 +218,7 @@ public sealed class SignInAudit
     private Allowance Spend(string action, string account, bool named, int maxPerHour)
     {
         var now = _time.GetUtcNow();
-        lock (_hourly) // two entries per known account at most, so it stays small
+        lock (_hourly) // four entries per known account at most, so it stays small
         {
             if (!_hourly.TryGetValue((action, account), out var hour))
             {

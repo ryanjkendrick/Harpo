@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222054226_AddAccountNotices";
+    public override string LastMigrationId => "20261222205850_AddSecondFactorMarks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -589,6 +589,13 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
+                b.Property<DateTime?>("RemovedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("RemovedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
                 b.Property<DateTime>("SetAtUtc")
                     .HasColumnType("TEXT");
 
@@ -604,6 +611,36 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("SecondFactors");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SecondFactorMark", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("SecondFactorMarks");
             });
 
         modelBuilder.Entity("Harpo.Data.SiteCounter", b =>

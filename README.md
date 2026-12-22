@@ -322,7 +322,7 @@ hold, see "2FA codes (TOTP)": these protect Harpo itself.)
 | `Off` | Nobody on this site, whatever they have set up. Harpo logs a warning at the start if anybody has |
 
 - **Setting up**: scan the QR code, or type in the key, and enter the code the
-  app shows. Harpo then shows **ten recovery codes**, once. Each signs in once in
+  app shows and your password. Your other sessions on that site end. Harpo then shows **ten recovery codes**, once. Each signs in once in
   place of the app. Keep them away from the phone, and neither them nor the key
   in Harpo: they are what gets you in.
 - **Lost the phone**: sign in with a recovery code, then move the codes to
@@ -330,10 +330,16 @@ hold, see "2FA codes (TOTP)": these protect Harpo itself.)
 - **Lost the recovery codes too**: a site admin removes the codes under
   *Administration → One-time codes*, for anybody but themselves. Make sure it is
   really that person who asks: until they set codes up again, their password is
-  enough. A locked-out admin of a site with its own accounts can use
-  `Auth__RecoverAdmin`, which removes the codes as well.
-- **Limits**: a wrong code counts as a failed sign-in, and the right password does
-  not clear the count. After the password there are five minutes to give the code.
+  enough. They are told who removed them, on every page until they have read it.
+  A locked-out admin of a site with its own accounts can use
+  `Auth__RecoverAdmin`, which removes the codes as well. If the only site admin of
+  an Active Directory site is locked out, put a second person in the
+  `Auth__Ldap__AdminGroup` group and have them remove the codes.
+- **Limits**: a wrong code counts as a failed sign-in. Wrong codes are also counted
+  on their own, even with `Auth__Lockout__Enabled=false`, and only a right one
+  clears that count: after the fifth no code is accepted for 5 minutes, and every
+  further one doubles that, up to an hour. Recovery codes are too long to guess and
+  still work meanwhile. After the password there are five minutes to give the code.
   A code counts for 30 seconds before and after its own, so the clocks of server
   and phone must agree roughly. It works once.
 - **Audited**: `account.codes` when codes are set up, moved, renewed, turned off or
@@ -1087,7 +1093,7 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Auth__RevalidateMinutes` | `15` | How often each signed-in account is re-checked against the directory (disabled? admin role changed?); `0` = never |
 | `Auth__RevalidateGraceMinutes` | `240` | While the directory cannot be reached, how long past a missed re-check a session survives before it ends |
 | `Auth__Ldap__ServiceUser` / `ServicePassword` | *(empty)* | Optional read-only account that makes LDAP re-checks and verified member selection possible — see "Active Directory settings" |
-| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form |
+| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form. One-time codes have a limit of their own that stays on |
 | `Auth__Lockout__MaxFailuresPerAccount` | `5` | Failures against one account before it is blocked |
 | `Auth__Lockout__MaxFailuresPerIp` | `20` | Failures from one address (any accounts) before it is blocked |
 | `Auth__Lockout__WindowMinutes` | `15` | How long failures keep counting |

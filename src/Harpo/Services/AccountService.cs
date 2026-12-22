@@ -522,7 +522,7 @@ public sealed class AccountService
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
             await SetPasswordAsync(db, kept.Id, stored, "recovery from the server", ct);
             // Whoever is locked out may have lost their phone as well.
-            hadCodes = await SecondFactorService.ClearAsync(db, username, ct);
+            hadCodes = await SecondFactorService.ClearAsync(db, username, "", Now, ct);
             await db.SaveChangesAsync(ct);
         }
         await _sessions.EndAllForUserAsync(username, ct);

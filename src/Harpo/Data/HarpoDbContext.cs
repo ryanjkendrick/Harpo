@@ -44,6 +44,7 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountState> AccountStates => Set<AccountState>();
     public DbSet<AccountPassword> AccountPasswords => Set<AccountPassword>();
     public DbSet<SecondFactor> SecondFactors => Set<SecondFactor>();
+    public DbSet<SecondFactorMark> SecondFactorMarks => Set<SecondFactorMark>();
     public DbSet<AccountNotice> AccountNotices => Set<AccountNotice>();
     public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
@@ -166,6 +167,8 @@ public class HarpoDbContext : DbContext
         modelBuilder.Entity<AccountPassword>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
         modelBuilder.Entity<SecondFactor>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<SecondFactorMark>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
         modelBuilder.Entity<AccountNotice>(b =>
         {

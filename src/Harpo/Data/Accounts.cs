@@ -73,9 +73,33 @@ public class SecondFactor : IReplicatedRow
     public string Username { get; set; } = "";
     /// <summary>The shared secret, encrypted with the master key. Blank once removed.</summary>
     public string EncryptedSecret { get; set; } = "";
-    /// <summary>Hashes of the unused recovery codes, one per line.</summary>
+    /// <summary>
+    /// Hashes of the recovery codes, one per line, used ones included: using one is
+    /// a <see cref="SecondFactorMark"/>. Were it a change of this row, it could bring
+    /// back, on every site, the key that was replaced on another shortly before.
+    /// </summary>
     public string RecoveryCodeHashes { get; set; } = "";
     public DateTime SetAtUtc { get; set; }
+    /// <summary>The site admin who removed the codes, until the person sets them up again; "" if it was themselves.</summary>
+    public string RemovedBy { get; set; } = "";
+    public DateTime? RemovedAtUtc { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// Something that happened once to a person's one-time codes and is never undone:
+/// a recovery code was used, or the notice that an admin removed the codes was read.
+/// <see cref="Id"/> is derived from what it is about, so finding the row is all there
+/// is to know. Rows are only ever added, so nothing at one site undoes them at another.
+/// </summary>
+public class SecondFactorMark : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public string Username { get; set; } = "";
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

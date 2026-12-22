@@ -32,6 +32,7 @@ public sealed class PullResponse
     public List<AccountState> AccountStates { get; set; } = new();
     public List<AccountPassword> AccountPasswords { get; set; } = new();
     public List<SecondFactor> SecondFactors { get; set; } = new();
+    public List<SecondFactorMark> SecondFactorMarks { get; set; } = new();
     public List<AccountNotice> AccountNotices { get; set; } = new();
     /// <summary>False from a site on a version without accounts, which does not send the field.</summary>
     public bool KnowsAccounts { get; set; }
@@ -44,7 +45,7 @@ public sealed class PullResponse
         + AccountRowCount;
 
     private int AccountRowCount => Accounts.Count + AccountStates.Count + AccountPasswords.Count + SecondFactors.Count
-        + AccountNotices.Count;
+        + SecondFactorMarks.Count + AccountNotices.Count;
 }
 
 public sealed class ReplicationStatusResponse
