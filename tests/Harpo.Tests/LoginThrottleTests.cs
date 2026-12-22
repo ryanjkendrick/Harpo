@@ -145,6 +145,13 @@ public class LoginThrottleTests
         first.Dispose();
         using var allowed = await SoonAsync(third);
         Assert.True(allowed.Gate.Allowed);
+
+        // Room for five, of which that one and the second are still taken.
+        for (var i = 0; i < 3; i++)
+        {
+            await SoonAsync(throttle.BeginAsync("alice", "10.0.0.4", default));
+        }
+        Assert.False(throttle.BeginAsync("alice", "10.0.0.4", default).IsCompleted);
         second.Dispose();
     }
 
