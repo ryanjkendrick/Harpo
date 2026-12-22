@@ -65,10 +65,18 @@ public sealed class LocalSite : IDisposable
     public SignInService SignIn { get; }
     public string RecoverAdmin { get; set; } = "";
 
+    private readonly string? _path;
+
+    /// <param name="onDisk">
+    /// For tests that do two things at once. The in-memory site has one connection
+    /// for everybody, which SQLite refuses to share now and then ("database is
+    /// locked"); with a file each caller has its own, as on a real site.
+    /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
-        string? databasePath = null, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool onDisk = false, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
-        Site = new TestSite(siteId, time, databasePath: databasePath, interceptors: interceptors);
+        _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
+        Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
         Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts);
         Passwords = new LocalPasswords(Site.Crypto, Options.Create(new LocalPasswordOptions()));
         var local = new LocalAuthenticator(Site.Db, Passwords);
@@ -127,7 +135,17 @@ public sealed class LocalSite : IDisposable
             .Select(e => (e.Action, e.Target, e.Detail)).ToList();
     }
 
-    public void Dispose() => Site.Dispose();
+    public void Dispose()
+    {
+        Site.Dispose();
+        if (_path is not null)
+        {
+            foreach (var file in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(_path) + "*"))
+            {
+                File.Delete(file);
+            }
+        }
+    }
 }
 
 public class SignInMethodsTests
@@ -328,7 +346,8 @@ public class SetupTests : IDisposable
     [Fact]
     public async Task Only_one_of_two_people_with_the_code_at_the_same_moment_gets_in()
     {
-        var setup = _site.NewSetup();
+        using var site = new LocalSite(onDisk: true);
+        var setup = site.NewSetup();
         var outcomes = await Task.WhenAll(new[] { "ada", "eve" }.Select(async name =>
         {
             try
@@ -342,7 +361,7 @@ public class SetupTests : IDisposable
         }));
 
         Assert.Single(outcomes, o => o is not null);
-        await using var db = _site.Site.Db.CreateDbContext();
+        await using var db = site.Site.Db.CreateDbContext();
         Assert.Equal(1, await db.Accounts.CountAsync());
     }
 
@@ -596,13 +615,14 @@ public class LocalAccountTests : IDisposable
     [Fact]
     public async Task Of_two_people_using_one_link_at_the_same_moment_one_gets_it()
     {
-        var ada = await _site.SetUpAsync();
-        var link = await _site.Accounts.CreateAsync(ada, "bob", "", false);
+        using var site = new LocalSite(onDisk: true);
+        var ada = await site.SetUpAsync();
+        var link = await site.Accounts.CreateAsync(ada, "bob", "", false);
         var outcomes = await Task.WhenAll(new[] { LocalSite.Password, Other }.Select(async password =>
         {
             try
             {
-                await _site.Accounts.UseLinkAsync(link.Secret, password, null);
+                await site.Accounts.UseLinkAsync(link.Secret, password, null);
                 return password;
             }
             catch (VaultValidationException)
@@ -611,7 +631,7 @@ public class LocalAccountTests : IDisposable
             }
         }));
         var winner = Assert.Single(outcomes, o => o is not null);
-        Assert.NotNull(await _site.TrySignInAsync("bob", winner!));
+        Assert.NotNull(await site.TrySignInAsync("bob", winner!));
     }
 
     [Fact]
@@ -919,25 +939,14 @@ public class LocalAccountTests : IDisposable
     public async Task A_sweep_that_overlaps_a_password_change_spares_the_session_that_made_it()
     {
         var hook = new CommandHook();
-        var path = Path.Combine(Path.GetTempPath(), $"harpo-sweep-{Guid.NewGuid():N}.db");
-        try
-        {
-            using var file = new LocalSite(databasePath: path, interceptors: hook);
-            var ada = await file.SetUpAsync();
-            // Between the sweep's reading the sessions and its reading the accounts.
-            hook.Before(sql => sql.Contains("FROM \"Accounts\""),
-                () => file.Accounts.ChangePasswordAsync(ada, LocalSite.Password, Other, null));
-            await file.Sessions.EndOutdatedAsync();
-            Assert.True(await file.IsLiveAsync(ada));
-            Assert.NotNull(await file.TrySignInAsync("ada", Other)); // the change did happen
-        }
-        finally
-        {
-            foreach (var left in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + "*"))
-            {
-                File.Delete(left);
-            }
-        }
+        using var site = new LocalSite(onDisk: true, interceptors: hook);
+        var ada = await site.SetUpAsync();
+        // Between the sweep's reading the sessions and its reading the accounts.
+        hook.Before(sql => sql.Contains("FROM \"Accounts\""),
+            () => site.Accounts.ChangePasswordAsync(ada, LocalSite.Password, Other, null));
+        await site.Sessions.EndOutdatedAsync();
+        Assert.True(await site.IsLiveAsync(ada));
+        Assert.NotNull(await site.TrySignInAsync("ada", Other)); // the change did happen
     }
 
     [Fact]
