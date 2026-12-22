@@ -73,16 +73,25 @@ var authMode = builder.Configuration["Auth:Mode"] ?? "Ldap";
 var devAuth = authMode.Equals("Development", StringComparison.OrdinalIgnoreCase);
 if (devAuth)
 {
-    builder.Services.AddSingleton<IAuthenticator, DevAuthenticator>();
+    AddSignInMethod<DevAuthenticator>();
 }
 else
 {
-    builder.Services.AddSingleton<IAuthenticator, LdapAuthenticator>();
+    AddSignInMethod<LdapAuthenticator>();
 }
-// The same instance answers directory lookups for group admins adding members.
-builder.Services.AddSingleton<IDirectory>(sp => (IDirectory)sp.GetRequiredService<IAuthenticator>());
+
+// One instance does all three jobs: checking passwords, re-checking people who
+// are signed in, and looking up the accounts group admins add.
+void AddSignInMethod<T>() where T : class, IAuthenticator, IAccountStatus, IDirectory
+{
+    builder.Services.AddSingleton<T>();
+    builder.Services.AddSingleton<IAuthenticator>(sp => sp.GetRequiredService<T>());
+    builder.Services.AddSingleton<IAccountStatus>(sp => sp.GetRequiredService<T>());
+    builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<T>());
+}
 
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddSingleton<SignInService>();
 
 // ---- Sessions: a server-side record behind every cookie (see SessionService) ----
 builder.Services.AddSingleton<SessionService>();

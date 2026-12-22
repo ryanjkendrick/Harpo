@@ -44,7 +44,7 @@ public class LdapOptions
 /// as the user, then reads the user's entry for display name and group membership.
 /// Works cross-platform (Linux containers included) via System.DirectoryServices.Protocols.
 /// </summary>
-public class LdapAuthenticator : IAuthenticator, IDirectory
+public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
 {
     private readonly LdapOptions _options;
     private readonly ILogger<LdapAuthenticator> _logger;
