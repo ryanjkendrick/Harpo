@@ -34,6 +34,7 @@ const WEAK_ENTRY = `E2E Weak ${RUN_ID}`;
 const PERSONAL_ENTRY = `E2E Personal ${RUN_ID}`;
 const OTHER_PERSONAL_ENTRY = `E2E Other Personal ${RUN_ID}`;
 const OTHER_GROUP = `E2E Other Group ${RUN_ID}`;
+const ROTATE_ENTRY = `E2E Rotate ${RUN_ID}`;
 const PURGE_GROUP = `E2E Purge ${RUN_ID}`;
 const PURGE_ENTRIES = [`E2E Purge One ${RUN_ID}`, `E2E Purge Two ${RUN_ID}`, `E2E Purge Three ${RUN_ID}`];
 const TOTP_SECRET = "JBSWY3DPEHPK3PXP";
@@ -957,6 +958,61 @@ async function groupId(page) {
         check("a site admin with an explicit Viewer membership keeps the edit controls",
             membership === "Viewer" && asViewerAdmin.canAdd && asViewerAdmin.toast === "",
             JSON.stringify({ membership, asViewerAdmin }));
+
+        // ---- 7a. Passwords to rotate: what someone removed from a group still knows ----
+        await createEntry(page, ROTATE_ENTRY, "Rt5!hq8#Zm2$wK7c");
+        const leaver = await otherContext.newPage();
+        await leaver.setViewport({ width: 1280, height: 860 });
+        await visitVault(leaver, otherGroupId);
+        await rowAction(leaver, ROTATE_ENTRY, "Reveal");
+        await leaver.waitForSelector(".entries-table .revealed", { timeout: 10000 });
+        await leaver.close();
+        await page.bringToFront();
+        await page.goto(`${BASE}/groups/${otherGroupId}`, { waitUntil: "networkidle2" });
+        await page.waitForSelector(".add-member-row", { timeout: 15000 });
+        await sleep(600);
+        const memberRow = (user, act, value) => page.evaluate((u, a, v) => {
+            const row = [...document.querySelectorAll(".members-table tbody tr")].find((r) => r.querySelector(".mono")?.textContent.trim() === u);
+            if (a === "remove") {
+                row.querySelector('button[aria-label="Remove from group"]').click();
+            } else {
+                const s = row.querySelector("select");
+                s.value = v;
+                s.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+        }, user, act, value);
+        await memberRow(USER, "role", "Admin"); // a group keeps at least one admin
+        await sleep(1000);
+        await memberRow(OTHER_USER, "remove");
+        await page.waitForSelector(".removed-note a", { timeout: 15000 });
+        await page.evaluate(() => document.querySelector(".removed-note a").click());
+        const rotateRows = () => page.evaluate(() => ({
+            person: document.querySelector("#rotate-person")?.value,
+            view: document.querySelector("#rotate .chip.selected")?.textContent.trim(),
+            rows: [...document.querySelectorAll(".rotate-table tbody tr")].map((r) => r.textContent.replace(/\s+/g, " ").trim()),
+        }));
+        await page.waitForFunction((n) => document.querySelector(".rotate-table")?.textContent.includes(n), { timeout: 20000 }, ROTATE_ENTRY);
+        const toRotate = await rotateRows();
+        check("removing a member links to the passwords they saw in that group and nothing else",
+            toRotate.person === OTHER_USER && toRotate.view === "Lost access" && toRotate.rows.length === 1
+            && toRotate.rows[0].includes(ROTATE_ENTRY) && toRotate.rows[0].includes("Saw it"), JSON.stringify(toRotate));
+
+        await page.evaluate(() => document.querySelector(".rotate-table a.entry-name").click());
+        await page.waitForFunction((n) => document.querySelector(".entries-table")?.textContent.includes(n), { timeout: 15000 }, ROTATE_ENTRY);
+        await sleep(1200);
+        await rowAction(page, ROTATE_ENTRY, "Edit");
+        await page.waitForSelector(".modal-panel .password-row input", { timeout: 10000 });
+        await sleep(400);
+        await setValue(page, ".modal-panel .password-row input", "Yk3#rv9!Xb6$nT4d");
+        await sleep(300);
+        await submitDialog(page);
+        await page.waitForFunction(() => !document.querySelector(".modal-panel"), { timeout: 15000 });
+        await page.goBack({ waitUntil: "networkidle2" });
+        await page.waitForSelector("#rotate .chip.selected", { timeout: 20000 });
+        await sleep(800);
+        const rotated = await rotateRows();
+        check("a rotated password is off the list when you come back to it",
+            rotated.person === OTHER_USER && rotated.rows.length === 0, JSON.stringify(rotated));
 
         // ---- 7b. Entry details: a Viewer can read, select and copy the notes, on a phone ----
         // The notes used to live only in a hover tooltip on the name cell, so a

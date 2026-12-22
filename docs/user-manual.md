@@ -428,6 +428,33 @@ Every entry name is a link that opens the vault with that entry filtered, so
 fixing a finding is a click and an edit away. **Refresh** recalculates the
 report.
 
+### Passwords to rotate
+
+Someone who leaves a group can no longer open its passwords, but may remember
+or have kept the ones they used. **Passwords to rotate**, at the bottom of the
+page, lists those that are still in use. Pick a person, or follow the link the
+group page shows after you remove a member.
+
+![The passwords a former member still knows](manual/rotate.png)
+
+- **How they know it:** they set it, saw it (revealed or copied it), exported
+  it, or had it in an offline copy. *Same password as …* means the entry shares
+  its password with one they know.
+- **2FA too:** they also have the entry's 2FA secret, from an export, an offline
+  copy or because they set it. Set up 2FA again as well as changing the password.
+- **Lost access** shows groups the person is not in now. **Everything** adds the
+  groups they are still in, for someone who is about to leave.
+- **Could have seen** lists passwords that were in use while they were a member
+  but that they are not recorded as opening.
+
+Change a password in its account *and* in Harpo, and it leaves the list: work
+through it until it is empty.
+
+The list is only as complete as the audit log, which is why it says how far back
+the log goes. Harpo does not record who reads notes, so recovery codes kept there
+cannot be listed, and site administrators can open every group. If in doubt,
+rotate.
+
 ## The offline vault
 
 If your administrator has enabled it, **Offline vault** in the sidebar lets
@@ -513,7 +540,7 @@ thing.
 
 The audit log records who revealed, copied or deleted what, when, from which
 site and address, with sign-ins, membership changes, 2FA events, offline syncs
-and health-report views alongside. Events from every site are shown together,
+and report views alongside. Events from every site are shown together,
 newest first.
 
 - The chips narrow the list to **Reveals** (passwords and 2FA codes shown or

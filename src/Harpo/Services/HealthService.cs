@@ -200,7 +200,7 @@ public class HealthService
     /// untouched: revisions merge by insert-only union, so this stays local and
     /// every site heals its own copy.
     /// </summary>
-    private async Task HealMissingAnalysisAsync(IEnumerable<PasswordRevision> latestRevisions, CancellationToken ct)
+    internal async Task HealMissingAnalysisAsync(IEnumerable<PasswordRevision> latestRevisions, CancellationToken ct)
     {
         var missing = latestRevisions.Where(r => r.Fingerprint is null || r.Strength is null).ToList();
         if (missing.Count == 0)

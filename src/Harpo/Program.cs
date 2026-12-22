@@ -59,6 +59,7 @@ builder.Services.AddSingleton<SignInAudit>();
 builder.Services.AddSingleton<GroupService>();
 builder.Services.AddSingleton<VaultService>();
 builder.Services.AddSingleton<HealthService>();
+builder.Services.AddSingleton<RotationService>();
 builder.Services.AddSingleton<IconService>();
 builder.Services.AddSingleton<DatabaseScrubber>();
 builder.Services.AddHostedService<PurgeScrubService>();

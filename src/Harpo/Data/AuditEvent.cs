@@ -50,6 +50,8 @@ public static class AuditActions
     public const string MemberRemove = "member.remove";
     public const string MemberRole = "member.role";
     public const string HealthReport = "health.report";
+    /// <summary>Someone looked up which passwords a person knows; the detail names the person.</summary>
+    public const string ExposureReport = "exposure.report";
     public const string TotpReveal = "totp.reveal";
     public const string TotpChange = "totp.change";
     public const string IconAdd = "icon.add";
@@ -85,7 +87,7 @@ public static class AuditActions
     /// offline copy, someone opening the health report. They would otherwise
     /// bury the events an auditor is looking for.
     /// </summary>
-    public static readonly string[] Background = [OfflineSync, HealthReport];
+    public static readonly string[] Background = [OfflineSync, HealthReport, ExposureReport];
 
     public static readonly string[] SignIns = [LoginSuccess, LoginFailure, LoginBlocked, Logout, SessionEnded];
 

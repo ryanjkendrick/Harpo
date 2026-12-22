@@ -687,7 +687,7 @@ public class VaultService
             user,
             purpose == RevealPurpose.Copy ? AuditActions.RevisionCopy : AuditActions.RevisionReveal,
             await DescribeEntryAsync(db, entry, ct),
-            detail: $"historical value set {revision.CreatedAtUtc:u} by {revision.CreatedBy}",
+            detail: DescribeHistoricalValue(revision.CreatedAtUtc, revision.CreatedBy),
             groupId: entry.GroupId, entryId: entry.Id);
         return plaintext;
     }
@@ -716,6 +716,10 @@ public class VaultService
         group.IsPersonal ? PersonalVaultDescription : group.Name;
 
     public const string PersonalVaultDescription = "a personal vault";
+
+    /// <summary>How the audit trail names an old password. <see cref="RotationService"/> finds the revision by it, so keep the wording.</summary>
+    internal static string DescribeHistoricalValue(DateTime createdAtUtc, string createdBy) =>
+        $"historical value set {createdAtUtc:u} by {createdBy}";
 
     // ---- export ----
 
