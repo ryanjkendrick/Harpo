@@ -17,6 +17,8 @@ namespace Harpo.Services;
 ///    addresses (or with the throttle switched off) cannot flood the database of
 ///    every site. Each known account has a cap of its own, so that neither
 ///    made-up names nor failures against someone else can hide those against it.
+///    A daily cap bounds an attack that goes on for longer, or on many accounts;
+///    past it, the first event against each known account is still recorded.
 ///
 /// Fail-open like the rest of the trail: nothing here can stop a sign-in.
 /// </summary>
@@ -31,7 +33,14 @@ public sealed class SignInAudit
     /// <summary>The most failures, and the most blocks, this site records in an hour for one known account.</summary>
     public const int MaxPerAccountPerHour = 10;
 
-    private static readonly TimeSpan CapWindow = TimeSpan.FromHours(1);
+    /// <summary>The most failures and blocks together that this site records in a day that name no account.</summary>
+    public const int MaxUnnamedPerDay = 1000;
+
+    /// <summary>The same for known accounts, all of them together. The first event against each is recorded even past it.</summary>
+    public const int MaxNamedPerDay = 2000;
+
+    private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
+    private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
     private readonly IDbContextFactory<HarpoDbContext> _dbFactory;
     private readonly AuditService _audit;
@@ -39,15 +48,32 @@ public sealed class SignInAudit
     private readonly string _upnSuffix;
     private readonly TimeProvider _time;
     private readonly ILogger<SignInAudit> _logger;
-    private readonly Dictionary<(string Action, string Username), Budget> _budgets = [];
+
+    // All three under the lock on _hourly.
+    private readonly Dictionary<(string Action, string Account), Budget> _hourly = [];
+    private readonly Budget _unnamedToday = new();
+    private readonly Budget _namedToday = new();
+    private readonly HashSet<string> _accountsToday = new(StringComparer.Ordinal);
 
     private sealed class Budget
     {
-        public DateTimeOffset WindowStart;
+        private DateTimeOffset _windowStart;
         public int Count;
+
+        /// <summary>Starts afresh if the window is over; true if it did.</summary>
+        public bool Renew(DateTimeOffset now, TimeSpan window)
+        {
+            if (now - _windowStart < window)
+            {
+                return false;
+            }
+            (_windowStart, Count) = (now, 0);
+            return true;
+        }
     }
 
-    private enum Allowance { Record, RecordLast, Skip }
+    /// <summary>What to write for one failure or block: itself, and a note that a limit has just been reached.</summary>
+    private readonly record struct Allowance(bool Event, bool HourNote = false, bool DayNote = false);
 
     public SignInAudit(
         IDbContextFactory<HarpoDbContext> dbFactory, AuditService audit,
@@ -125,38 +151,66 @@ public sealed class SignInAudit
     private async Task RecordCappedAsync(
         string account, string action, string target, string detail, string? address, string? recordAs = null)
     {
-        var max = account is "" or UnknownAccount ? MaxUnnamedPerHour : MaxPerAccountPerHour;
-        var allowance = Spend((action, account), max);
-        if (allowance == Allowance.Record)
+        var named = account is not ("" or UnknownAccount);
+        var max = named ? MaxPerAccountPerHour : MaxUnnamedPerHour;
+        var allowance = Spend(action, account, named, max);
+        if (allowance.Event)
         {
             await RecordAsync(recordAs ?? account, action, target, detail);
-            return;
         }
-        _logger.LogInformation(
-            "{Action} for {Account} from {Address} not written to the audit log: more than {Max} within an hour",
-            action, account.Length > 0 ? account : "the address", address ?? "an unknown address", max);
-        if (allowance == Allowance.RecordLast)
+        else
         {
-            await RecordAsync(account, action, "more than the log records",
-                $"over {max} within an hour; the rest of this hour's are not recorded");
+            _logger.LogInformation(
+                "{Action} for {Account} from {Address} not written to the audit log: over the limit per hour or day",
+                action, account.Length > 0 ? account : "the address", address ?? "an unknown address");
+        }
+        const string Note = "more than the log records";
+        if (allowance.HourNote)
+        {
+            await RecordAsync(account, action, Note, $"over {max} within an hour; the rest of this hour's are not recorded");
+        }
+        if (allowance.DayNote)
+        {
+            await RecordAsync("", action, Note, named
+                ? $"over {MaxNamedPerDay} against known accounts within a day; for the rest of it only the first against each is recorded"
+                : $"over {MaxUnnamedPerDay} that match no account within a day; the rest of this day's are not recorded");
         }
     }
 
-    private Allowance Spend((string Action, string Username) key, int max)
+    private Allowance Spend(string action, string account, bool named, int maxPerHour)
     {
         var now = _time.GetUtcNow();
-        lock (_budgets) // two entries per known account at most, so it stays small
+        lock (_hourly) // two entries per known account at most, so it stays small
         {
-            if (!_budgets.TryGetValue(key, out var budget) || now - budget.WindowStart >= CapWindow)
+            if (!_hourly.TryGetValue((action, account), out var hour))
             {
-                _budgets[key] = budget = new Budget { WindowStart = now };
+                _hourly[(action, account)] = hour = new Budget();
             }
-            if (budget.Count > max)
+            hour.Renew(now, Hour);
+            var today = named ? _namedToday : _unnamedToday;
+            if (today.Renew(now, Day) && named)
             {
-                return Allowance.Skip;
+                _accountsToday.Clear();
             }
-            budget.Count++;
-            return budget.Count > max ? Allowance.RecordLast : Allowance.Record;
+
+            if (hour.Count > maxPerHour)
+            {
+                return default; // already noted
+            }
+            hour.Count++;
+            var firstToday = named && _accountsToday.Add(account);
+            var maxPerDay = named ? MaxNamedPerDay : MaxUnnamedPerDay;
+            if (today.Count < maxPerDay)
+            {
+                today.Count++;
+                return hour.Count > maxPerHour ? new Allowance(Event: false, HourNote: true) : new Allowance(Event: true);
+            }
+            var dayNote = today.Count == maxPerDay;
+            if (dayNote)
+            {
+                today.Count++;
+            }
+            return new Allowance(Event: firstToday, DayNote: dayNote);
         }
     }
 

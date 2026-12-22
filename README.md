@@ -639,11 +639,17 @@ reach the sign-in page can cause them:
   password. So does a name given with a domain other than `Auth__Ldap__UpnSuffix`
   (or, as `DOMAIN\name`, its first label), since it may be someone else, but the
   detail then says which account the name matches.
-- **Only so many are recorded per site and hour:** 10 failures and 10 blocks for
-  each account Harpo knows; 200 of each for attempts that match no account; and 200
-  blocks of addresses. One more event then says that the rest were left out; the
-  container log still has them, with account and address. Attempts with made-up
-  names therefore cannot hide those that give a real account's name. Successful sign-ins are never left out.
+- **Only so many failures and blocks are recorded per site.**
+  - In an hour: 10 failures and 10 blocks for each account Harpo knows, 200 of each
+    for attempts that match no account, and 200 blocks of addresses.
+  - In a day: 2,000 for all known accounts together, after which only the first
+    against each account is recorded, and 1,000 for everything else.
+
+  One more event says when a limit was reached, and the container log still has the
+  rest, with account and address. Attempts with made-up names therefore cannot hide
+  those that give a real account's name, and an attack that never stops adds at most
+  about 3,000 events a day (roughly 300 MB a year), plus one for each account.
+  Successful sign-ins are never left out.
 
 The toggle governs *recording on that site*; events already recorded (or
 replicated from other sites) remain visible. Retention purges run daily per
