@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace Harpo.Data;
@@ -70,6 +71,12 @@ public static class DbEncryption
     private const int SqliteCantOpen = 14;
     private const int SqliteNotADb = 26;
     private const string TempSuffix = ".recrypt-tmp";
+    private const string RawPrefix = "raw:";
+    private const int RawKeyLength = 32;
+    private const int RawSaltLength = 16;
+
+    /// <summary>What the database being copied is called on the connection that copies it.</summary>
+    private const string Source = "source";
 
     /// <summary>SQLCipher 4's scheme and settings, as SQLite3MC names them.</summary>
     internal const string CipherParameters = "cipher=sqlcipher&legacy=4";
@@ -85,7 +92,7 @@ public static class DbEncryption
         }
         var builder = new SqliteConnectionStringBuilder(connectionString);
         builder.DataSource = EngineDataSource(FilePath(connectionString));
-        builder.Password = options.DatabaseKey;
+        builder.Password = EngineKey(options.DatabaseKey!);
         return builder.ToString();
     }
 
@@ -95,7 +102,7 @@ public static class DbEncryption
     /// </summary>
     public static string KeyedConnectionString(string path, string? key, Action<SqliteConnectionStringBuilder>? configure = null)
     {
-        var builder = new SqliteConnectionStringBuilder { DataSource = EngineDataSource(path), Password = key ?? "" };
+        var builder = new SqliteConnectionStringBuilder { DataSource = EngineDataSource(path), Password = EngineKey(key ?? "") };
         configure?.Invoke(builder);
         return builder.ToString();
     }
@@ -128,6 +135,50 @@ public static class DbEncryption
         return path.Length > 2 && path[0] == '/' && path[2] == ':' ? path[1..] : path;
     }
 
+    /// <summary>
+    /// The key as the engine is given it. After "raw:" it takes the key itself rather than
+    /// a passphrase, but its versions differ on which values count: from 2.7 it refuses 32
+    /// or 48 hexadecimal characters, which Harpo 0.8 to 0.10 used as they stand, as bytes.
+    /// SQLCipher's own notation, x'...', means the same to every version and to the
+    /// <c>sqlcipher</c> tool, so raw keys go in as that.
+    /// </summary>
+    internal static string EngineKey(string key) =>
+        RawKeyBytes(key) is { } raw ? $"x'{Convert.ToHexString(raw)}'" : key;
+
+    /// <summary>What follows "raw:", as Harpo 0.8 to 0.10 read it: a key, or a key and a salt. Null if it is neither.</summary>
+    private static byte[]? RawKeyBytes(string key)
+    {
+        if (!key.StartsWith(RawPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        var text = key[RawPrefix.Length..];
+        var bytes = Encoding.UTF8.GetBytes(text);
+        return bytes.Length switch
+        {
+            RawKeyLength or RawKeyLength + RawSaltLength => bytes,
+            2 * RawKeyLength or 2 * (RawKeyLength + RawSaltLength) when text.All(char.IsAsciiHexDigit) => Convert.FromHexString(text),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The engine refuses "raw:" with anything but a raw key after it, and offers no way to
+    /// say that it is a passphrase, which Harpo 0.8 to 0.10 took it for. Its error reads
+    /// like a problem with the volume, so this is said first.
+    /// </summary>
+    private static void RequireUsableKey(string? key, string setting)
+    {
+        if (key is not null && key.StartsWith(RawPrefix, StringComparison.Ordinal) && RawKeyBytes(key) is null)
+        {
+            throw new InvalidOperationException(
+                $"{setting} starts with \"raw:\", which is only for a raw key: 64 hexadecimal characters (or 96, with " +
+                "a salt). Your data has not been changed. For a new database, choose a key that does not start with " +
+                "\"raw:\". If the database is already encrypted with this key, go back to Harpo 0.10, change to such a " +
+                "key there with Harpo:PreviousDatabaseKey, and then upgrade.");
+        }
+    }
+
     /// <summary>The file at <paramref name="path"/> as a URI asking for the SQLCipher 4 scheme.</summary>
     private static string EngineUri(string path, string? extra = null)
     {
@@ -146,6 +197,8 @@ public static class DbEncryption
     /// <summary>Reconciles the database file on disk with the configured encryption state.</summary>
     public static async Task EnsureEncryptionStateAsync(string rawConnectionString, DbEncryptionOptions options, ILogger logger)
     {
+        RequireUsableKey(options.DatabaseKey, "Harpo:DatabaseKey");
+
         var path = FilePath(rawConnectionString);
         var isFile = !string.IsNullOrEmpty(path) && path != ":memory:";
 
@@ -225,6 +278,7 @@ public static class DbEncryption
             return;
         }
 
+        RequireUsableKey(options.PreviousDatabaseKey, "Harpo:PreviousDatabaseKey");
         if (options.PreviousDatabaseKey is not null && await CanOpenAsync(path, options.PreviousDatabaseKey))
         {
             logger.LogWarning("Rotating the database encryption key of '{Path}'...", path);
@@ -317,9 +371,9 @@ public static class DbEncryption
     private static async Task<bool> CanOpenAsync(string path, string key)
     {
         // Read-write, because only a writer can roll back a journal an interrupted run
-        // left. That is safe to try with a wrong key: rollback restores the journal's
-        // raw pages without decrypting them. SQLite falls back to read-only by itself
-        // when the file cannot be written.
+        // left. That is safe to try with a wrong key: the engine checks the key first, and
+        // leaves the journal alone if it does not fit. SQLite falls back to read-only by
+        // itself when the file cannot be written.
         var cs = KeyedConnectionString(path, key, b => { b.Mode = SqliteOpenMode.ReadWrite; b.DefaultTimeout = 5; });
         try
         {
@@ -332,14 +386,6 @@ public static class DbEncryption
         }
         catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF) == SqliteNotADb)
         {
-            return false;
-        }
-        catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF) == SqliteCorrupt && HasHotJournal(path))
-        {
-            // With a journal to roll back, the engine reports a wrong key as damage: it
-            // cannot read the journal's pages with that key. It leaves the journal as it
-            // is, and the right key rolls it back. A damaged file looks the same, which
-            // the "does not open it" message says.
             return false;
         }
         catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF) is SqliteBusy or SqliteLocked)
@@ -359,8 +405,6 @@ public static class DbEncryption
         }
     }
 
-    private static bool HasHotJournal(string path) => new FileInfo(path + "-journal") is { Exists: true, Length: > 0 };
-
     /// <summary>
     /// Writes the whole database into a temp file with VACUUM INTO, encrypted with
     /// <paramref name="targetKey"/> (null → plaintext), checks it, then atomically swaps
@@ -377,25 +421,18 @@ public static class DbEncryption
         var tempPath = path + TempSuffix;
         var action = targetKey is null ? "decrypt" : "encrypt";
         var copyStarted = false;
-        var sourceCs = KeyedConnectionString(path, sourceKey);
         try
         {
             long rows;
             // A short wait: nothing else should have the file open at startup.
-            await using (var connection = await OpenExclusiveAsync(sourceCs, waitSeconds: 5))
+            await using (var connection = await AttachExclusiveAsync(path, sourceKey, waitSeconds: 5))
             {
                 await FoldWalAsync(connection, path, action);
                 CreateCopyFile(path, tempPath);
                 copyStarted = true;
-                await using (var export = connection.CreateCommand())
-                {
-                    // An empty key= is what makes the copy plaintext: without one, the
-                    // copy would be encrypted with the source's key.
-                    export.CommandText = "VACUUM INTO " + Literal(EngineUri(tempPath, "&key=" + Uri.EscapeDataString(targetKey ?? "")));
-                    await export.ExecuteNonQueryAsync();
-                }
+                await CopyIntoAsync(connection, tempPath, targetKey);
                 SyncToDisk(tempPath);
-                rows = await RequireSameRowsAsync(connection, tempPath, targetKey, path, action);
+                rows = await RequireSameRowsAsync(connection, tempPath, targetKey, path, action, Source);
             }
             SqliteConnection.ClearAllPools();
             if (lockReleased is not null)
@@ -492,13 +529,72 @@ public static class DbEncryption
     }
 
     /// <summary>
+    /// As <see cref="OpenExclusiveAsync"/>, with the file attached as <see cref="Source"/>
+    /// to an empty database in memory. A copy made without a key of its own takes the main
+    /// database's, so this is what lets an encrypted file be copied to a plaintext one.
+    /// </summary>
+    internal static async Task<SqliteConnection> AttachExclusiveAsync(string path, string? key, int waitSeconds)
+    {
+        // As a URI, or the engine would not read the ones used below as URIs either.
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = "file::memory:", Pooling = false, DefaultTimeout = waitSeconds,
+        }.ToString());
+        try
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            // With no database named, this covers those attached later too.
+            command.CommandText = "PRAGMA locking_mode = EXCLUSIVE";
+            await command.ExecuteNonQueryAsync();
+            // Not with the key in the URI, which SQLite repeats when it cannot open the file.
+            command.CommandText = $"ATTACH {Literal(EngineUri(path))} AS {Source}"
+                + (key is null ? "" : $" KEY {Literal(EngineKey(key))}");
+            await command.ExecuteNonQueryAsync();
+            command.CommandText = $"SELECT count(*) FROM {Source}.sqlite_master";
+            await command.ExecuteScalarAsync();
+            command.CommandText = "BEGIN EXCLUSIVE; COMMIT;";
+            await command.ExecuteNonQueryAsync();
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Copies the database attached as <see cref="Source"/> to a file, encrypted with this
+    /// key. Without one the copy gets the main database's, and that is the empty one in
+    /// memory, which has none: the copy is plaintext.
+    /// </summary>
+    internal static async Task CopyIntoAsync(SqliteConnection connection, string file, string? key)
+    {
+        var keyParameter = key is null ? null : "&key=" + Uri.EscapeDataString(EngineKey(key));
+        await using var copy = connection.CreateCommand();
+        copy.CommandText = $"VACUUM {Source} INTO " + Literal(EngineUri(file, keyParameter));
+        try
+        {
+            await copy.ExecuteNonQueryAsync();
+        }
+        catch (SqliteException ex) when (keyParameter is not null && ex.Message.Contains(keyParameter, StringComparison.Ordinal))
+        {
+            // Only the URI can carry this key, and SQLite repeats it when it cannot open the
+            // file. The message ends up in the log, so the original goes no further either.
+            throw new SqliteException(
+                ex.Message.Replace(keyParameter, "", StringComparison.Ordinal), ex.SqliteErrorCode, ex.SqliteExtendedErrorCode);
+        }
+    }
+
+    /// <summary>
     /// Moves everything in the WAL into the main file and empties the WAL, or throws.
     /// Closing the last connection tries this too, but says nothing when it fails.
     /// </summary>
     private static async Task FoldWalAsync(SqliteConnection connection, string path, string action)
     {
         await using var checkpoint = connection.CreateCommand();
-        checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+        checkpoint.CommandText = $"PRAGMA {Source}.wal_checkpoint(TRUNCATE)";
         await using var result = await checkpoint.ExecuteReaderAsync();
         if (await result.ReadAsync() && result.GetInt32(0) != 0)
         {
@@ -515,12 +611,12 @@ public static class DbEncryption
 
     /// <summary>
     /// Compares every table of the copy with the original, open on
-    /// <paramref name="connection"/>; returns how many rows there are.
+    /// <paramref name="connection"/> as <paramref name="schema"/>; returns how many rows there are.
     /// </summary>
     internal static async Task<long> RequireSameRowsAsync(
-        SqliteConnection connection, string tempPath, string? targetKey, string path, string action)
+        SqliteConnection connection, string tempPath, string? targetKey, string path, string action, string schema = "main")
     {
-        var original = await CountTablesAsync(connection);
+        var original = await CountTablesAsync(connection, schema);
         Dictionary<string, long> copy;
         await using (var target = new SqliteConnection(KeyedConnectionString(tempPath, targetKey, b => { b.Mode = SqliteOpenMode.ReadWrite; b.Pooling = false; })))
         {
@@ -539,12 +635,12 @@ public static class DbEncryption
         return original.Values.Sum();
     }
 
-    private static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection)
+    private static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection, string schema = "main")
     {
         var tables = new List<string>();
         await using (var list = connection.CreateCommand())
         {
-            list.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
+            list.CommandText = $"SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
             await using var reader = await list.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -555,7 +651,7 @@ public static class DbEncryption
         foreach (var table in tables)
         {
             await using var count = connection.CreateCommand();
-            count.CommandText = $"SELECT count(*) FROM {Quote(table)}";
+            count.CommandText = $"SELECT count(*) FROM {schema}.{Quote(table)}";
             counts[table] = Convert.ToInt64(await count.ExecuteScalarAsync());
         }
         return counts;
@@ -726,7 +822,7 @@ public static class DbEncryption
         {
             await using var connection = await OpenExclusiveAsync(cs, waitSeconds: 5);
             await using var rekey = connection.CreateCommand();
-            rekey.CommandText = "PRAGMA rekey = " + Literal(newKey);
+            rekey.CommandText = "PRAGMA rekey = " + Literal(EngineKey(newKey));
             await rekey.ExecuteNonQueryAsync();
         }
         catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF) == SqliteCorrupt)

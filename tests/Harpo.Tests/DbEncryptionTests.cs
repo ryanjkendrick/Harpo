@@ -695,13 +695,17 @@ public class DbEncryptionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("DELETE")]
-    [InlineData("WAL")]
-    public async Task The_exclusive_lock_keeps_readers_out_whatever_the_journal_mode(string mode)
+    [InlineData("DELETE", false)]
+    [InlineData("WAL", false)]
+    [InlineData("DELETE", true)]
+    [InlineData("WAL", true)]
+    public async Task The_exclusive_lock_keeps_readers_out_whatever_the_journal_mode(string mode, bool attached)
     {
         await SeedAsync(RawCs);
         await ExecuteAsync(RawCs, $"PRAGMA journal_mode={mode}");
-        await using var locked = await DbEncryption.OpenExclusiveAsync(RawCs, waitSeconds: 1);
+        await using var locked = attached
+            ? await DbEncryption.AttachExclusiveAsync(DbPath, null, waitSeconds: 1)
+            : await DbEncryption.OpenExclusiveAsync(RawCs, waitSeconds: 1);
 
         await using var reader = new SqliteConnection(new SqliteConnectionStringBuilder(RawCs) { Pooling = false, DefaultTimeout = 1 }.ToString());
         await reader.OpenAsync();
@@ -1179,6 +1183,99 @@ public class DbEncryptionTests : IDisposable
 
         Assert.Equal(26, ex.SqliteErrorCode & 0xFF);
         Assert.Equal(Expected()["encrypted"], await FactsAsync(DbEncryption.KeyedConnectionString(DbPath, FixtureKey)));
+    }
+
+    // ---- raw keys: read by Harpo 0.8 to 0.10 as the engine did then ----
+
+    private const string Hex32 = "0123456789abcdef0123456789abcdef";
+
+    [Theory]
+    [InlineData("a passphrase", "a passphrase")]
+    [InlineData("x'00ff'", "x'00ff'")]
+    [InlineData("raw", "raw")]
+    [InlineData("RAW:" + Hex32, "RAW:" + Hex32)]
+    // 32 characters are the key's 32 bytes, even if they look hexadecimal. 48 add a salt.
+    [InlineData("raw:" + Hex32, "x'3031323334353637383961626364656630313233343536373839616263646566'")]
+    [InlineData("raw:not hexadecimal, 32 characters..", "x'6E6F742068657861646563696D616C2C20333220636861726163746572732E2E'")]
+    [InlineData("raw:" + Hex32 + "0123456789abcdef",
+        "x'303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566'")]
+    // 64 and 96 hexadecimal characters are those bytes.
+    [InlineData("raw:" + Hex32 + Hex32, "x'0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'")]
+    public void Raw_keys_reach_the_engine_in_the_one_form_all_its_versions_read_alike(string key, string expected) =>
+        Assert.Equal(expected, DbEncryption.EngineKey(key));
+
+    [Theory]
+    [InlineData("raw:" + Hex32)]
+    [InlineData("raw:" + Hex32 + Hex32)]
+    [InlineData("raw:not hexadecimal, 32 characters..")]
+    public async Task A_raw_key_encrypts_rotates_and_decrypts(string key)
+    {
+        var options = await EncryptedSeedAsync(key);
+        Assert.False(await DbEncryption.IsPlaintextAsync(DbPath));
+        Assert.Equal(1, await CountGroupsAsync(DbEncryption.ApplyKey(RawCs, options)));
+
+        await DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions("key-2", key, false), NullLogger.Instance);
+        Assert.Equal(1, await CountGroupsAsync(DbEncryption.KeyedConnectionString(DbPath, "key-2")));
+
+        await DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions(key, "key-2", false), NullLogger.Instance);
+        await DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions(key, null, true), NullLogger.Instance);
+        Assert.True(await DbEncryption.IsPlaintextAsync(DbPath));
+        Assert.Equal(1, await CountGroupsAsync(RawCs));
+    }
+
+    [Theory]
+    [InlineData("raw:secret", null, "Harpo:DatabaseKey starts with")]
+    [InlineData("raw:bin:" + Hex32, null, "Harpo:DatabaseKey starts with")]
+    [InlineData("key-2", "raw:secret", "Harpo:PreviousDatabaseKey starts with")]
+    public async Task A_passphrase_the_engine_would_take_for_a_raw_key_is_refused_with_a_way_out(
+        string key, string? previous, string expected)
+    {
+        await EncryptedSeedAsync("key-1");
+        var before = await File.ReadAllBytesAsync(DbPath);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions(key, previous, false), NullLogger.Instance));
+
+        Assert.StartsWith(expected, ex.Message);
+        Assert.Contains("go back to Harpo 0.10", ex.Message);
+        Assert.DoesNotContain("secret", ex.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(DbPath));
+    }
+
+    [Theory]
+    [InlineData("secret-key")]
+    [InlineData("secret-key with & and ' and 100% ü")]
+    [InlineData("raw:" + Hex32)]
+    public async Task A_file_that_cannot_be_opened_does_not_put_the_key_in_the_message(string key)
+    {
+        // SQLite's own message repeats the whole URI it was given.
+        await SeedAsync(RawCs);
+        var missing = Path.Combine(_dir, "no-such-folder", "copy.db");
+        await using var source = await DbEncryption.AttachExclusiveAsync(DbPath, null, waitSeconds: 1);
+
+        var copying = await Assert.ThrowsAsync<SqliteException>(() => DbEncryption.CopyIntoAsync(source, missing, key));
+        var opening = await Assert.ThrowsAsync<SqliteException>(() => DbEncryption.AttachExclusiveAsync(missing, key, waitSeconds: 1));
+
+        foreach (var ex in new[] { copying, opening })
+        {
+            Assert.Equal(14, ex.SqliteErrorCode);
+            Assert.Contains("unable to open database", ex.Message);
+            Assert.Contains("copy.db", ex.Message);
+            Assert.DoesNotContain("key=", ex.ToString());
+            Assert.DoesNotContain("secret", ex.ToString());
+            Assert.DoesNotContain("3031323334", ex.ToString());
+        }
+    }
+
+    [Fact]
+    public async Task An_unusable_previous_key_that_is_not_needed_does_not_stop_the_start()
+    {
+        await EncryptedSeedAsync("key-1");
+        var options = new DbEncryptionOptions("key-1", "raw:secret", false);
+
+        await DbEncryption.EnsureEncryptionStateAsync(RawCs, options, NullLogger.Instance);
+
+        Assert.Equal(1, await CountGroupsAsync(DbEncryption.ApplyKey(RawCs, options)));
     }
 
     [Theory]
