@@ -573,6 +573,9 @@ listed here.
   and the personal vault belong to the username, so the next person to get that name
   would get those too. Harpo shows what there is before it goes ahead.
 
+Your own row says *you* and leads to your account page, where you change your password.
+Another site administrator has to do the rest, such as disabling your account.
+
 If two accounts have the same name, made on two sites before those had synced, neither
 can sign in until you remove one. Ask both people first.
 

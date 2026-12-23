@@ -384,7 +384,8 @@ async function groupId(page) {
         await page.evaluate(() => document.body.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
         await page.waitForFunction(() => !document.querySelector(".modal-panel"), { timeout: 8000 });
-        await sleep(400);
+        // A round trip to the server after the dialog has gone, so it can take a moment.
+        await page.waitForFunction(() => document.activeElement !== document.body, { timeout: 5000 }).catch(() => { });
         check("Escape closes the dialog and focus returns to its opener",
             (await focused(page)).includes("New password"), await focused(page));
 
@@ -728,7 +729,9 @@ async function groupId(page) {
             }
             return false;
         };
-        const found = await typeSearch(PERSONAL_ENTRY, () => !!document.querySelector(".search-others .search-hit"));
+        // The two lists load separately, in either order: wait for both.
+        const found = await typeSearch(PERSONAL_ENTRY, () => !!document.querySelector(".search-others .search-hit")
+            && !!document.querySelector(".vault-entries .empty-state"));
         const searchHit = await page.evaluate((name) => {
             const hit = [...document.querySelectorAll(".search-others .search-hit")].find((h) => h.textContent.includes(name));
             const link = hit?.querySelector("a.search-hit-vault");
@@ -1106,7 +1109,7 @@ async function groupId(page) {
         await viewer.evaluate(() => document.body.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
         await viewer.waitForFunction(() => !document.querySelector(".modal-panel"), { timeout: 8000 });
-        await sleep(400);
+        await viewer.waitForFunction(() => document.activeElement !== document.body, { timeout: 5000 }).catch(() => { });
         check("Escape closes the details and focus returns to the Details button",
             (await focused(viewer)) === "button:Details and notes", await focused(viewer));
 
