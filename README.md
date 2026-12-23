@@ -7,25 +7,33 @@ of silence and secrets. The mark is his own emblem: Harpocrates is Horus the
 child, and the **wedjat** — the Eye of Horus — was worn as an amulet of
 protection. Harpo's pupil is a keyhole.
 
-Built with **ASP.NET Core + Blazor** (interactive server rendering), authenticated
-against **Active Directory**, shipped as a **Docker** container, with built-in
-**cross-site replication**.
+People sign in with **accounts kept in Harpo** or with their **Active Directory**
+account. Built with **ASP.NET Core + Blazor** (interactive server rendering),
+shipped as a **Docker** container, with built-in **cross-site replication**.
 
 ![The vault](docs/screenshot-vault.png)
 
-Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md)**.
+Want to run it? Start with the [quick start](#quick-start). Using Harpo rather than
+running it? Read the **[user manual](docs/user-manual.md)**.
 
 ## Features
 
-- **Active Directory sign-in** — users log in with their AD credentials via a
+- **Its own accounts** — no directory needed. A site admin adds people and gives
+  each a one-time link to choose a password that nobody else ever knows. An
+  account works at every site, and disabling it ends its sessions everywhere.
+- **Or Active Directory sign-in** — users log in with their AD credentials via a
   direct LDAP(S) bind from the app; membership of a configurable AD group grants
-  site-admin rights. Works from Linux containers (no domain-joined host needed).
+  site-admin rights. Works from Linux containers (no domain-joined host needed),
+  and can have a few accounts of Harpo's own beside it.
 - **Groups gate access** — passwords live inside groups, and only users who have
   been added to a group, and site administrators, can see its passwords. Group admins manage membership;
   any user can create a group and becomes its admin. New members are picked
-  from directory suggestions and checked before they are added — an unknown or
-  disabled account is refused, and the directory's display name is stored
-  (see "Active Directory settings" for what that needs).
+  from suggestions and checked before they are added — an unknown or disabled
+  account is refused (with Active Directory that needs a service account, see
+  "Active Directory settings").
+- **One-time codes for signing in** — a code from an authenticator app on top of
+  the password, for everybody or for those who want it, with recovery codes for
+  a lost phone.
 - **Personal vaults** — everyone also gets a vault of their own, created the
   first time they open Harpo, for the passwords that are theirs alone. Only
   its owner can open it: site admins' see-everything right stops at it, and
@@ -86,86 +94,73 @@ Using Harpo rather than running it? Read the **[user manual](docs/user-manual.md
   when the server (or the network) is down. Admins can forbid this org-wide
   with one Docker environment variable.
 
-## Quick start — two-site replication demo
+## Quick start
 
-Requires only Docker. Authentication runs in built-in dev mode (no AD needed):
+One site with its own accounts, on any computer with Docker. It is a real
+installation: what you put in can stay. You need no clone and no build, only
+`docker-compose.yml`, because releases are published to Docker Hub as
+[`ryanjkendrick/harpo`](https://hub.docker.com/r/ryanjkendrick/harpo) (amd64 + arm64).
 
-```bash
-git clone https://github.com/ryanjkendrick/Harpo.git
-cd Harpo
-docker compose -f docker-compose.multisite.yml up -d --build
-```
-
-- Site **alpha**: <http://localhost:8081>
-- Site **beta**: <http://localhost:8082>
-- Sign in as `alice` / `alice` (site admin) or `bob` / `bob`.
-
-Create a group and a password on alpha, then open beta — within a few seconds the
-same data is there. The **Administration** page on each site shows peer health and
-the replication high-watermark vector.
-
-## Testing real AD logins — the Samba AD lab
-
-To exercise the genuine LDAP code path (bind, "Who am I?", `sAMAccountName`
-lookup, `memberOf` → site-admin mapping) without touching a real domain controller, the repo ships a
-lab compose file with a **Samba Active Directory DC**:
-
-```bash
-docker compose -f docker-compose.adtest.yml up -d --build
-```
-
-The first start provisions a throwaway `HARPO.LAB` domain (takes a minute; the
-Harpo container waits for the DC's healthcheck). Then open <http://localhost:8083>
-and sign in with a *directory* account:
-
-| Account | Password | Directory state | Result in Harpo |
-| --- | --- | --- | --- |
-| `ada` | `Passw0rd!` | member of the **Harpo Admins** AD group | site admin |
-| `grace` | `Passw0rd!` | regular user | normal user |
-
-Harpo here runs in real `Ldap` mode — the only lab-ism is
-`SkipCertificateValidation` for the DC's self-signed certificate. On Linux that
-switch works by setting `LDAPTLS_REQCERT=never` (libldap handles TLS and ignores
-the .NET certificate callback); with a real DC, leave it off and trust the DC's
-certificate properly. The domain data persists in the `samba-data`/`samba-etc`
-volumes; `docker compose -f docker-compose.adtest.yml down -v` resets the lab.
-Manage lab users with the usual tooling, e.g.:
-
-```bash
-docker exec harpo-samba-ad samba-tool user create casey 'Passw0rd!' --given-name=Casey
-```
-
-## Production deployment (single site, Active Directory)
-
-Releases are published to Docker Hub as
-[`ryanjkendrick/harpo`](https://hub.docker.com/r/ryanjkendrick/harpo)
-(multi-arch: amd64 + arm64), so a production install only needs
-`docker-compose.yml` — no clone, no build. From 0.8.0 the image runs on .NET
-11, whose x64 build needs a CPU with SSE4.2 and POPCNT (x86-64-v2: any x64
-server made after about 2009); on an older CPU it refuses to start. Any Arm64
-machine will do.
-
-1. Generate a master key and put it in `.env` next to `docker-compose.yml`:
+1. Get the compose file, in a folder of its own:
 
    ```bash
-   echo "HARPO_MASTER_KEY=$(openssl rand -base64 32)" > .env
+   mkdir harpo && cd harpo
+   curl -fsSLO https://raw.githubusercontent.com/ryanjkendrick/Harpo/main/docker-compose.yml
    ```
 
-2. Edit the `Auth__Ldap__*` values in `docker-compose.yml` for your domain.
+2. Make a master key. It encrypts everything secret in Harpo, and this leaves one
+   that is already there alone:
 
-3. Start it:
+   ```bash
+   [ -e .env ] || (umask 077; echo "HARPO_MASTER_KEY=$(openssl rand -base64 32)" > .env)
+   ```
+
+   **Keep a copy of the key somewhere else.** Without it nobody can read the
+   passwords again, not from a backup either.
+
+3. Start Harpo and look up the **setup code** in its log:
 
    ```bash
    docker compose up -d
+   docker compose logs harpo
    ```
 
-4. Put a TLS-terminating reverse proxy (Caddy, nginx, Traefik, IIS ARR) in front
-   of port 8080. The app serves plain HTTP and expects the proxy to handle HTTPS;
-   set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` in the container environment so
-   redirects and secure cookies respect `X-Forwarded-Proto`.
+   It takes a few seconds to appear. If it is not there yet, run the second line again.
 
-> **Back up two things:** the `/data` volume (database + cookie keys) and the
-> master key. Ciphertext without the master key is gone forever.
+4. Open <http://localhost:8080> on the same computer, enter the code and create your
+   account, which is the first **site administrator**. (Harpo on a server? Come in
+   through SSH for now, with `ssh -L 8080:localhost:8080 your-server`, and open the
+   same address.)
+
+5. Create a group and put passwords in it. The others are added under
+   **Administration → Accounts**, which gives each a link to choose a password. The link
+   has the address you have open yourself, so see to the next section first.
+
+The code stops anybody else from claiming the new site. It changes at every start, so
+use the last one in the log. If the container keeps restarting on an old x64 machine,
+its CPU may be the reason: SSE4.2 and POPCNT are needed (x86-64-v2, any x64 server
+made after about 2009). Any Arm64 machine will do.
+
+Your people are in Active Directory? Fill in that block of `docker-compose.yml`
+before step 3. There is then no setup code: see "Active Directory settings".
+
+## Before others use it
+
+- **HTTPS.** The container serves plain HTTP, and the compose file lets only the same
+  computer reach it. For everybody else put a reverse proxy in front that handles
+  HTTPS. If the site has a domain name, the **Caddy** block at the end of
+  `docker-compose.yml` is enough: uncomment it, enter the name and run
+  `docker compose up -d`. nginx, Traefik or IIS ARR on the same computer pass
+  requests on to port 8080, including WebSockets. The compose file sets
+  `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, so redirects, secure cookies, the
+  sign-in limits and the audit log go by what the proxy says about the visitor.
+- **Backups.** Two things are needed: the `/data` volume (database and cookie keys)
+  and the master key. Keep them apart, since together they open everything.
+- **One-time codes.** Set them up for your own account at least: see "One-time codes".
+- **A second site administrator**, so that a lost password is not a lost site.
+- **Updates.** `docker compose pull && docker compose up -d` brings fixes for the
+  version in the compose file. A new minor version means changing the image tag
+  there: read its release notes first.
 
 ### Keys from Docker secrets
 
@@ -189,6 +184,49 @@ The file's content (trimmed) becomes the value; this works for
 `Harpo__DatabaseKey`, `Replication__Key`, and any other key. A configured
 secret file that doesn't exist fails startup loudly rather than silently
 running with an empty key.
+
+## Who can sign in
+
+| `Auth__Mode` | Accounts |
+| --- | --- |
+| `Local` | Kept in Harpo |
+| `Ldap` | From Active Directory, and also ones kept in Harpo if `Auth__LocalAccounts` is `true` |
+| `Development` | Made-up ones from the configuration, for trying out only |
+| *(not set)* | `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
+
+### Accounts kept in Harpo
+
+- **The first one** is made on the setup page with the code from the log. A site with
+  replication peers offers that only once a peer has answered and has no accounts
+  either. Otherwise it gets the accounts from there.
+- **Adding people**: *Administration → Accounts → Add an account…* gives a link that
+  works once, for three days, and only on that site. Harpo sends no e-mail: pass it on
+  yourself, some way that only they can read, because whoever opens it chooses the
+  password.
+- **Usernames** are lower-case letters, digits, `.`, `-` and `_`, and cannot be changed.
+- **Passwords** have at least 15 characters (`Auth__MinPasswordLength`, not below 8) and
+  no rules about symbols. Very common ones are refused. Only a salted hash is stored, itself
+  encrypted with the master key.
+- **Forgotten**: *Reset password…* gives another such link, for one day. Whoever makes one
+  could use it themselves and sign in as that person, personal vault included. So the
+  person is told who made it on every page until they have read it, and both making and
+  using it are audited.
+- **Someone leaves**: disable the account, which ends their sessions, on other sites
+  within 30 seconds of the change arriving there. Better not to remove it: groups and
+  the personal vault belong to the username, so whoever gets that name next would get
+  those too. "Passwords to rotate" lists what they still know.
+- **Locked out**, with no site admin who can sign in: set `Auth__RecoverAdmin` to the
+  username of an account and restart. The log then has a code for `/recover`, which sets a
+  new password, removes that account's one-time codes and makes it a site admin. Take the
+  setting out again afterwards.
+- **Several sites**: an account made at one works at all of them. All must run 0.10 or
+  later before any can be added. If two sites make the same username before they have
+  synced, neither account can sign in until a site admin removes one.
+- **Beside Active Directory** (`Auth__LocalAccounts=true`): for an emergency account that
+  works while the directory is down, or for somebody who is not in it. A username has
+  one way in, so such an account cannot take a name the directory has. A site that uses
+  only the directory refuses anybody whose name is an account of another site, and the
+  Administration page says who.
 
 ### Active Directory settings
 
@@ -303,6 +341,63 @@ creator (and a site admin taking over a personal vault) is never marked: their
 identity came from their own sign-in. In Development mode the configured
 `Auth__DevUsers` are the directory (`Auth__DevUsers__N__Disabled=true` stands in
 for a disabled account).
+
+## One-time codes
+
+A stolen or guessed password is not enough to get in as someone who has set up
+**one-time codes**: signing in then also takes the six digits an authenticator
+app on their phone shows. They work the same for Active Directory accounts and
+for accounts kept in Harpo. (Not to be confused with the codes an *entry* can
+hold, see "2FA codes (TOTP)": these protect Harpo itself.)
+
+| `Auth__SecondFactor` | Who is asked for a code |
+| --- | --- |
+| `Optional` *(default)* | Those who have set codes up, on their account page (their name, top right). Site admins who have not are reminded on the Administration page |
+| `Required` | Everybody. Those without codes set them up at their next sign-in, before they get in |
+| `Off` | Nobody on this site, whatever they have set up. Harpo logs a warning at the start if anybody has |
+
+- **Setting up**: scan the QR code, or type in the key, and enter the code the
+  app shows and your password. Your other sessions on that site end. Harpo then
+  shows **ten recovery codes**, once. Each signs in once in place of the app. Keep
+  them away from the phone, and neither them nor the key in Harpo: they are what
+  gets you in.
+- **Lost the phone**: sign in with a recovery code, then move the codes to
+  another app on the account page.
+- **Lost the recovery codes too**: a site admin removes the codes under
+  *Administration → One-time codes*, for anybody but themselves. Make sure it is
+  really that person who asks: until they set codes up again, their password is
+  enough. They are told who removed them, on every page until they have read it,
+  and their account page goes on listing it.
+  A locked-out admin of a site with its own accounts can use
+  `Auth__RecoverAdmin`, which removes the codes as well. If the only site admin of
+  an Active Directory site is locked out, put a second person in the
+  `Auth__Ldap__AdminGroup` group and have them remove the codes.
+- **Limits**: a wrong code counts as a failed sign-in. Wrong codes are also counted
+  on their own, even with `Auth__Lockout__Enabled=false`, and only a right
+  one, a recovery code or a restart clears that count: after the fifth no code from
+  the app is accepted for 5 minutes, and every further one doubles that, up to an
+  hour. Recovery codes are too long to guess, so this limit does not apply to them.
+  The one on failed sign-ins does, so whoever knows the password can still block
+  the account for a few minutes at a time, as anybody can with wrong passwords.
+- **Timing**: after the password there are five minutes to give the code. A code
+  counts for 30 seconds before and after its own, so the clocks of server and
+  phone must agree roughly. It works once.
+- **Sessions already open**: turning codes on ends the person's others on that site
+  only, not at other sites, and setting `Required` ends nobody's. Those go on
+  without a code until they expire or the person signs out.
+- **Audited**: `account.codes` when codes are set up, moved, renewed, turned off or
+  removed, or a wrong code or password is given to do so. `login.success` says
+  when a code or recovery code was used, and `login.failure` when the password was
+  right and the code wrong, which can mean that somebody else knows the password.
+- **Several sites**: codes set up at one site count at all of them, and the key is
+  encrypted with the master key like every other secret. The setting is per site,
+  so set it alike everywhere. **A site older than 0.10 never asks for a code**, so
+  until it is upgraded a password alone still opens Harpo there. The
+  Administration page names such sites.
+
+Resetting someone's password leaves their codes in place. What they do not stop is
+phishing: someone lured to a false sign-in page can be made to give away the code
+along with the password.
 
 ## Offline access (PWA)
 
@@ -602,9 +697,10 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
-| `login.success` / `logout` | someone signs in or out |
-| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below) |
-| `login.blocked` | an account or a client address reaches its limit of failed sign-ins; once per block, not per refused attempt |
+| `account.codes` | someone's one-time codes for signing in are set up, moved to another app, turned off or removed, or get new recovery codes; or a wrong code or password is given to do that |
+| `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
+| `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
+| `login.blocked` | an account or a client address reaches its limit of failed sign-ins, or someone's one-time codes that of wrong ones; once per block, not per refused attempt |
 | `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
@@ -1029,14 +1125,18 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__Export__AllGroupsEnabled` | `false` | Allow site admins to download every shared group as one plain-text zip archive (never personal vaults); also needs `Harpo__Export__Enabled` — see "Import and export" |
 | `Harpo__Export__MinSecondsBetweenAllGroupsExports` | `60` | Per-user cooldown between all-groups archives |
 | `Harpo__Connections__MaxPerUser` | `20` | Interactive connections (roughly: open Harpo tabs) one account may hold at once; `0` = no limit |
-| `Auth__Mode` | `Ldap` | `Ldap` or `Development` |
+| `Auth__Mode` | *(empty)* | `Local` (accounts kept in Harpo), `Ldap` or `Development`. Empty means `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
+| `Auth__LocalAccounts` | `false` | With `Ldap`: also allow accounts kept in Harpo, for example an emergency one for when the directory is down |
+| `Auth__MinPasswordLength` | `15` | Shortest password accepted for accounts kept in Harpo; not below `8` |
+| `Auth__SecondFactor` | `Optional` | One-time codes when signing in: `Off`, `Optional` or `Required`. See "One-time codes" |
+| `Auth__RecoverAdmin` | *(empty)* | Username of a Harpo account to let back in: at the next start the log has a code for `/recover`, which sets a new password and makes it an enabled site admin. Remove it afterwards |
 | `Auth__DevUsers__N__*` | — | Dev-mode users (`Username`, `Password`, `DisplayName`, `IsSiteAdmin`, `Disabled`) |
 | `Auth__SessionHours` | `8` | How long a sign-in lasts: idle time when sliding, total time otherwise. Also the cookie's lifetime |
 | `Auth__SlidingExpiration` | `true` | Activity extends the session; `false` ends it `SessionHours` after sign-in however busy |
 | `Auth__RevalidateMinutes` | `15` | How often each signed-in account is re-checked against the directory (disabled? admin role changed?); `0` = never |
 | `Auth__RevalidateGraceMinutes` | `240` | While the directory cannot be reached, how long past a missed re-check a session survives before it ends |
 | `Auth__Ldap__ServiceUser` / `ServicePassword` | *(empty)* | Optional read-only account that makes LDAP re-checks and verified member selection possible — see "Active Directory settings" |
-| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form |
+| `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form. One-time codes have a limit of their own that stays on |
 | `Auth__Lockout__MaxFailuresPerAccount` | `5` | Failures against one account before it is blocked |
 | `Auth__Lockout__MaxFailuresPerIp` | `20` | Failures from one address (any accounts) before it is blocked |
 | `Auth__Lockout__WindowMinutes` | `15` | How long failures keep counting |
@@ -1082,8 +1182,11 @@ All settings can be given as environment variables (`Section__Key` form).
 - **Personal vaults are private from colleagues and site admins, not from the
   operator.** The owner-only rule is an access check like group membership;
   the entries are encrypted under the same master key as everything else.
-  A site admin's one power over a personal vault — converting it into a group
-  — is one-way, audited, and visible to the owner.
+  A site admin can convert one into a group, which is one-way, audited, and
+  visible to the owner. With accounts kept in Harpo they can also make a link
+  that resets someone's password, and could use it to sign in as them: making
+  and using it are audited, and the owner is told. (Whoever can reset AD
+  passwords can do the same on an AD site.)
 - The AD bind sends the user's password to the DC — use LDAPS (`UseSsl=true`).
   Failed logins are logged; invalid and unreachable-DC cases are distinguished.
 - **Who signed in is decided by the directory, not by what was typed.** After
@@ -1094,7 +1197,9 @@ All settings can be given as environment variables (`Section__Key` form).
 - **Brute-force lockout** is on by default: 5 failures against an account (or 20
   from one address across any accounts) within 15 minutes blocks further
   attempts for 5 minutes — tune via `Auth__Lockout__*`. Only *failures* count;
-  an unreachable DC does not. While blocked, attempts never reach the
+  an unreachable DC does not. Guesses sent all at once are held to the same
+  limits: no more are checked together than there are failures left, and the
+  rest wait their turn. While blocked, attempts never reach the
   authenticator, so a password spray also stops generating LDAP binds against
   your domain controllers (and stops feeding AD's own account-lockout counter).
   Inherent trade-off of any lockout: someone who knows a username can
@@ -1177,6 +1282,56 @@ as strong as its least-trusted site. Specifically:
   benign edit. Re-removing the member replicates normally. (This is the same
   family as the cross-site admin collision noted under "Cross-site replication".)
 
+## Two-site replication demo
+
+Two sites on one computer, to see replication at work. **For trying out only**: the
+users are made up, and their passwords and the keys are in the compose file.
+
+```bash
+git clone https://github.com/ryanjkendrick/Harpo.git
+cd Harpo
+docker compose -f docker-compose.multisite.yml up -d --build
+```
+
+- Site **alpha**: <http://localhost:8081>
+- Site **beta**: <http://localhost:8082>
+- Sign in as `alice` / `alice` (site admin) or `bob` / `bob`.
+
+Create a group and a password on alpha, then open beta — within a few seconds the
+same data is there. The **Administration** page on each site shows peer health and
+the replication high-watermark vector.
+
+## Testing real AD logins — the Samba AD lab
+
+To exercise the genuine LDAP code path (bind, "Who am I?", `sAMAccountName`
+lookup, `memberOf` → site-admin mapping) without touching a real domain controller, the repo ships a
+lab compose file with a **Samba Active Directory DC**:
+
+```bash
+docker compose -f docker-compose.adtest.yml up -d --build
+```
+
+The first start provisions a throwaway `HARPO.LAB` domain (takes a minute; the
+Harpo container waits for the DC's healthcheck). Then open <http://localhost:8083>
+and sign in with a *directory* account:
+
+| Account | Password | Directory state | Result in Harpo |
+| --- | --- | --- | --- |
+| `ada` | `Passw0rd!` | member of the **Harpo Admins** AD group | site admin |
+| `grace` | `Passw0rd!` | regular user | normal user |
+
+Harpo here runs in real `Ldap` mode — the only lab-ism is
+`SkipCertificateValidation` for the DC's self-signed certificate. On Linux that
+switch works by setting `LDAPTLS_REQCERT=never` (libldap handles TLS and ignores
+the .NET certificate callback); with a real DC, leave it off and trust the DC's
+certificate properly. The domain data persists in the `samba-data`/`samba-etc`
+volumes; `docker compose -f docker-compose.adtest.yml down -v` resets the lab.
+Manage lab users with the usual tooling, e.g.:
+
+```bash
+docker exec harpo-samba-ad samba-tool user create casey 'Passw0rd!' --given-name=Casey
+```
+
 ## Development
 
 Needs the .NET 11 SDK (`global.json` asks for 11.0.100 or a later 11.0
@@ -1203,8 +1358,9 @@ urgent fix branches from `main` as `hotfix/<name>` and merges into both.
 Every pull request into `develop` or `main`, and every push to `develop`, runs
 `.github/workflows/ci.yml`: the unit suite in Release, a check that the EF
 model has no changes missing a migration, and the browser end-to-end suites
-(offline vault, interactive UI, sessions) against the two-site demo built
-from that commit on the runner. It needs no secrets, so pull requests from
+(offline vault, interactive UI, sessions, accounts) against the two-site demo built
+from that commit on the runner. It also follows the quick start above with the
+shipped `docker-compose.yml`. It needs no secrets, so pull requests from
 forks run it too. The multi-architecture image is built only when releasing.
 
 ### Releasing
@@ -1224,7 +1380,7 @@ for testing. Forks: change the `IMAGE` name in
 `.github/workflows/release.yml` and in `docker-compose.yml`.
 
 Two things are pinned on purpose and move only by hand. `docker-compose.yml`
-names a release line (`:0.9`) rather than `latest`, so a new minor version
+names a release line (`:0.10`) rather than `latest`, so a new minor version
 means updating that tag as part of the release. And the workflow's actions are
 pinned to commit SHAs rather than tags — the file's header says how to update
 one.
@@ -1234,10 +1390,20 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.9 to 0.10: keep your own compose file** and change only the image
+  tag in it. The `docker-compose.yml` here now sets up accounts kept in Harpo, with
+  Active Directory as a block to uncomment. If it replaces the file of a site on
+  Active Directory, that site stops asking the directory, signs everybody out and shows the setup
+  page. Nothing is lost: do not go through the setup, put your settings back and
+  restart. With your own file nothing changes for a site on Active Directory, except
+  that people may now set up one-time codes (`Auth__SecondFactor=Off` prevents it).
+  Upgrade every site before adding accounts or requiring codes, since 0.9 knows
+  neither. A misspelt `Auth__Mode` now stops Harpo at the start. A site on Active
+  Directory can go back to 0.9, one with only its own accounts cannot.
 - **Upgrading from 0.8 to 0.9: set `Auth__Ldap__AdminGroup` if you never did.**
   Up to 0.8 a site that left it out treated any AD group named `Harpo Admins` as
   its site admins; from 0.9 it has none, and says so in the log at every start.
-  The shipped `docker-compose.yml` has always set it. Check yours before
+  The shipped `docker-compose.yml` always set it. Check yours before
   upgrading, on every site, since each has its own settings. Nothing is lost if
   you miss it: groups and their admins stay as they are, and site admins are back
   after setting it, restarting and signing in again. Nothing else needs doing:

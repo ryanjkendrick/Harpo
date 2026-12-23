@@ -15,7 +15,7 @@ public class PasswordStrengthTests
     [InlineData("12345678", 0)]
     [InlineData("qwerty", 0)]
     [InlineData("aaaaaaaaaaaa", 0)]    // two-ish distinct chars
-    public void Terrible_passwords_score_zero(string password, int expected) =>
+    public void Very_weak_passwords_score_zero(string password, int expected) =>
         Assert.Equal(expected, PasswordStrength.Score(password));
 
     [Fact]
@@ -37,7 +37,7 @@ public class PasswordStrengthTests
     [Fact]
     public void Labels_cover_all_buckets()
     {
-        Assert.Equal("terrible", PasswordStrength.Label(0));
+        Assert.Equal("very weak", PasswordStrength.Label(0));
         Assert.Equal("strong", PasswordStrength.Label(4));
         Assert.Equal("unscored", PasswordStrength.Label(null));
     }

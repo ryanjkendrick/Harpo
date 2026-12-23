@@ -24,23 +24,23 @@
     }
     else if (_loading)
     {
-        <p class="muted">Analyzing…</p>
+        <p class="muted">Analysing…</p>
     }
     else if (_report is null)
     {
         <div class="empty-state">
             <span class="empty-icon">🩺</span>
             <p class="muted">
-                The health report covers groups you administer — you don't administer any yet.
-                Group admins see their groups; site admins see the whole vault.
+                The health report covers groups you administer, and you do not administer any yet.
+                Group admins see their groups; site administrators see every group.
             </p>
         </div>
     }
     else
     {
         <p class="muted">
-            Weak, reused, and stale passwords across
-            @(_report.Analyzed == 1 ? "1 entry" : $"{_report.Analyzed} entries") in your scope.
+            Weak, reused and stale passwords across
+            the @(_report.Analyzed == 1 ? "1 entry" : $"{_report.Analyzed} entries") this report covers for you.
             Reuse is detected from keyed fingerprints — no passwords are decrypted to build this page.
         </p>
 
@@ -52,7 +52,7 @@
                 </div>
                 <div class="stat">
                     <span class="stat-value">@_report.Analyzed</span>
-                    <span class="stat-label">analyzed</span>
+                    <span class="stat-label">analysed</span>
                 </div>
                 <div class="stat">
                     <span class="stat-value">@_report.Weak.Count</span>
@@ -73,7 +73,7 @@
             <h2>Weak passwords</h2>
             @if (_report.Weak.Count == 0)
             {
-                <p class="muted">None — nothing here scores below "fair". 🎉</p>
+                <p class="muted">None — nothing here scores below "fair".</p>
             }
             else
             {
@@ -103,7 +103,7 @@
             <h2>Reused passwords</h2>
             @if (_report.Reused.Count == 0)
             {
-                <p class="muted">None — every entry in your scope has a unique password. 🎉</p>
+                <p class="muted">None — every entry here has a unique password.</p>
             }
             else
             {
@@ -137,7 +137,7 @@
             <h2>Stale passwords</h2>
             @if (_report.Stale.Count == 0)
             {
-                <p class="muted">None — everything has been rotated within @(_report.StaleDays) days. 🎉</p>
+                <p class="muted">None — everything has been rotated within @(_report.StaleDays) days.</p>
             }
             else
             {

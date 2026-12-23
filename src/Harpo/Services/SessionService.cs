@@ -32,10 +32,24 @@ public class AuthSessionOptions
 public sealed record EndedSessions(string Username, string Reason, int Count, DateTime AtUtc)
 {
     public const string Disabled = "disabled in the directory";
+    /// <summary>A local account was disabled, or shares its name with another one.</summary>
+    public const string AccountDisabled = "account disabled";
+    public const string PasswordChanged = "password changed";
     public const string RoleChanged = "admin role changed";
+    /// <summary>The site no longer signs people in the way this session was opened.</summary>
+    public const string MethodOff = "sign-in method switched off";
+    /// <summary>Someone from the directory whose username is also a local account: two people, one vault.</summary>
+    public const string NameTaken = "username belongs to a local account";
+    public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
     public const string Unreachable = "directory unreachable";
     /// <summary>The grace period ran out, but nothing shows the directory was at fault: Harpo itself may have been stopped.</summary>
     public const string NotRechecked = "not re-checked in time";
+}
+
+/// <summary>A sign-in that was right a moment ago, or right for another person; <see cref="Reason"/> as in <see cref="EndedSessions"/>.</summary>
+public sealed class SessionRefusedException(string reason) : Exception($"No session was opened: {reason}.")
+{
+    public string Reason { get; } = reason;
 }
 
 /// <summary>
@@ -79,7 +93,8 @@ public sealed class SessionService
     internal static readonly TimeSpan TouchInterval = TimeSpan.FromMinutes(1);
 
     private readonly IDbContextFactory<HarpoDbContext> _dbFactory;
-    private readonly IAuthenticator _authenticator;
+    private readonly IAccountStatus _accounts;
+    private readonly SignInMethods _methods;
     private readonly AuthSessionOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<SessionService> _logger;
@@ -94,11 +109,12 @@ public sealed class SessionService
     private string GraceEndedReason => _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
 
     public SessionService(
-        IDbContextFactory<HarpoDbContext> dbFactory, IAuthenticator authenticator,
+        IDbContextFactory<HarpoDbContext> dbFactory, IAccountStatus accounts, SignInMethods methods,
         IOptions<AuthSessionOptions> options, TimeProvider time, ILogger<SessionService> logger)
     {
         _dbFactory = dbFactory;
-        _authenticator = authenticator;
+        _accounts = accounts;
+        _methods = methods;
         _options = options.Value;
         _time = time;
         _logger = logger;
@@ -110,8 +126,16 @@ public sealed class SessionService
     private TimeSpan RevalidateInterval => TimeSpan.FromMinutes(Math.Max(_options.RevalidateMinutes, 0));
     private TimeSpan Grace => TimeSpan.FromMinutes(Math.Max(_options.RevalidateGraceMinutes, 0));
 
-    /// <summary>Records a sign-in the directory just vouched for; returns the id for the cookie.</summary>
-    public async Task<string> CreateAsync(AuthResult result, CancellationToken ct = default)
+    /// <summary>
+    /// Records a sign-in that was just vouched for; returns the id for the cookie.
+    /// Throws <see cref="SessionRefusedException"/> if the account changed while the
+    /// password was being checked: what ends its sessions has already run.
+    /// </summary>
+    /// <param name="withoutCode">
+    /// No one-time code was asked for, as the person had none. Refused if they do now:
+    /// turning codes on ends the sessions opened without one, and this one would be missed.
+    /// </param>
+    public async Task<string> CreateAsync(AuthResult result, bool withoutCode = false, CancellationToken ct = default)
     {
         var now = _time.GetUtcNow().UtcDateTime;
         var session = new UserSession
@@ -119,14 +143,54 @@ public sealed class SessionService
             Id = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32)),
             Username = result.Username.ToLowerInvariant(),
             IsSiteAdmin = result.IsSiteAdmin,
+            CredentialStamp = result.CredentialStamp,
             CreatedAtUtc = now,
             LastSeenAtUtc = now,
             LastValidatedAtUtc = now,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        using var gate = await db.BeginExclusiveWriteAsync(ct);
+        if (OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault()) is { } reason)
+        {
+            throw new SessionRefusedException(reason);
+        }
+        if (withoutCode && await SecondFactorService.FindAsync(db, session.Username, ct) is not null)
+        {
+            throw new SessionRefusedException(EndedSessions.CodesTurnedOn);
+        }
         db.UserSessions.Add(session);
         await db.SaveChangesAsync(ct);
         return session.Id;
+    }
+
+    /// <summary>Why <see cref="CreateAsync"/> would refuse this at the moment; null if it would not.</summary>
+    public async Task<string?> WhyRefusedAsync(AuthResult result, CancellationToken ct = default)
+    {
+        var session = new UserSession
+        {
+            Username = result.Username.ToLowerInvariant(), IsSiteAdmin = result.IsSiteAdmin, CredentialStamp = result.CredentialStamp,
+        };
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault());
+    }
+
+    /// <summary>
+    /// Why a session does not match what this site stores and is set to; null if it
+    /// does. Every local account's session has a stamp and no other session has.
+    /// </summary>
+    private string? OutdatedReason(UserSession session, LocalAccount? account)
+    {
+        if (session.CredentialStamp.Length == 0)
+        {
+            return _methods.OnlyLocalAccounts ? EndedSessions.MethodOff
+                : account is not null ? EndedSessions.NameTaken
+                : null;
+        }
+        return !_methods.LocalAccounts ? EndedSessions.MethodOff
+            : account is not { CanSignIn: true } ? EndedSessions.AccountDisabled
+            : session.CredentialStamp != account.Stamp ? EndedSessions.PasswordChanged
+            : session.IsSiteAdmin != account.Account.IsSiteAdmin ? EndedSessions.RoleChanged
+            : null;
     }
 
     /// <summary>Sign-out: the session ends for every tab and request that shares it. False if it had already ended.</summary>
@@ -169,6 +233,13 @@ public sealed class SessionService
         var normalized = username.Trim().ToLowerInvariant();
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         return await db.UserSessions.Where(s => s.Username == normalized).ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>Ends every session of someone, on this site, but the one they are using.</summary>
+    public async Task EndOthersAsync(UserContext user, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        await db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId).ExecuteDeleteAsync(ct);
     }
 
     /// <summary>
@@ -249,6 +320,40 @@ public sealed class SessionService
     }
 
     /// <summary>
+    /// Ends the sessions that no longer match what this site stores or how it is set
+    /// up: local accounts that were disabled, lost or gained admin rights, or got
+    /// another password (on another site, normally: a change made here ends them at
+    /// once), and sign-in methods switched off since. Asks no directory. Returns
+    /// the number ended.
+    /// </summary>
+    public async Task<int> EndOutdatedAsync(CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var sessions = await db.UserSessions.AsNoTracking().ToListAsync(ct);
+        if (sessions.Count == 0)
+        {
+            return 0;
+        }
+        var names = sessions.Select(s => s.Username).Distinct().ToList();
+        var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
+        var ended = 0;
+        foreach (var group in sessions
+            .Select(s => (Session: s, Reason: OutdatedReason(s, accounts[s.Username].FirstOrDefault())))
+            .Where(s => s.Reason is not null)
+            .GroupBy(s => (s.Session.Username, s.Session.CredentialStamp, s.Reason)))
+        {
+            var (username, stamp, reason) = group.Key;
+            var ids = group.Select(s => s.Session.Id).ToList();
+            // Not one that moved on to a new password after it was read above.
+            var count = await db.UserSessions.Where(s => ids.Contains(s.Id) && s.CredentialStamp == stamp).ExecuteDeleteAsync(ct);
+            ended += count;
+            NoteEnded(username, reason!, count);
+            _logger.LogInformation("Ended {Count} session(s) of {User}: {Reason}", count, username, reason);
+        }
+        return ended;
+    }
+
+    /// <summary>
     /// Re-checks every session whose last directory check is RevalidateMinutes
     /// old — one directory query per account, not per session. Disabled (or
     /// deleted) accounts lose all their sessions; sessions whose site-admin flag
@@ -279,7 +384,7 @@ public sealed class SessionService
             RevalidationResult result;
             try
             {
-                result = await _authenticator.RevalidateAsync(account.Key, ct);
+                result = await _accounts.RevalidateAsync(account.Key, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -409,6 +514,7 @@ public sealed class SessionMaintenanceService : BackgroundService
             {
                 try
                 {
+                    await _sessions.EndOutdatedAsync(stoppingToken);
                     await _sessions.RevalidateDueAsync(stoppingToken);
                     await _sessions.PurgeExpiredAsync(stoppingToken);
                     await _signIns.SessionsEndedAsync(_sessions.TakeEnded());

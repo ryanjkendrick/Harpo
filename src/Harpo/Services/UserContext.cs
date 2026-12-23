@@ -19,6 +19,9 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
     /// </summary>
     public string? SessionId { get; init; }
 
+    /// <summary>The username as typed when signing in; see <see cref="HarpoClaims.TypedName"/>.</summary>
+    public string TypedName { get; init; } = Username;
+
     public static UserContext FromPrincipal(ClaimsPrincipal principal)
     {
         var username = principal.Identity?.Name
@@ -30,6 +33,7 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
             // A principal without a session claim (a cookie from before sessions
             // existed) gets an id that matches no session: denied, never exempt.
             SessionId = principal.FindFirstValue(HarpoClaims.SessionId) ?? "",
+            TypedName = principal.FindFirstValue(HarpoClaims.TypedName) ?? username,
         };
     }
 }

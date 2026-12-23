@@ -8,6 +8,8 @@
 @inject IOptions<ReplicationOptions> ReplicationConfig
 @inject IOptions<Harpo.Offline.OfflineOptions> OfflineConfig
 @inject GroupService Groups
+@inject AccountService Accounts
+@inject SecondFactorService Codes
 @inject AuditService Audit
 @inject SignInAudit SignIns
 @inject IconService Icons
@@ -25,6 +27,11 @@
 
     <nav class="section-nav" aria-label="Sections of this page">
         <a href="/admin#site">This site</a>
+        @if (Accounts.Enabled)
+        {
+            <a href="/admin#accounts">Accounts</a>
+        }
+        <a href="/admin#one-time-codes">One-time codes</a>
         <a href="/admin#replication">Replication</a>
         <a href="/admin#audit">Audit log</a>
         <a href="/admin#icons">Icons</a>
@@ -32,12 +39,20 @@
         <a href="/admin#export">Export</a>
     </nav>
 
+    @if (_remindOfCodes)
+    {
+        <div class="alert alert-warning codes-reminder">
+            You are a site administrator and sign in with only a password. <a href="/account/codes">Set up one-time codes</a>,
+            so that someone who learns your password cannot sign in as you.
+        </div>
+    }
+
     <section class="panel" id="site">
         <h2>This site</h2>
         <div class="stat-row">
             <div class="stat">
                 <span class="stat-value mono">@Engine.SiteId</span>
-                <span class="stat-label">site id</span>
+                <span class="stat-label">site ID</span>
             </div>
             <div class="stat">
                 <span class="stat-value">@(_status?.Groups.ToString() ?? "…")</span>
@@ -72,6 +87,34 @@
             </div>
         }
     </section>
+
+    @if (Accounts.Enabled && _user is not null)
+    {
+        <AccountsPanel User="_user" OnChanged="LoadAuditAsync" />
+    }
+    else if (_elsewhere is { Usernames.Count: > 0 } elsewhere)
+    {
+        <section class="panel" id="accounts-elsewhere">
+            <h2>Accounts at other sites</h2>
+            <p class="muted">
+                These usernames belong to accounts kept in Harpo itself, made at a site this one syncs with or before this
+                one used only the directory. Anybody in the directory with one of them is refused here, because they would
+                open that account's vault. If they are two people, give one of them another username. If it is the same
+                person, remove the account at a site that uses accounts kept in Harpo (or set
+                <code>Auth__LocalAccounts=true</code> here for as long as that takes): their groups and vault stay with the username.
+            </p>
+            @if (elsewhere.RefusedHere.Count > 0)
+            {
+                <div class="alert alert-warning">Refused in the last 30 days: <strong>@string.Join(", ", elsewhere.RefusedHere)</strong></div>
+            }
+            <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
+        </section>
+    }
+
+    @if (_user is not null)
+    {
+        <SecondFactorsPanel User="_user" OnChanged="LoadAuditAsync" />
+    }
 
     <section class="panel" id="replication">
         <h2>Cross-site replication</h2>
@@ -150,10 +193,10 @@
 
         @if (_status is not null && _status.Vector.Count > 0)
         {
-            <h3>High-watermark vector</h3>
+            <h3>Replication positions</h3>
             <p class="muted">
-                Highest change sequence this site has seen from each origin — replication
-                is caught up when peers report the same numbers.
+                The number of the latest change this site has from each site. Replication has caught up when
+                every site shows the same numbers.
             </p>
             <div class="vector">
                 @foreach (var (site, seq) in _status.Vector.OrderBy(kv => kv.Key, StringComparer.Ordinal))
@@ -167,7 +210,7 @@
     <section class="panel" id="audit">
         <h2>Audit log</h2>
         <p class="muted">
-            Who signed in, and who revealed, copied, or deleted what — recorded
+            Who signed in, and who revealed, copied or deleted what — recorded
             @(Audit.Enabled ? "on this site" : "on other sites only") and replicated everywhere.
             @if (!Audit.Enabled)
             {
@@ -176,7 +219,7 @@
             else
             {
                 <span class="badge badge-ok" title="Set Harpo__Audit__Enabled=false to stop recording on this site.">recording on</span>
-                <span class="badge">@(Audit.RetentionDays > 0 ? $"kept {Audit.RetentionDays}d" : "kept forever")</span>
+                <span class="badge">@(Audit.RetentionDays > 0 ? Audit.RetentionDays == 1 ? "kept 1 day" : $"kept {Audit.RetentionDays} days" : "kept forever")</span>
                 @if (!SignIns.Enabled)
                 {
                     <span class="badge" title="Set Harpo__Audit__SignIns=true to record sign-ins on this site.">sign-ins not recorded</span>
@@ -193,7 +236,7 @@
                             @onclick="() => SetAuditCategoryAsync(category)">@label</button>
                 }
             </div>
-            <input class="search" type="search" placeholder="Filter by user, action, target, or address…"
+            <input class="search" type="search" placeholder="Filter by user, action, target or address…"
                    aria-label="Filter the events shown" @bind="_auditFilter" @bind:event="oninput"
                    @bind:after="OnAuditFilterTypedAsync" />
         </div>
@@ -252,8 +295,8 @@
     <section class="panel" id="icons">
         <h2>Icon catalogue</h2>
         <p class="muted">
-            Custom icons available for password entries. Deleting one leaves
-            entries using it on the default glyph.
+            Custom icons available for password entries. Entries that use a deleted icon
+            show the default icon instead.
         </p>
 
         <div class="form-row icon-add-row">
@@ -280,8 +323,8 @@
         {
             <p class="muted small">
                     Server folder: <span class="mono">@Icons.ImportPath</span> — images placed
-                    there are imported at startup (a hostname filename like
-                    <span class="mono">gitlab.com.png</span> auto-attributes the icon).
+                    there are imported at startup (a file named after a host, such as
+                <span class="mono">gitlab.com.png</span>, is matched to that host automatically).
                 <button class="btn btn-ghost btn-sm" @onclick="ImportIconsAsync">Import now</button>
                 @if (_importResult is not null)
                 {
@@ -361,7 +404,8 @@
         <section class="panel">
             <h2>Groups without an admin</h2>
             <div class="alert alert-warning">
-                Nobody can manage the membership of these groups. This happens when admins on two sites
+                These groups have no admin of their own, so only site administrators can manage their members.
+                This happens when admins on two sites
                 demote or remove each other while the sites are out of contact — each change was valid
                 where it was made, and replication keeps both. Members keep their access; open the group
                 and appoint an admin.
@@ -387,7 +431,7 @@
         <section class="panel">
             <h2>Deleted groups</h2>
             <p class="muted">
-                @_deletedGroupsTotal deleted. Restoring a group brings back the passwords that were not deleted individually.
+                @(_deletedGroupsTotal == 1 ? "1 deleted group." : $"{_deletedGroupsTotal:N0} deleted groups.") Restoring a group brings back the passwords that were not deleted individually.
                 Purging one erases it and every password in it for good, on every site.
             </p>
             @if (_purgedGroupMessage is not null)
@@ -428,10 +472,10 @@
         <h2>Personal vaults</h2>
         <p class="muted">
             Everyone gets a personal vault the first time they open Harpo. Only its owner can
-            see what is in it — you included. When someone leaves, <strong>take their vault
+            see what is in it; you cannot. When someone leaves, <strong>take their vault
             over</strong>: it becomes an ordinary group with you as an admin, so company accounts
-            they kept there are not lost. The owner keeps their membership (if they are still
-            around, they see it happen), the takeover is recorded in the audit log, and their
+            they kept there are not lost. The owner keeps their membership (if they still have access,
+            they see it happen), the takeover is recorded in the audit log, and their
             next visit gives them a fresh personal vault.
         </p>
         @if (_personalVaults is null)
@@ -531,8 +575,8 @@
                             <span class="muted">created by @g.Group.CreatedBy</span>
                         </div>
                         <div class="group-card-meta">
-                            <span>@g.MemberCount members</span>
-                            <span>@g.EntryCount passwords</span>
+                            <span>@g.MemberCount @(g.MemberCount == 1 ? "member" : "members")</span>
+                            <span>@g.EntryCount @(g.EntryCount == 1 ? "password" : "passwords")</span>
                         </div>
                     </a>
                 }
@@ -549,7 +593,7 @@
             <p class="muted">
                 Download every shared group on this site as one archive: a file per group, each the same as
                 that group's own export, so it imports back into a Harpo vault unchanged. The archive is
-                <strong>not encrypted</strong> and is recorded in the audit log. Personal vaults are never
+                <strong>not encrypted</strong>, and the export is recorded in the audit log. Personal vaults are never
                 included.
             </p>
             <button type="button" class="btn btn-ghost export-all-open" @onclick="() => _exportAllOpen = true">
@@ -559,12 +603,12 @@
         else
         {
             <p class="muted export-all-off">
-                Exporting all groups at once is off. To allow it, set
+                Exporting all groups at once is off. To allow it, read "Import and export" in the README, then set
                 <span class="mono">Harpo__Export__AllGroupsEnabled=true</span>@if (!Vault.ExportEnabled)
                 {
                     <text> and </text><span class="mono">Harpo__Export__Enabled=true</span>
                 }
-                and restart — and read "Import and export" in the README first.
+                and restart Harpo.
             </p>
         }
     </section>
@@ -726,6 +770,7 @@
     }
 
     private UserContext? _user;
+    private bool _remindOfCodes;
     private ReplicationStatusResponse? _status;
     private List<GroupSummary>? _groups;
     private List<AuditEvent>? _auditEvents;
@@ -833,9 +878,9 @@
     private static readonly (AuditCategory Category, string Label, string Hint)[] AuditCategoryChips =
     [
         (AuditCategory.All, "All", "Every recorded event"),
-        (AuditCategory.Reveals, "Reveals", "Passwords and 2FA codes shown or copied, vaults and all groups exported"),
-        (AuditCategory.Changes, "Changes", "Memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
-        (AuditCategory.Deletions, "Deletions", "Passwords, groups, members and icons removed"),
+        (AuditCategory.Reveals, "Reveals", "Passwords and 2FA codes shown or copied, and exports of a vault or of all groups"),
+        (AuditCategory.Changes, "Changes", "Accounts, memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
+        (AuditCategory.Deletions, "Deletions", "Passwords, groups, members, icons and accounts removed"),
         (AuditCategory.SignIns, "Sign-ins", "Sign-ins and sign-outs, refused and blocked attempts, sessions Harpo ended"),
         (AuditCategory.Background, "Background", "Routine activity: offline syncs, report views"),
     ];
@@ -896,6 +941,7 @@
         await LoadAuditAsync();
     }
     private Timer? _refreshTimer;
+    private AccountsElsewhere? _elsewhere;
 
     private const int AuditPageSize = 50;
     private static readonly TimeSpan AuditFilterDebounce = TimeSpan.FromMilliseconds(250);
@@ -917,7 +963,9 @@
     protected override async Task OnInitializedAsync()
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
+        _remindOfCodes = Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
         _groups = await Groups.GetMyGroupsAsync(_user);
+        _elsewhere = await Accounts.GetElsewhereAsync(_user);
         _status = await Engine.GetStatusAsync();
         await LoadAuditAsync();
         await LoadDeletedGroupsAsync();
@@ -1053,6 +1101,7 @@
         return span.TotalSeconds < 5 ? "just now"
             : span.TotalSeconds < 90 ? $"{Math.Round(span.TotalSeconds)}s ago"
             : span.TotalMinutes < 90 ? $"{Math.Round(span.TotalMinutes)}m ago"
-            : $"{Math.Round(span.TotalHours)}h ago";
+            : span.TotalHours < 36 ? $"{Math.Round(span.TotalHours)}h ago"
+            : $"{Math.Round(span.TotalDays)}d ago";
     }
 }

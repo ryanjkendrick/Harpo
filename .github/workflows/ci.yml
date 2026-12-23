@@ -114,6 +114,20 @@ jobs:
         working-directory: tests/e2e
         run: node session.e2e.js
 
+      # Starts and removes two sites of its own, from the image built above.
+      - name: Accounts kept in Harpo (67 checks)
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        working-directory: tests/e2e
+        env:
+          HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
+        run: mkdir -p "$HARPO_SHOTS" && node accounts.e2e.js
+
+      # The compose file people download, as it is, with the image built above in
+      # place of the released one.
+      - name: Quick start
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        run: tests/e2e/quick-start.sh harpo:latest
+
       # Closing any handle on the file would have dropped this lock while the app
       # runs. harpo-alpha has by now been through the Administration page.
       - name: SQLite still holds its lock on the database file

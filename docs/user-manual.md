@@ -5,8 +5,8 @@ that only the right people can open, remembers every password an account has
 ever had, generates 2FA codes for shared accounts, and gives you a **personal
 vault** for the passwords that are yours alone.
 
-This manual is about using Harpo in the browser. Setting a Harpo site up (Active
-Directory, replication, backups) is covered in the [README](../README.md); if
+This manual is about using Harpo in the browser. Setting a Harpo site up (HTTPS,
+Active Directory, replication, backups) is covered in the [README](../README.md); if
 you are the person running the server, read that too.
 
 ## Contents
@@ -38,7 +38,8 @@ you are the person running the server, read that too.
   can also add and change passwords; *admins* additionally run the group and
   decide who is in it.
 - **Site administrators** see every group and look after the Harpo site as a
-  whole. They are chosen by your directory, not inside Harpo.
+  whole. Where people sign in with Active Directory, a group there decides who
+  they are; otherwise other site administrators do, in Harpo.
 - **Your personal vault** is for passwords only you should see. Nobody else can
   open it, site administrators included.
 - **Nothing is forgotten by accident.** Every password an entry has ever had
@@ -49,10 +50,18 @@ you are the person running the server, read that too.
 
 ## Signing in and out
 
-Open Harpo in your browser and sign in with your normal **Active Directory
-account**: the short username you use at work (not your e-mail address) and
-your usual password. Harpo does not keep a password of its own for you; when
-you change your Windows password, you use the new one here too.
+Open Harpo in your browser and sign in with your username and password. Which
+those are depends on how your organisation runs Harpo; the line under the form
+says so:
+
+- **An account made in Harpo.** A site administrator gives you a link. It opens a
+  page where you choose your password, works only once and expires after three
+  days. The page also shows your username. To change the password later, click your
+  name at the top right. If you have forgotten it, ask a site administrator for
+  another link.
+- **Your Active Directory account**: the short username you use at work (not your
+  e-mail address) and your usual password. Harpo does not keep that password;
+  when you change your Windows password, you use the new one here too.
 
 ![The sign-in page](manual/sign-in.png)
 
@@ -61,9 +70,17 @@ A few things to know:
 - After several wrong passwords in a row, sign-in for that account pauses for a
   while. Wait a few minutes and try again.
 - Your session ends after a period of inactivity set by your administrator
-  (eight hours by default). When it ends, or when your directory account is
+  (eight hours by default). When it ends, or when your account is
   disabled, any Harpo page you still have open sends you back to the sign-in
   page by itself.
+- **One-time codes** make your password useless to anybody who finds it out:
+  signing in then also takes the six digits an authenticator app on your phone
+  shows. Click your name at the top right, then **Set up one-time codes**, scan
+  the picture with the app and enter the code it shows, with your password. Harpo then shows ten
+  **recovery codes**, once: print them or write them down, since each lets you in
+  once if the phone is lost. If both are gone, ask a site administrator. Your
+  organisation may require codes; Harpo then leads you through this when you sign
+  in.
 - **Sign out** is at the top right. It ends your session everywhere: another
   tab you left open is signed out too.
 
@@ -127,7 +144,7 @@ Click **New password** in a vault you can write to.
   password. The sliders button opens the generator options: length from 8 to
   64, which character classes to use, and whether to avoid characters that
   look alike (0/O, 1/l). A badge under the field rates the password from
-  *terrible* to *strong* as you type.
+  *very weak* to *strong* as you type.
 - **2FA secret** is optional. Paste the base32 secret or the whole
   `otpauth://` link from the service's "can't scan the QR code?" option, and
   the entry will show 2FA codes (see below).
@@ -267,7 +284,8 @@ Choose the file and Harpo shows what it found before anything is created:
 - **Folders are not used.** Other managers' folder or group columns are
   shown but ignored: everything goes into the vault you have open. Import
   each folder into its own group if you want them apart.
-- **Skip rows whose name and username are already in this vault** is on by
+- **Skip rows whose name and username are already in this vault, or appear earlier in
+  the file** is on by
   default, so importing the same file twice does not give you every entry
   twice. Untick it to create them anyway. This also holds across sites: if
   the same file is imported on two Harpo sites while they can't reach each
@@ -379,18 +397,18 @@ shown straight away, on whichever page they fall.
 | **Member** | Everything a viewer can, plus add, edit, delete and restore passwords. |
 | **Admin** | Everything a member can, plus purge deleted passwords, rename the group, manage members, and delete the group. |
 
-To add someone, type their **AD username** (the account name they sign in
-with). As you type, Harpo looks the name up in the directory and offers
-matching accounts; pick one and the display name is filled in from the
-directory. Choose a role and click **Add member**. Harpo refuses a name that
-the directory does not know or that belongs to a disabled account, so a typo
-cannot quietly give access to nobody or to the wrong person.
+To add someone, type their **username** (the account name they sign in with).
+As you type, Harpo offers matching accounts; pick one and the display name is
+filled in. Choose a role and click **Add member**. Harpo refuses a name that has
+no account or a disabled one, so a typo cannot quietly give access to nobody or
+to the wrong person. Someone without an account in Harpo or the directory needs
+one first: ask a site administrator.
 
-![Directory suggestions while adding a member](manual/member-suggestions.png)
+![Suggestions while adding a member](manual/member-suggestions.png)
 
-If the directory cannot be asked at that moment (your site may not have a
-directory service account configured, or the directory may be down), the form
-says so, the name is stored exactly as typed, and the member is shown with an
+If your organisation uses Active Directory and it cannot be asked at that moment
+(your site may not have a directory service account configured, or the directory
+may be down), the form says so, the name is stored exactly as typed, and the member is shown with an
 *unverified* badge until someone checks it. The person can still sign in and
 use the group as long as the name matches their account.
 
@@ -415,7 +433,7 @@ everything, and nobody sees anyone else's personal vault.
 
 ![The vault health report](manual/health.png)
 
-- **Weak** lists passwords that score *terrible* or *weak*: too short, too
+- **Weak** lists passwords that score *very weak* or *weak*: too short, too
   predictable, or on the list of passwords everybody tries first.
 - **Reused** groups entries that share one password. A breach of any of them
   exposes all of them. Harpo finds these without decrypting anything, by
@@ -490,7 +508,7 @@ Good to know:
   unlocking until you sync again.
 - The vault **locks itself** after ten minutes without activity; **Lock** does
   it at once.
-- **Wipe** deletes the copy from the device. Do this on a shared or borrowed
+- **Wipe offline data** deletes the copy from the device. Do this on a shared or borrowed
   computer when you are done, and before handing a device in.
 - The copy belongs to your account. If a colleague signs in to Harpo in the
   same browser, their refresh is refused rather than mixing their passwords
@@ -534,6 +552,42 @@ a *healthy*, *waiting* or *error* badge; hover an error for the reason. A
 which matters because the newest change wins when two sites edit the same
 thing.
 
+### Accounts
+
+Shown where Harpo keeps accounts of its own. People from Active Directory are not
+listed here.
+
+![The accounts kept in Harpo](manual/admin-accounts.png)
+
+- **Add an account…** asks for a username, which cannot be changed later, and a name,
+  and gives you a link. Send it to that person yourself, some way that only they can
+  read: whoever opens it chooses the password. It works once, on this site, for
+  three days, and is shown only once. **New link…** makes another and cancels it.
+- **Reset password…** gives such a link to someone who has forgotten theirs, valid for
+  one day. They are told that you made it.
+- **Make admin…** and **Remove as admin…** decide who is a site administrator. Somebody
+  who can sign in always has to remain one.
+- **Disable…** is for someone who leaves. It signs them out everywhere at once, and
+  their groups and vault stay as they are. See also
+  [Passwords to rotate](#passwords-to-rotate).
+- **Remove…** appears once an account is disabled. It is meant for typing errors: groups
+  and the personal vault belong to the username, so the next person to get that name
+  would get those too. Harpo shows what there is before it goes ahead.
+
+Your own row says *you* and leads to your account page, where you change your password.
+Another site administrator has to do the rest, such as disabling your account.
+
+If two accounts have the same name, made on two sites before those had synced, neither
+can sign in until you remove one. Ask both people first.
+
+### One-time codes
+
+Who has set up one-time codes for signing in, with an account of either kind, and how
+many recovery codes they have left. **Remove…** is for someone who has lost both their
+phone and their recovery codes. Make sure it is really that person who asks: afterwards
+their password alone is enough. They are told that you did it. You cannot remove your
+own here; use your account page.
+
 ### Audit log
 
 ![The audit log](manual/admin-audit.png)
@@ -572,7 +626,7 @@ describe the entry only as "an entry in a personal vault".
 
 Images that people have uploaded for entry icons. You can rename an icon, set
 the **matched URLs** (hostnames whose entries pick the icon up automatically),
-or delete it; entries using a deleted icon fall back to the default glyph. You
+or delete it; entries that use a deleted icon show the default icon instead. You
 can also add icons here directly, and import any images the server operator
 has placed in the site's icon folder with **Import now**. A long catalogue is
 shown 25 icons at a time, and the box above the table finds icons by name or
@@ -580,7 +634,7 @@ matched URL.
 
 ### Groups
 
-- **Groups without an admin** lists groups nobody can manage any more, with a
+- **Groups without an admin** lists groups that only site administrators can manage now, with a
   link to appoint one.
 - **Deleted groups** lists groups that have been deleted, with **Restore**.
   Restoring a group brings back its passwords, except those that had been
@@ -610,7 +664,7 @@ over**.
 Give the resulting group a name and confirm. The vault becomes an ordinary
 group with you as an admin and the former owner as a member, the takeover is
 written to the audit log, and the person gets a fresh, empty personal vault
-on their next visit. This cannot be undone, and if the person is still around
+on their next visit. This cannot be undone, and if the person still has access
 they will see it happen. Use it for departures, not curiosity.
 
 ### Export
@@ -653,15 +707,16 @@ you have used it.
 | Vault health report | | | own groups | whole vault |
 | Offline copy | own groups | own groups | own groups | own groups |
 | Open someone else's personal vault | | | | |
-| Audit log, icon catalogue, restore or purge deleted groups, take over a personal vault | | | | ✓ |
+| Accounts, others' one-time codes, audit log, icon catalogue, restore or purge deleted groups, take over a personal vault | | | | ✓ |
 
 Roles are per group: the same person can be an admin of one group and a viewer
 of another. In your personal vault you can do everything in the first six rows,
-importing, exporting and purging included. Site administrators are defined by directory group membership,
-which your IT department manages.
+importing, exporting and purging included. Who is a site administrator is decided under
+*Administration → Accounts* or, with Active Directory, by membership of a group there.
 
 ---
 
 *The screenshots in this manual come from a throwaway demonstration site with
 made-up accounts and passwords. They are regenerated with
-`tests/e2e/manual-screenshots.js`.*
+`tests/e2e/manual-screenshots.js`, except the one of the accounts, which
+`tests/e2e/accounts.e2e.js` takes.*

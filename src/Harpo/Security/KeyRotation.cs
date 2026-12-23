@@ -60,6 +60,11 @@ public static class KeyRotation
                 .Take(5)
                 .Select(x => x.EncryptedPassword)
                 .ToListAsync(ct);
+            // A site can have accounts before it has a single password in its vault.
+            samples.AddRange(await db.AccountPasswords.Where(x => x.EncryptedHash != "")
+                .OrderByDescending(x => x.UpdatedAtUtc).Take(5).Select(x => x.EncryptedHash).ToListAsync(ct));
+            samples.AddRange(await db.SecondFactors.Where(x => x.EncryptedSecret != "")
+                .OrderByDescending(x => x.UpdatedAtUtc).Take(5).Select(x => x.EncryptedSecret).ToListAsync(ct));
             if (samples.Count == 0)
             {
                 // An empty vault proves nothing about the configured key. Planting
@@ -107,7 +112,7 @@ public static class KeyRotation
             "every replicated site has been rotated and replication has caught up.",
             crypto.PreviousKeyCount);
 
-        var (revisions, totpSecrets, notes, undecryptable) = await SweepAsync(db, crypto, ct);
+        var (revisions, totpSecrets, notes, accountSecrets, undecryptable) = await SweepAsync(db, crypto, ct);
 
         // The canary follows the data: once the sweep ran, it must live under
         // the active key so a later start without the previous keys succeeds.
@@ -126,16 +131,17 @@ public static class KeyRotation
                 "revealing them will fail until a matching key is configured.",
                 undecryptable);
         }
-        if (revisions > 0 || totpSecrets > 0 || notes > 0)
+        if (revisions > 0 || totpSecrets > 0 || notes > 0 || accountSecrets > 0)
         {
             logger.LogInformation(
-                "Master key rotation: re-encrypted {Revisions} password revision(s), {Totp} 2FA secret(s) and " +
-                "the notes of {Notes} entr(ies) under the active key.",
-                revisions, totpSecrets, notes);
+                "Master key rotation: re-encrypted {Revisions} password revision(s), {Totp} 2FA secret(s), " +
+                "the notes of {Notes} entr(ies) and {Accounts} sign-in secret(s) under the active key.",
+                revisions, totpSecrets, notes, accountSecrets);
             await audit.RecordAsync(
                 ServerUser, AuditActions.KeyRotate, "master-key",
                 $"re-encrypted {revisions} password revision(s), {totpSecrets} 2FA secret(s) and "
                 + $"the notes of {notes} entr{(notes == 1 ? "y" : "ies")} under the active key"
+                + (accountSecrets > 0 ? $", and {accountSecrets} sign-in secret(s) of accounts" : "")
                 + (undecryptable > 0 ? $"; {undecryptable} value(s) matched no configured key" : ""));
         }
     }
@@ -218,11 +224,12 @@ public static class KeyRotation
         }
     }
 
-    private static async Task<(int Revisions, int TotpSecrets, int Notes, int Undecryptable)> SweepAsync(
+    private static async Task<(int Revisions, int TotpSecrets, int Notes, int AccountSecrets, int Undecryptable)> SweepAsync(
         HarpoDbContext db, CryptoService crypto, CancellationToken ct)
     {
         var revisions = 0;
-        var totpSecrets = 0;
+        int totpSecrets;
+        int accountSecrets;
         var notes = 0;
         var undecryptable = 0;
 
@@ -258,35 +265,15 @@ public static class KeyRotation
             db.ChangeTracker.Clear();
         }
 
-        for (var offset = 0; ; offset += BatchSize)
-        {
-            var page = await db.PasswordEntries
-                .Where(x => x.EncryptedTotpSecret != null)
-                .OrderBy(x => x.Id)
-                .Skip(offset)
-                .Take(BatchSize)
-                .ToListAsync(ct);
-            if (page.Count == 0)
-            {
-                break;
-            }
-            foreach (var entry in page)
-            {
-                if (!crypto.TryDecrypt(entry.EncryptedTotpSecret!, out var plaintext, out var underActive))
-                {
-                    undecryptable++;
-                    continue;
-                }
-                if (underActive)
-                {
-                    continue;
-                }
-                entry.EncryptedTotpSecret = crypto.Encrypt(plaintext);
-                totpSecrets++;
-            }
-            await db.SaveChangesAsync(ct);
-            db.ChangeTracker.Clear();
-        }
+        totpSecrets = await ReencryptAsync(
+            db.PasswordEntries.Where(x => x.EncryptedTotpSecret != null),
+            x => x.EncryptedTotpSecret!, (x, blob) => x.EncryptedTotpSecret = blob);
+        accountSecrets = await ReencryptAsync(
+            db.AccountPasswords.Where(x => x.EncryptedHash != ""),
+            x => x.EncryptedHash, (x, blob) => x.EncryptedHash = blob);
+        accountSecrets += await ReencryptAsync(
+            db.SecondFactors.Where(x => x.EncryptedSecret != ""),
+            x => x.EncryptedSecret, (x, blob) => x.EncryptedSecret = blob);
 
         for (var offset = 0; ; offset += BatchSize)
         {
@@ -316,14 +303,42 @@ public static class KeyRotation
             db.ChangeTracker.Clear();
         }
 
-        return (revisions, totpSecrets, notes, undecryptable);
+        return (revisions, totpSecrets, notes, accountSecrets, undecryptable);
+
+        async Task<int> ReencryptAsync<T>(IQueryable<T> rows, Func<T, string> read, Action<T, string> write)
+            where T : class, IReplicatedRow
+        {
+            var changed = 0;
+            for (var offset = 0; ; offset += BatchSize)
+            {
+                var page = await rows.OrderBy(x => x.Id).Skip(offset).Take(BatchSize).ToListAsync(ct);
+                if (page.Count == 0)
+                {
+                    return changed;
+                }
+                foreach (var row in page)
+                {
+                    if (!crypto.TryDecrypt(read(row), out var plaintext, out var underActive))
+                    {
+                        undecryptable++;
+                    }
+                    else if (!underActive)
+                    {
+                        write(row, crypto.Encrypt(plaintext));
+                        changed++;
+                    }
+                }
+                await db.SaveChangesAsync(ct);
+                db.ChangeTracker.Clear();
+            }
+        }
     }
 
     /// <summary>
     /// First-sync master-key check for a site that started empty (so
     /// <see cref="EnsureMasterKeyStateAsync"/> planted no canary). The replication
     /// engine calls this as a peer's rows are merged. While no canary exists yet,
-    /// if password revisions have arrived from a peer and NONE of them decrypt
+    /// if password revisions or accounts' sign-in secrets have arrived from a peer and NONE of them decrypt
     /// under any configured key, the configured master key does not match the
     /// cluster — throw so replication halts loudly (surfaced as the peer's last
     /// error) instead of filling the store with unreadable ciphertext. Once at
@@ -333,9 +348,9 @@ public static class KeyRotation
     /// Established sites (canary present) are left untouched.
     /// </summary>
     internal static async Task ValidateFirstSyncAsync(
-        HarpoDbContext db, CryptoService crypto, IReadOnlyCollection<string> incomingRevisionBlobs, CancellationToken ct)
+        HarpoDbContext db, CryptoService crypto, IReadOnlyCollection<string> incomingBlobs, CancellationToken ct)
     {
-        if (incomingRevisionBlobs.Count == 0)
+        if (incomingBlobs.Count == 0)
         {
             return; // no ciphertext to test the key against in this batch
         }
@@ -343,7 +358,7 @@ public static class KeyRotation
         {
             return; // key already proven; normal merge rules apply from here
         }
-        if (!incomingRevisionBlobs.Any(blob => crypto.TryDecrypt(blob, out _, out _)))
+        if (!incomingBlobs.Any(blob => crypto.TryDecrypt(blob, out _, out _)))
         {
             throw new InvalidOperationException(
                 "This site's Harpo:MasterKey does not match the cluster: none of the password data "

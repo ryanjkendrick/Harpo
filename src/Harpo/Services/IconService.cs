@@ -202,7 +202,7 @@ public class IconService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can edit catalogue icons.");
+            throw new VaultAccessDeniedException("Only site administrators can edit catalogue icons.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -232,7 +232,7 @@ public class IconService
             var normalized = IconUrlMatcher.NormalizeHostList(matchUrls);
             if (icon.MatchUrls != normalized)
             {
-                changes.Add(normalized.Length == 0 ? "URL attribution cleared" : $"matches: {normalized}");
+                changes.Add(normalized.Length == 0 ? "matched URLs cleared" : $"matches: {normalized}");
                 icon.MatchUrls = normalized;
             }
         }
@@ -249,7 +249,7 @@ public class IconService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can remove catalogue icons.");
+            throw new VaultAccessDeniedException("Only site administrators can remove catalogue icons.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -280,7 +280,7 @@ public class IconService
         if (!AllowedTypes.TryGetValue(contentType, out var signatures))
         {
             throw new VaultValidationException(
-                "Unsupported image type — use PNG, JPEG, GIF, WebP, or SVG.");
+                "Unsupported image type — use PNG, JPEG, GIF, WebP or SVG.");
         }
         if (contentType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase))
         {

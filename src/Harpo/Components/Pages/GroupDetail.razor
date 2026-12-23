@@ -1,6 +1,7 @@
 @page "/groups/{Id:guid}"
 @attribute [Authorize]
 @rendermode InteractiveServer
+@inject SignInMethods Methods
 @inject GroupService Groups
 @inject RotationService Rotation
 @inject NavigationManager Navigation
@@ -36,11 +37,11 @@
             <section class="panel">
                 <h2>Your personal vault</h2>
                 <p class="muted">
-                    This is not a group: it has no members, no settings, and cannot be deleted.
-                    Only you can see what is in it — site administrators included. Should you
+                    This is not a group: it has no members or settings, and cannot be deleted.
+                    Only you can see what is in it; site administrators cannot. Should you
                     leave, an administrator can turn it into an ordinary group so that company
                     accounts kept here are not lost; that is recorded in the audit log, and if
-                    you are still around you would see the change in your vault.
+                    you still have access you would see the change in your vault.
                 </p>
             </section>
         }
@@ -177,7 +178,7 @@
                 {
                     <div class="form-row add-member-row">
                         <div class="field">
-                            <label class="field-label" for="new-member-username">AD username</label>
+                            <label class="field-label" for="new-member-username">@(Methods.OnlyLocalAccounts ? "Username" : "AD username")</label>
                             <div class="member-picker">
                                 <input id="new-member-username" @ref="_usernameInput" autocomplete="off" spellcheck="false"
                                        @bind="_newMemberUsername" @bind:event="oninput" @bind:after="OnUsernameInputAsync"
@@ -185,7 +186,7 @@
                                        aria-describedby="member-suggestion-status" placeholder="e.g. jsmith" />
                                 @if (_suggestions.Count > 0)
                                 {
-                                    <ul class="member-suggestions" aria-label="Directory accounts" @onkeydown="OnSuggestionKeyDownAsync">
+                                    <ul class="member-suggestions" aria-label="Matching accounts" @onkeydown="OnSuggestionKeyDownAsync">
                                         @for (var i = 0; i < _suggestions.Count; i++)
                                         {
                                             var account = _suggestions[i];
@@ -210,7 +211,7 @@
                             <span id="member-suggestion-status" class="visually-hidden" role="status">@_suggestionStatus</span>
                         </div>
                         <label class="field">
-                            <span class="field-label">@(_picked is null ? "Display name (optional)" : "Display name (from the directory)")</span>
+                            <span class="field-label">@(_picked is null ? "Display name (optional)" : (Methods.OnlyLocalAccounts ? "Display name (from the account)" : "Display name (from the directory)"))</span>
                             <input @bind="_newMemberDisplayName" readonly="@(_picked is not null)" @onfocus="() => CancelSearch()" />
                         </label>
                         <label class="field">
@@ -226,13 +227,22 @@
                     @if (_directoryUnavailable)
                     {
                         <p class="muted form-hint directory-note">
-                            The directory cannot be asked (no service account configured, or it is unreachable);
-                            the account name will be stored as typed.
+                            Harpo cannot check the directory (no service account is configured, or the directory is
+                            unreachable), so the username will be stored as typed.
                         </p>
                     }
                     <p class="muted form-hint">
-                        The username must match the account name the person signs in with
-                        (their AD <span class="mono">sAMAccountName</span>)@(_directoryUnavailable ? "." : "; Harpo looks it up in the directory and keeps the directory's display name.")
+                        @if (Methods.OnlyLocalAccounts)
+                        {
+                            <text>The person needs an account first; a site administrator can create one on the Administration page.</text>
+                        }
+                        else
+                        {
+                            <text>
+                                The username must match the account name the person signs in with
+                                (their AD <span class="mono">sAMAccountName</span>)@(_directoryUnavailable ? "." : "; Harpo looks it up in the directory and keeps the directory's display name.")
+                            </text>
+                        }
                         <strong>Viewers</strong> can see and copy passwords but change nothing;
                         <strong>members</strong> can also add and edit them; <strong>admins</strong>
                         additionally manage this group and its members.
@@ -422,7 +432,7 @@
             _directoryUnavailable = !result.Available;
             _suggestions = result.Accounts;
             _suggestionStatus = !result.Available ? ""
-                : result.Accounts.Count == 0 ? "No matching accounts in the directory."
+                : result.Accounts.Count == 0 ? "No matching accounts."
                 : result.Accounts.Count == 1 ? "1 matching account. Press Down or Tab to reach it."
                 : $"{result.Accounts.Count} matching accounts. Press Down or Tab to reach them.";
         }
@@ -464,7 +474,7 @@
         _newMemberUsername = account.Username;
         _newMemberDisplayName = account.DisplayName;
         _suggestionStatus = account.Disabled
-            ? $"{account.Username} is disabled in the directory."
+            ? $"{account.Username} is disabled."
             : $"{account.Username} chosen: {account.DisplayName}.";
     }
 

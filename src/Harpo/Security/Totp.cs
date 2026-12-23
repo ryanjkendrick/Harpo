@@ -43,12 +43,12 @@ public static class Totp
             }
             if (!uri.Host.Equals("totp", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException("Only otpauth://totp/ URIs are supported (not hotp).");
+                throw new ArgumentException("Only otpauth://totp/ links are supported (not hotp).");
             }
             var query = QueryHelpers.ParseQuery(uri.Query);
             var secret = query.TryGetValue("secret", out var s) && !string.IsNullOrWhiteSpace(s)
                 ? s.ToString()
-                : throw new ArgumentException("The otpauth URI has no secret parameter.");
+                : throw new ArgumentException("That otpauth:// link has no secret in it.");
             var digits = query.TryGetValue("digits", out var d) && int.TryParse(d, out var dv) ? dv : 6;
             var period = query.TryGetValue("period", out var p) && int.TryParse(p, out var pv) ? pv : 30;
             var algorithm = query.TryGetValue("algorithm", out var a) ? a.ToString().ToUpperInvariant() : "SHA1";
@@ -105,6 +105,26 @@ public static class Totp
                      | hash[offset + 3];
         var code = binary % (int)Math.Pow(10, parameters.Digits);
         return code.ToString().PadLeft(parameters.Digits, '0');
+    }
+
+    public static string Base32Encode(byte[] data)
+    {
+        var text = new System.Text.StringBuilder();
+        var bits = 0;
+        var value = 0;
+        foreach (var b in data)
+        {
+            value = (value << 8 | b) & 0xFFFF;
+            for (bits += 8; bits >= 5; bits -= 5)
+            {
+                text.Append(Base32Alphabet[value >> bits - 5 & 31]);
+            }
+        }
+        if (bits > 0)
+        {
+            text.Append(Base32Alphabet[value << 5 - bits & 31]);
+        }
+        return text.ToString();
     }
 
     /// <summary>RFC 4648 base32; tolerant of case, spaces, dashes, and missing padding.</summary>

@@ -204,7 +204,8 @@ public sealed class TestSite : IDisposable
         }
 
         Crypto = new CryptoService(masterKey, previousMasterKeys);
-        Sessions = new SessionService(Db, new DevAuthenticator(Options.Create(DevDirectory)), Options.Create(SessionOptions),
+        Sessions = new SessionService(Db, new DevAuthenticator(Options.Create(DevDirectory)),
+            new SignInMethods(Directory: false, LocalAccounts: false, Development: true), Options.Create(SessionOptions),
             Time, NullLogger<SessionService>.Instance);
         Audit = new AuditService(Db, Options.Create(new AuditOptions()), Time, NullLogger<AuditService>.Instance, Sessions);
         Directory = new SwitchableDirectory(new DevAuthenticator(Options.Create(DevDirectory)));
@@ -234,7 +235,7 @@ public sealed class TestSite : IDisposable
     {
         for (var round = 0; round < 100; round++)
         {
-            var request = new PullRequest { SiteId = SiteId, Vector = await Engine.GetVectorAsync() };
+            var request = await Engine.BuildRequestAsync();
             var response = await source.Engine.BuildResponseAsync(request);
             if (viaJson)
             {

@@ -2,7 +2,7 @@ namespace Harpo.Security;
 
 /// <summary>
 /// Deliberately simple, dependency-free password strength heuristic in the
-/// spirit of zxcvbn's buckets: 0 terrible, 1 weak, 2 fair, 3 good, 4 strong.
+/// spirit of zxcvbn's buckets: 0 very weak, 1 weak, 2 fair, 3 good, 4 strong.
 /// It estimates pool entropy from length and character variety, then applies
 /// penalties for well-known passwords, repeats, and sequential runs. It is a
 /// hygiene signal for the health report, not a cracking-cost oracle.
@@ -20,6 +20,9 @@ public static class PasswordStrength
         "abc123", "abcd1234", "111111", "000000", "654321", "666666", "121212",
         "secret", "changeme", "default", "guest", "test", "temp",
     };
+
+    /// <summary>The well-known passwords that are not just digits.</summary>
+    internal static IEnumerable<string> CommonWords => Common.Where(w => w.Any(char.IsLetter));
 
     public static int Score(string password)
     {
@@ -41,6 +44,8 @@ public static class PasswordStrength
         if (password.Any(char.IsUpper)) { pool += 26; }
         if (password.Any(char.IsDigit)) { pool += 10; }
         if (password.Any(c => !char.IsLetterOrDigit(c))) { pool += 33; }
+        // Chinese, Hebrew, Arabic…: letters without case. There are at least this many of them.
+        if (password.Any(c => char.IsLetter(c) && !char.IsLower(c) && !char.IsUpper(c))) { pool += 26; }
         var entropy = password.Length * Math.Log2(Math.Max(pool, 1));
 
         // Low variety and lazy patterns don't deserve their nominal entropy.
@@ -65,7 +70,7 @@ public static class PasswordStrength
 
     public static string Label(int? score) => score switch
     {
-        0 => "terrible",
+        0 => "very weak",
         1 => "weak",
         2 => "fair",
         3 => "good",

@@ -211,7 +211,9 @@ Harpo does not create one by itself.
 - Existing settings keep their meaning, and AD stays on where it is configured.
 - Accounts, links and second factors are new replicated tables. An older site ignores
   rows it does not know but still counts them as received, so upgrading needs a one-time
-  re-sync, as personal vaults did.
+  re-sync, as personal vaults did. (Built differently for accounts: their tables keep
+  their own record of what has been received. See
+  [local-accounts-design.md](local-accounts-design.md).)
 - Older sites do not enforce new rules. **Upgrade every site before requiring codes or
   turning on a new method**, or the oldest site is the weakest way in.
 

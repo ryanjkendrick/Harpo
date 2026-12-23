@@ -3,7 +3,8 @@ using System.Security.Claims;
 namespace Harpo.Security;
 
 /// <summary>Result of a successful credential check.</summary>
-public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin);
+/// <param name="CredentialStamp">For a local account, which version of its password was used; see <see cref="Harpo.Data.UserSession.CredentialStamp"/>.</param>
+public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "");
 
 /// <summary>Thrown when the directory itself is unreachable (as opposed to bad credentials).</summary>
 public sealed class AuthenticationUnavailableException : Exception
@@ -47,11 +48,20 @@ public sealed record RevalidationResult(DirectoryAccountStatus Status, bool IsSi
     public static RevalidationResult Active(bool isSiteAdmin) => new(DirectoryAccountStatus.Active, isSiteAdmin);
 }
 
+/// <summary>Checks a name and password. One of three separate jobs, with <see cref="IAccountStatus"/> and <see cref="IDirectory"/>.</summary>
 public interface IAuthenticator
 {
     /// <summary>Returns null for invalid credentials; throws <see cref="AuthenticationUnavailableException"/> if the backend is down.</summary>
     Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken);
+}
 
+/// <summary>
+/// Says whether someone who signed in earlier may stay signed in. Apart from
+/// <see cref="IAuthenticator"/>, because what checks a password is not always
+/// what can answer this later.
+/// </summary>
+public interface IAccountStatus
+{
     /// <summary>
     /// Re-checks an already signed-in account <b>without its password</b>: is it
     /// still enabled, and is it still a site admin? Called by
@@ -139,7 +149,13 @@ public static class HarpoClaims
     /// </summary>
     public const string SessionId = "harpo:sid";
 
-    public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId)
+    /// <summary>
+    /// The username as it was typed. A directory may not accept a password for the
+    /// bare account name, so asking for it again later takes the same form.
+    /// </summary>
+    public const string TypedName = "harpo:typed";
+
+    public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId, string typedName = "")
     {
         var claims = new List<Claim>
         {
@@ -147,6 +163,7 @@ public static class HarpoClaims
             new(ClaimTypes.Name, result.Username),
             new(DisplayName, result.DisplayName),
             new(SessionId, sessionId),
+            new(TypedName, typedName.Length > 0 ? typedName : result.Username),
         };
         if (result.IsSiteAdmin)
         {

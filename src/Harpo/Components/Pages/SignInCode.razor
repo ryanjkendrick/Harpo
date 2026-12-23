@@ -1,0 +1,171 @@
+@page "/login/code"
+@attribute [AllowAnonymous]
+@layout Harpo.Components.Layout.AuthLayout
+@inject SignInService SignIn
+@inject SecondFactorService Codes
+@inject NavigationManager Navigation
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+
+<PageTitle>Enter your code · Harpo</PageTitle>
+
+@* The second step of a sign-in. The password was right, and a cookie says whose
+   sign-in this is; there is no session until this step succeeds. *@
+<div class="login-card sign-in-code">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>@(_recovery is not null ? "One-time codes are on" : _pending?.MustSetUp == true ? "Set up one-time codes" : "Enter your code")</h1>
+    </div>
+
+    @if (_recovery is not null)
+    {
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <RecoveryCodes Codes="_recovery" />
+        <a class="btn btn-primary btn-block" href="@Here("saved=true")" data-enhance-nav="false">I have saved them</a>
+    }
+    else if (_pending is null)
+    {
+        <div class="alert alert-error" role="alert">@(_error ?? "Your sign-in timed out. Sign in again.")</div>
+        <a class="btn btn-primary btn-block" href="/login">Back to sign-in</a>
+        @* Never shown: a code sent too late needs a form of this name here, or the answer is a bare error page. *@
+        <form method="post" hidden @onsubmit="HandleAsync" @formname="code"></form>
+    }
+    else
+    {
+        @if (_pending.MustSetUp)
+        {
+            <p class="muted small">Signing in to this site takes a one-time code as well as a password, and you have not set up codes yet.</p>
+            <CodeSetupSteps Setup="Codes.BeginSetup(_pending.Id, _pending.Result.Username)" />
+        }
+        <EditForm Model="Model" OnValidSubmit="HandleAsync" FormName="code">
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <label class="field">
+                <span class="field-label">Code</span>
+                <InputText @bind-Value="Model!.Code" autocomplete="one-time-code" autofocus required spellcheck="false" autocapitalize="characters" />
+                @if (!_pending.MustSetUp)
+                {
+                    <span class="field-help">The six digits your authenticator app shows for Harpo, or a recovery code.</span>
+                }
+            </label>
+            <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+            @if (!_pending.MustSetUp)
+            {
+                <p class="login-hint">Lost both your phone and your recovery codes? A site administrator can remove your one-time codes.</p>
+            }
+            <p class="login-hint"><a href="/login">Sign in as someone else</a></p>
+        </EditForm>
+    }
+</div>
+
+@code {
+    private const string CookieName = ".harpo.pending";
+
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromForm]
+    private CodeModel? Model { get; set; }
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    [SupplyParameterFromQuery]
+    private bool Saved { get; set; }
+
+    private PendingSignIn? _pending;
+    private string? _error;
+    private IReadOnlyList<string>? _recovery;
+
+    /// <summary>Lets this browser, and no other, go on with the sign-in.</summary>
+    internal static void Remember(HttpContext http, string pending) => http.Response.Cookies.Append(CookieName, pending, Options(http));
+
+    private static CookieOptions Options(HttpContext http) => new()
+    {
+        HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = "/login",
+        IsEssential = true, // gone with the browser, like a session: the server knows when it is over
+    };
+
+    private string? PendingId => HttpContext?.Request.Cookies[CookieName];
+
+    private string Here(string query = "") => "/login/code?"
+        + (string.IsNullOrEmpty(ReturnUrl) ? query : $"ReturnUrl={Uri.EscapeDataString(ReturnUrl)}&{query}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        Model ??= new CodeModel();
+        if (HttpContext is not { } http)
+        {
+            return;
+        }
+        if (Saved)
+        {
+            if (await SignIn.SavedAsync(PendingId) is { } principal)
+            {
+                await GoOnAsync(http, principal);
+            }
+            else
+            {
+                Navigation.NavigateTo(http.User.Identity?.IsAuthenticated == true ? Login.SafeReturnUrl(ReturnUrl) : "/login");
+            }
+            return;
+        }
+        if (HttpMethods.IsGet(http.Request.Method))
+        {
+            if (await SignIn.FindRecoveryCodesAsync(PendingId) is { } done)
+            {
+                (_recovery, _error) = (done.RecoveryCodes, done.Error);
+                return;
+            }
+            if (http.User.Identity?.IsAuthenticated == true)
+            {
+                Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+                return;
+            }
+        }
+        _pending = SignIn.FindPending(PendingId);
+    }
+
+    private async Task HandleAsync()
+    {
+        if (HttpContext is null)
+        {
+            return; // Only reachable during static server-side rendering.
+        }
+        // Also for a sign-in that is over: the second click of a double click gets the answer to the first.
+        var outcome = await SignIn.WithCodeAsync(
+            PendingId, Model!.Code, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
+        _error = outcome.Error;
+        _pending = SignIn.FindPending(PendingId);
+        Model = new CodeModel();
+        if (outcome.RecoveryCodes is not null)
+        {
+            // To a page that can be loaded again, unlike the answer to a form. Not signed in
+            // yet: see SignInService.SavedAsync.
+            Navigation.NavigateTo(Here());
+        }
+        else if (outcome.Principal is { } principal)
+        {
+            await GoOnAsync(HttpContext, principal);
+        }
+    }
+
+    private async Task GoOnAsync(HttpContext http, ClaimsPrincipal principal)
+    {
+        await http.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
+        http.Response.Cookies.Delete(CookieName, Options(http));
+        Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+    }
+
+    public sealed class CodeModel
+    {
+        public string Code { get; set; } = "";
+    }
+}

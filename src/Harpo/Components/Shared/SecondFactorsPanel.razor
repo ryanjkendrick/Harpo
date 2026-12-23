@@ -1,0 +1,119 @@
+@* The One-time codes section of the Administration page: who has them, for everybody however they sign in. *@
+@inject SecondFactorService Codes
+@inject AccountService Accounts
+
+<section class="panel" id="one-time-codes">
+    <h2>One-time codes</h2>
+    <p class="muted">
+        @(Codes.Policy switch
+        {
+            SecondFactorPolicy.Off => "Switched off on this site: everyone can sign in here with a password alone, including those listed below.",
+            SecondFactorPolicy.Required => "Everyone signs in to this site with a code from an app as well as their password. Anyone who has not set this up does so at their next sign-in.",
+            _ => "Those listed below sign in with a code from an app as well as their password. Everyone can set this up on their account page.",
+        })
+    </p>
+    @if (_older.Count > 0)
+    {
+        <div class="alert alert-warning">
+            <strong>@string.Join(", ", _older)</strong> @(_older.Count == 1 ? "runs" : "run") a version of Harpo that never asks for
+            a code. Until @(_older.Count == 1 ? "it is" : "they are") upgraded, a password alone is enough there.
+        </div>
+    }
+    @if (_all is null)
+    {
+        <p class="muted">Loading…</p>
+    }
+    else if (_all.Count == 0)
+    {
+        <p class="muted">Nobody has set them up yet.</p>
+    }
+    else
+    {
+        var term = _filter.Trim();
+        var matching = _all.Where(s => s.Username.Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
+        var shown = Paging.Slice(matching, ref _page, PageSize);
+        @if (_all.Count > PageSize)
+        {
+            <input class="search list-filter" type="search" placeholder="Find a username…" aria-label="Filter the people shown"
+                   @bind="_filter" @bind:event="oninput" @bind:after="() => _page = 1" />
+        }
+        <div class="table-scroll">
+            <table class="codes-table">
+                <thead><tr><th>Username</th><th>Since</th><th>Recovery codes left</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var person in shown)
+                    {
+                        <tr @key="person.Username">
+                            <td class="mono">@person.Username</td>
+                            <td class="muted">@person.SetAtUtc.ToString("yyyy-MM-dd")</td>
+                            <td class="muted">@person.RecoveryCodesLeft</td>
+                            <td class="cell-actions">
+                                @if (person.Username != User.Username)
+                                {
+                                    <button class="btn btn-ghost btn-sm" @onclick="() => (_asked, _error) = (person.Username, null)">Remove…</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <Pager Page="_page" PageSize="PageSize" Total="matching.Count" Label="Pages of people with one-time codes"
+               OnPage="p => _page = p" ScrollTo="#one-time-codes" />
+    }
+</section>
+
+<Modal Visible="_asked is not null" Title="@($"Remove the one-time codes of {_asked}?")" OnClose="() => _asked = null">
+    <div class="form-grid">
+        <p>
+            For someone who has lost their phone and their recovery codes. Make sure it is really them who asks: afterwards their
+            password alone lets them in@(Codes.Policy == SecondFactorPolicy.Required ? ", and whoever signs in next sets up new codes" : " until they set codes up again"). They are told that you did this.
+        </p>
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @onclick="() => _asked = null">Cancel</button>
+            <button type="button" class="btn btn-danger remove-codes" @onclick="RemoveAsync">Remove</button>
+        </div>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public UserContext User { get; set; } = default!;
+    /// <summary>After any change, so that the page can refresh its audit log.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private const int PageSize = 25;
+    private List<SecondFactorSummary>? _all;
+    private List<string> _older = [];
+    private string _filter = "";
+    private int _page = 1;
+    private string? _asked;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _older = Codes.Policy == SecondFactorPolicy.Off ? []
+            : (await Accounts.GetBlockingSitesAsync()).Where(s => s.IsOlder).Select(s => s.Name).ToList();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => _all = await Codes.GetAllAsync(User);
+
+    private async Task RemoveAsync()
+    {
+        try
+        {
+            await Codes.RemoveAsync(User, _asked!);
+            _asked = null;
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is VaultValidationException or VaultAccessDeniedException)
+        {
+            _error = ex.Message;
+        }
+    }
+}

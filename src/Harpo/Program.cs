@@ -40,6 +40,8 @@ builder.Services.Configure<ReplicationOptions>(builder.Configuration.GetSection(
 builder.Services.Configure<LdapOptions>(builder.Configuration.GetSection("Auth:Ldap"));
 builder.Services.Configure<DevAuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<AuthSessionOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<LocalPasswordOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<RecoveryOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<LoginThrottleOptions>(builder.Configuration.GetSection("Auth:Lockout"));
 
 // ---- Data ----
@@ -68,21 +70,47 @@ builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
 
-// ---- Authentication: LDAP bind against Active Directory (or dev users for local testing) ----
-var authMode = builder.Configuration["Auth:Mode"] ?? "Ldap";
-var devAuth = authMode.Equals("Development", StringComparison.OrdinalIgnoreCase);
+// ---- Authentication: local accounts, an LDAP bind against Active Directory, both, or dev users for local testing ----
+var signInMethods = SignInMethods.Resolve(builder.Configuration);
+var devAuth = signInMethods.Development;
+builder.Services.AddSingleton(signInMethods);
+builder.Services.AddSingleton<LocalPasswords>();
+builder.Services.AddSingleton<AccountService>();
+builder.Services.AddSingleton<SetupService>();
+builder.Services.AddHostedService<SetupCodeLogger>();
 if (devAuth)
 {
-    builder.Services.AddSingleton<IAuthenticator, DevAuthenticator>();
+    AddSignInMethod<DevAuthenticator>();
+}
+else if (signInMethods is { Directory: true, LocalAccounts: true })
+{
+    builder.Services.AddSingleton<LocalAuthenticator>();
+    builder.Services.AddSingleton<LdapAuthenticator>();
+    AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
+}
+else if (signInMethods.LocalAccounts)
+{
+    AddSignInMethod<LocalAuthenticator>();
 }
 else
 {
-    builder.Services.AddSingleton<IAuthenticator, LdapAuthenticator>();
+    AddSignInMethod<LdapAuthenticator>();
 }
-// The same instance answers directory lookups for group admins adding members.
-builder.Services.AddSingleton<IDirectory>(sp => (IDirectory)sp.GetRequiredService<IAuthenticator>());
+
+// One instance does all three jobs: checking passwords, re-checking people who
+// are signed in, and looking up the accounts group admins add.
+void AddSignInMethod<T>() where T : class, IAuthenticator, IAccountStatus, IDirectory
+{
+    builder.Services.AddSingleton<T>();
+    builder.Services.AddSingleton<IAuthenticator>(sp => sp.GetRequiredService<T>());
+    builder.Services.AddSingleton<IAccountStatus>(sp => sp.GetRequiredService<T>());
+    builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<T>());
+}
 
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddSingleton<SignInService>();
+var secondFactor = SecondFactorService.Resolve(builder.Configuration);
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SecondFactorService>(sp, secondFactor));
 
 // ---- Sessions: a server-side record behind every cookie (see SessionService) ----
 builder.Services.AddSingleton<SessionService>();
@@ -159,7 +187,7 @@ if (devAuth)
 {
     app.Logger.LogWarning(
         "AUTH IS IN DEVELOPMENT MODE — users come from Auth:DevUsers in configuration. " +
-        "Never use this outside local testing; set Auth:Mode=Ldap for Active Directory.");
+        "Never use this outside local testing; set Auth:Mode to Local for accounts kept in Harpo, or to Ldap for Active Directory.");
 }
 
 // Before anything touches the database file, and held until the process ends.
@@ -188,6 +216,16 @@ await Purging.FinishAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(),
     app.Services.GetRequiredService<DatabaseScrubber>(),
     app.Logger);
+
+// Before the first request: how people sign in may have been changed since the last start.
+await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
+
+if (secondFactor == SecondFactorPolicy.Off
+    && await app.Services.GetRequiredService<SecondFactorService>().CountAsync() is > 0 and var ignored)
+{
+    app.Logger.LogWarning(
+        "Auth:SecondFactor is Off: {Count} people have one-time codes, but their password alone lets them in on this site.", ignored);
+}
 
 // Server-level icon catalogue: import whatever the admin mounted into the icons folder.
 await app.Services.GetRequiredService<IconService>().ImportFromDirectoryAsync();

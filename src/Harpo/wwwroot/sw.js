@@ -10,7 +10,7 @@
 // it is what makes installed service workers refresh their cached shell. The
 // cache keeps each response's headers too, so a change to the headers the shell
 // is served with (its content security policy) needs a bump just the same.
-const CACHE = "harpo-v14";
+const CACHE = "harpo-v15";
 const PRECACHE = [
     "/offline.html",
     "/offline.js",

@@ -1,12 +1,10 @@
 @page "/login"
 @attribute [AllowAnonymous]
 @layout Harpo.Components.Layout.AuthLayout
-@inject IAuthenticator Authenticator
-@inject LoginThrottle Throttle
-@inject Harpo.Services.SessionService Sessions
-@inject Harpo.Services.SignInAudit SignIns
+@inject SignInService SignIn
+@inject SignInMethods Methods
+@inject SetupService Setup
 @inject NavigationManager Navigation
-@inject ILogger<Login> Logger
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Authentication.Cookies
 
@@ -27,14 +25,18 @@
         <label class="field">
             <span class="field-label">Username</span>
             <InputText @bind-Value="Model!.Username" autocomplete="username" autofocus required
-                       placeholder="AD account, e.g. jsmith" />
+                       placeholder="@(Methods.OnlyLocalAccounts ? "e.g. jsmith" : "AD account, e.g. jsmith")" />
         </label>
         <label class="field">
             <span class="field-label">Password</span>
             <InputText type="password" @bind-Value="Model!.Password" autocomplete="current-password" required />
         </label>
         <button type="submit" class="btn btn-primary btn-block">Sign in</button>
-        <p class="login-hint">Sign in with your Active Directory account.</p>
+        <p class="login-hint">
+            @(Methods.OnlyLocalAccounts ? "Forgotten your password? Ask a site administrator for a link to choose another."
+                : Methods.LocalAccounts ? "Sign in with your Active Directory account, or with one made in Harpo."
+                : "Sign in with your Active Directory account.")
+        </p>
     </EditForm>
 </div>
 
@@ -59,7 +61,10 @@
             Navigation.NavigateTo(SafeReturnUrl());
             return;
         }
-        await Task.CompletedTask;
+        if (await Setup.GetStateAsync() != SetupState.Done)
+        {
+            Navigation.NavigateTo("/setup"); // nobody can sign in yet
+        }
     }
 
     private async Task HandleLoginAsync()
@@ -68,63 +73,42 @@
         {
             return; // Only reachable during static server-side rendering.
         }
-
-        // Brute-force gate: while an account or address is blocked, nothing
-        // reaches the authenticator (and therefore nothing reaches the DC).
-        var address = LoginThrottle.NormalizeAddress(HttpContext.Connection.RemoteIpAddress);
-        var gate = Throttle.Check(Model!.Username, address);
-        if (!gate.Allowed)
+        if (await Setup.GetStateAsync() != SetupState.Done)
         {
-            _error = $"Too many failed sign-in attempts. Try again in about {FormatRetry(gate.RetryAfter)}.";
+            return; // the redirect in OnInitializedAsync does not stop a posted form
+        }
+
+        var outcome = await SignIn.WithPasswordAsync(
+            Model!.Username, Model.Password, HttpContext.Connection.RemoteIpAddress, HttpContext.RequestAborted);
+        if (outcome.Pending is { } pending)
+        {
+            SignInCode.Remember(HttpContext, pending);
+            Navigation.NavigateTo("/login/code" + (string.IsNullOrEmpty(ReturnUrl) ? "" : $"?ReturnUrl={Uri.EscapeDataString(ReturnUrl)}"));
             return;
         }
-
-        try
+        if (outcome.Principal is null)
         {
-            var result = await Authenticator.AuthenticateAsync(
-                Model.Username, Model.Password, HttpContext.RequestAborted);
-            if (result is null)
-            {
-                var blocks = Throttle.RecordFailure(Model.Username, address);
-                await SignIns.FailedAsync(Model.Username, address, blocks);
-                _error = "Invalid username or password.";
-                Model.Password = ""; // never echo a failed password back into the form
-                return;
-            }
-            Throttle.RecordSuccess(Model.Username);
-
-            // From here on a closed connection changes nothing: a correct password
-            // must not be confirmed (its failure count is cleared) and go unrecorded.
-            var sessionId = await Sessions.CreateAsync(result, CancellationToken.None);
-            await SignIns.SucceededAsync(result);
-            var principal = HarpoClaims.CreatePrincipal(result, sessionId);
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme,
-                principal,
-                new AuthenticationProperties { IsPersistent = false });
-            Logger.LogInformation("{User} signed in", result.Username);
-            Navigation.NavigateTo(SafeReturnUrl());
+            _error = outcome.Error;
+            Model.Password = ""; // never echo a failed password back into the form
+            return;
         }
-        catch (AuthenticationUnavailableException ex)
-        {
-            _error = ex.Message;
-        }
+        await HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            outcome.Principal,
+            new AuthenticationProperties { IsPersistent = false });
+        Navigation.NavigateTo(SafeReturnUrl());
     }
 
-    private static string FormatRetry(TimeSpan retryAfter) =>
-        retryAfter.TotalMinutes >= 1.5
-            ? $"{Math.Ceiling(retryAfter.TotalMinutes):0} minutes"
-            : "a minute";
+    private string SafeReturnUrl() => SafeReturnUrl(ReturnUrl);
 
-    private string SafeReturnUrl()
-    {
-        // Only allow local paths — never redirect off-site.
-        if (string.IsNullOrEmpty(ReturnUrl) || !ReturnUrl.StartsWith('/') || ReturnUrl.StartsWith("//"))
-        {
-            return "/";
-        }
-        return ReturnUrl;
-    }
+    /// <summary>
+    /// Only local paths: never off-site. Browsers take a backslash for a slash and
+    /// drop tabs and line breaks, so "/\elsewhere" would leave as "//elsewhere" does.
+    /// </summary>
+    internal static string SafeReturnUrl(string? address) =>
+        string.IsNullOrEmpty(address) || address[0] != '/' || address.StartsWith("//", StringComparison.Ordinal)
+            || address.Contains('\\') || address.Any(char.IsControl)
+            ? "/" : address;
 
     public sealed class LoginModel
     {

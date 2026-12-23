@@ -44,7 +44,7 @@ public class LdapOptions
 /// as the user, then reads the user's entry for display name and group membership.
 /// Works cross-platform (Linux containers included) via System.DirectoryServices.Protocols.
 /// </summary>
-public class LdapAuthenticator : IAuthenticator, IDirectory
+public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
 {
     private readonly LdapOptions _options;
     private readonly ILogger<LdapAuthenticator> _logger;
@@ -57,7 +57,7 @@ public class LdapAuthenticator : IAuthenticator, IDirectory
         {
             throw new InvalidOperationException(
                 "Auth:Mode is 'Ldap' but Auth:Ldap:Server is not configured. " +
-                "Set the Auth:Ldap:* settings, or use Auth:Mode=Development for local testing.");
+                "Set the Auth:Ldap:* settings, or Auth:Mode=Local to keep the accounts in Harpo.");
         }
 
         if (!string.IsNullOrWhiteSpace(_options.ServiceUser))

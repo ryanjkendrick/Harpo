@@ -179,7 +179,7 @@ public class PasswordRevision : IReplicatedRow
     /// </summary>
     public string? Fingerprint { get; set; }
 
-    /// <summary>Heuristic strength 0 (terrible) … 4 (strong), computed at write time. Null = not yet computed.</summary>
+    /// <summary>Heuristic strength 0 (very weak) … 4 (strong), computed at write time. Null = not yet computed.</summary>
     public int? Strength { get; set; }
 
     public string OriginSiteId { get; set; } = "";
@@ -217,6 +217,12 @@ public class UserSession
     public DateTime CreatedAtUtc { get; set; }
     /// <summary>Last request or interactive action using the session (updated at most once a minute).</summary>
     public DateTime LastSeenAtUtc { get; set; }
+    /// <summary>
+    /// For a local account, the version of its password this session was opened
+    /// with (origin site and sequence number); otherwise empty. A session with an
+    /// older one ends. Not a time: that would compare the clocks of two sites.
+    /// </summary>
+    public string CredentialStamp { get; set; } = "";
     /// <summary>When the directory last vouched for the account (sign-in, or a successful revalidation).</summary>
     public DateTime LastValidatedAtUtc { get; set; }
 }

@@ -194,7 +194,7 @@ public class GroupService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can see deleted groups.");
+            throw new VaultAccessDeniedException("Only site administrators can see deleted groups.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -219,7 +219,7 @@ public class GroupService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can restore deleted groups.");
+            throw new VaultAccessDeniedException("Only site administrators can restore deleted groups.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -311,14 +311,14 @@ public class GroupService
                 var account = lookup.Account!;
                 if (account.Disabled)
                 {
-                    throw new VaultValidationException($"'{account.Username}' is disabled in the directory.");
+                    throw new VaultValidationException($"'{account.Username}' is disabled.");
                 }
                 username = account.Username;
                 displayName = account.DisplayName;
                 verified = true;
                 break;
             case DirectoryLookupStatus.NotFound:
-                throw new VaultValidationException($"No account named '{username}' in the directory.");
+                throw new VaultValidationException($"There is no account named '{username}'.");
             case DirectoryLookupStatus.Ambiguous:
                 throw new VaultValidationException(
                     $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");

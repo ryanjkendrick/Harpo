@@ -87,18 +87,17 @@ public class ReplicationBackgroundService : BackgroundService
         client.DefaultRequestHeaders.Add(ReplicationEndpoints.KeyHeader, _options.Key);
 
         var pulledThisCycle = 0;
+        var knowsAccounts = false;
         for (var round = 0; round < MaxRoundsPerCycle; round++)
         {
-            var request = new PullRequest
-            {
-                SiteId = _engine.SiteId,
-                Vector = await _engine.GetVectorAsync(ct),
-            };
+            var request = await _engine.BuildRequestAsync(ct);
             using var httpResponse = await client.PostAsJsonAsync("api/replication/pull", request, ct);
             httpResponse.EnsureSuccessStatusCode();
             var response = await httpResponse.Content.ReadFromJsonAsync<PullResponse>(ct)
                 ?? throw new InvalidOperationException("Peer returned an empty response.");
 
+            _tracker.NoteSite(response.SiteId, response.KnowsAccounts);
+            knowsAccounts = response.KnowsAccounts;
             if (response.UtcNow != default)
             {
                 status.ClockSkew = response.UtcNow - DateTime.UtcNow;
@@ -115,6 +114,13 @@ public class ReplicationBackgroundService : BackgroundService
             }
         }
 
+        if (status.LastSuccessUtc is null || status.KnowsAccounts != knowsAccounts)
+        {
+            await _engine.RememberPeerAsync(peer.Name, knowsAccounts, ct);
+        }
+        // Only now, with everything merged: setup takes the two together to mean
+        // that this peer's accounts, if it has any, are here.
+        status.KnowsAccounts = knowsAccounts;
         status.LastSuccessUtc = DateTime.UtcNow;
         status.LastError = null;
         status.LastPulledRows = pulledThisCycle;

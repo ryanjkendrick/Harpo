@@ -90,8 +90,9 @@ public sealed class SignInAudit
     /// <summary>Whether THIS site records sign-ins.</summary>
     public bool Enabled => _options.Enabled && _options.SignIns;
 
-    public Task SucceededAsync(AuthResult result) =>
-        Enabled ? RecordAsync(result.Username.ToLowerInvariant(), AuditActions.LoginSuccess, "sign-in") : Task.CompletedTask;
+    /// <param name="detail">With what besides the password, if anything.</param>
+    public Task SucceededAsync(AuthResult result, string detail = "") =>
+        Enabled ? RecordAsync(result.Username.ToLowerInvariant(), AuditActions.LoginSuccess, "sign-in", detail) : Task.CompletedTask;
 
     public Task SignedOutAsync(string username) =>
         Enabled ? RecordAsync(username.ToLowerInvariant(), AuditActions.Logout, "sign-in") : Task.CompletedTask;
@@ -115,14 +116,65 @@ public sealed class SignInAudit
         await RecordCappedAsync(account, AuditActions.LoginFailure, "sign-in",
             foreign ? $"given with a domain other than the configured one; the name matches {account}" : "", address,
             recordAs: foreign ? UnknownAccount : account);
+        await BlockedAsync(account, address, blocks);
+    }
+
+    /// <summary>
+    /// The right password but a wrong one-time code. Worth telling apart from other
+    /// failures: whoever that was may know the password.
+    /// </summary>
+    public async Task WrongCodeAsync(string username, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", "right password, wrong one-time code", address,
+            spendAs: OwnAllowance(username));
+        await BlockedAsync(username, address, blocks);
+    }
+
+    /// <summary>
+    /// A wrong password or code from someone who is signed in, to change their own
+    /// (<paramref name="action"/>): perhaps somebody else at an unlocked computer.
+    /// </summary>
+    public async Task WrongOnAccountPageAsync(
+        string username, string action, string detail, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        await RecordCappedAsync(username, action, username, detail, address);
+        await BlockedAsync(username, address, blocks);
+    }
+
+    /// <summary>
+    /// Wrong codes have an allowance of their own. Anybody can use up the one for
+    /// wrong passwords, and would hide the one event that says a password is known.
+    /// </summary>
+    private static string OwnAllowance(string username) => $"{username}\n{LoginBlock.Codes}";
+
+    private async Task BlockedAsync(string account, string? address, IReadOnlyList<LoginBlock> blocks)
+    {
         foreach (var block in blocks)
         {
             // An address is blocked for failures against any number of accounts,
             // so that event names none; the address is in its own column. A blocked
             // account is blocked whatever domain was typed, so that one is named.
-            var ofAccount = block.Kind == LoginBlock.Account;
+            var ofAccount = block.Kind != LoginBlock.Address;
             await RecordCappedAsync(ofAccount ? account : "", AuditActions.LoginBlocked, block.Kind,
-                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins", address);
+                $"for {block.Duration.TotalMinutes:0} minutes, after too many failed sign-ins", address,
+                spendAs: block.Kind == LoginBlock.Codes ? OwnAllowance(account) : null);
+        }
+    }
+
+    /// <summary>The right password, but no session: see <see cref="SessionRefusedException"/>.</summary>
+    public async Task RefusedAsync(string username, string reason)
+    {
+        if (Enabled)
+        {
+            await RecordCappedAsync(username, AuditActions.LoginFailure, "sign-in", reason, null, recordAs: username);
         }
     }
 
@@ -148,12 +200,13 @@ public sealed class SignInAudit
 
     /// <param name="account">Whose allowance it counts towards: a known account, <see cref="UnknownAccount"/> or, for an address, "".</param>
     /// <param name="recordAs">The name in the event, if not <paramref name="account"/>.</param>
+    /// <param name="spendAs">Whose allowance it uses, if not that of <paramref name="account"/>.</param>
     private async Task RecordCappedAsync(
-        string account, string action, string target, string detail, string? address, string? recordAs = null)
+        string account, string action, string target, string detail, string? address, string? recordAs = null, string? spendAs = null)
     {
         var named = account is not ("" or UnknownAccount);
         var max = named ? MaxPerAccountPerHour : MaxUnnamedPerHour;
-        var allowance = Spend(action, account, named, max);
+        var allowance = Spend(action, spendAs ?? account, named, max);
         if (allowance.Event)
         {
             await RecordAsync(recordAs ?? account, action, target, detail);
@@ -180,7 +233,7 @@ public sealed class SignInAudit
     private Allowance Spend(string action, string account, bool named, int maxPerHour)
     {
         var now = _time.GetUtcNow();
-        lock (_hourly) // two entries per known account at most, so it stays small
+        lock (_hourly) // a handful of entries per known account at most, so it stays small
         {
             if (!_hourly.TryGetValue((action, account), out var hour))
             {
@@ -236,8 +289,8 @@ public sealed class SignInAudit
 
     /// <summary>
     /// The account name behind what was typed, if Harpo knows it: it owns a
-    /// personal vault (everyone who has opened Harpo does) or has, or had, a
-    /// membership anywhere. Otherwise <see cref="UnknownAccount"/>.
+    /// personal vault (everyone who has opened Harpo does), has a local account, or
+    /// has, or had, a membership anywhere. Otherwise <see cref="UnknownAccount"/>.
     /// </summary>
     private async Task<string> KnownAccountAsync(string typedUsername)
     {
@@ -249,10 +302,11 @@ public sealed class SignInAudit
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync();
-            // Both are always asked, so a known name takes no fewer queries.
+            // All are always asked, so a known name takes no fewer queries.
             var isMember = await db.GroupMembers.AnyAsync(m => m.Username == username);
             var ownsVault = await db.Groups.AnyAsync(g => g.OwnerUsername == username);
-            return isMember || ownsVault ? username : UnknownAccount;
+            var hasAccount = await db.Accounts.AnyAsync(a => a.Username == username);
+            return isMember || ownsVault || hasAccount ? username : UnknownAccount;
         }
         catch (Exception ex)
         {

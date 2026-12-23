@@ -12,6 +12,55 @@ window.harpoScrollIntoView = (selector) => {
 // to it, without loading the page again.
 window.harpoReplaceAddress = (address) => history.replaceState(history.state, "", address);
 
+// A one-time link carries its secret after the "#", so that it is never sent to
+// the server by merely opening the link. Move it into the form, and out of the
+// address, which would otherwise keep it in the browser's history.
+const harpoReadLink = () => {
+    const field = document.getElementById("link-secret");
+    const [username, secret] = location.hash.slice(1).split(":");
+    if (!field || !secret) {
+        return;
+    }
+    field.value = secret;
+    document.getElementById("link-username").value = username;
+    history.replaceState(history.state, "", location.pathname);
+    document.body.classList.add("link-read");
+};
+harpoReadLink();
+// Another link opened in the same tab changes only the part after the "#".
+// Without the form (the page still shows how the last one went), start afresh.
+window.addEventListener("hashchange", () => {
+    if (document.getElementById("link-secret")) {
+        harpoReadLink();
+    } else if (location.pathname === "/choose-password" && location.hash.includes(":")) {
+        location.reload();
+    }
+});
+
+// Buttons on plain pages that copy the text of another element.
+document.addEventListener("click", async (e) => {
+    const button = e.target.closest?.("[data-copy]");
+    if (button && await window.harpoCopy(document.querySelector(button.dataset.copy).textContent.trim())) {
+        button.textContent = "Copied";
+    }
+});
+
+// A plain form is sent once: at the second click of a double click the browser would
+// drop the first request and show only the answer to the second. Harpo copes with that
+// where it matters, but the answer can still be "used already" or, once signed in, an
+// error page. After a while a click counts again, in case the first got nowhere.
+document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!form.querySelector('input[name="_handler"]')) {
+        return; // not a plain form: Blazor deals with it on this page
+    }
+    if (Date.now() - Number(form.dataset.sentAt ?? 0) < 5000) {
+        e.preventDefault();
+    } else {
+        form.dataset.sentAt = Date.now();
+    }
+});
+
 // Small per-browser preference store (e.g. password generator settings).
 window.harpoPrefsGet = (key) => {
     try { return localStorage.getItem(key); } catch { return null; }

@@ -142,7 +142,10 @@ a:hover { text-decoration: underline; }
 .user-chip {
     font-weight: 600;
     color: var(--ink);
+    text-decoration: none;
 }
+
+.user-chip:hover { text-decoration: underline; }
 
 .logout-form { margin: 0; }
 
@@ -230,6 +233,10 @@ input:focus, select:focus, textarea:focus {
 
 .alert-error { background: var(--danger-soft); color: var(--danger); }
 .alert-warning { background: #fdf1d7; color: #7a4d00; }
+.alert-ok { background: var(--ok-soft); color: var(--ok); }
+.alert-quiet { background: var(--bg); color: var(--muted); }
+.reset-history, .codes-removed-history { margin-bottom: 1rem; }
+.reset-history ul, .codes-removed-history ul { margin: .4rem 0 0; }
 
 .badge {
     display: inline-block;
@@ -277,6 +284,37 @@ input:focus, select:focus, textarea:focus {
 
 .login-card form { display: flex; flex-direction: column; gap: .9rem; }
 .login-hint { text-align: center; color: var(--muted); font-size: .85rem; margin: 0; }
+
+.login-card p { margin: 0; }
+.field-help { color: var(--muted); font-size: .8rem; }
+
+/* The warning goes once app.js has found the link's secret in the address. */
+.link-read .link-missing, .link-missing.link-known { display: none; }
+
+/* ---------- local accounts ---------- */
+
+.reset-notice { margin-bottom: 1rem; }
+.reset-detail { margin-bottom: 1rem; }
+.reset-detail form { margin-top: .5rem; }
+.account-form { max-width: 380px; }
+.accounts-toolbar { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: .8rem 0; }
+.add-account { margin-left: auto; }
+.accounts-table .btn { margin-left: .25rem; }
+.accounts-table .badge, .accounts-table td.muted { white-space: nowrap; }
+.check-line { display: flex; gap: .5rem; align-items: baseline; font-size: .92rem; }
+.account-link-row { display: flex; gap: .5rem; }
+.account-link { flex: 1; min-width: 0; font-size: .85rem; }
+
+/* ---------- one-time codes ---------- */
+
+.sign-in-code { max-width: 440px; }
+.code-steps { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .7rem; font-size: .92rem; }
+.qr { display: block; width: 200px; height: 200px; margin: .6rem 0; border-radius: 8px; }
+.code-key { display: block; margin-top: .4rem; font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+.recovery-codes { margin: .8rem 0; font-family: var(--mono); font-size: 1rem; line-height: 1.7; user-select: all; }
+.sign-in-code .recovery-codes { margin: 0; text-align: center; }
+.codes-reminder { margin-bottom: 1rem; }
+.codes-form { margin-top: 1rem; }
 
 /* ---------- vault ---------- */
 

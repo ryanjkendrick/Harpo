@@ -85,7 +85,7 @@ public static class CsvReader
                 if (!closed)
                 {
                     throw new CsvFormatException(
-                        $"The quoted value that starts on line {openedOn} is never closed — the file may be cut short or not be CSV.");
+                        $"The quoted value that starts on line {openedOn} is never closed. The file may be cut short, or may not be a CSV file.");
                 }
                 atCellStart = false;
                 continue;
