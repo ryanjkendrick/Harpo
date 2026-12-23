@@ -125,6 +125,8 @@ installation: what you put in can stay. You need no clone and no build, only
    docker compose logs harpo
    ```
 
+   It takes a few seconds to appear. If it is not there yet, run the second line again.
+
 4. Open <http://localhost:8080> on the same computer, enter the code and create your
    account, which is the first **site administrator**. (Harpo on a server? Come in
    through SSH for now, with `ssh -L 8080:localhost:8080 your-server`, and open the
@@ -1378,7 +1380,7 @@ for testing. Forks: change the `IMAGE` name in
 `.github/workflows/release.yml` and in `docker-compose.yml`.
 
 Two things are pinned on purpose and move only by hand. `docker-compose.yml`
-names a release line (`:0.9`) rather than `latest`, so a new minor version
+names a release line (`:0.10`) rather than `latest`, so a new minor version
 means updating that tag as part of the release. And the workflow's actions are
 pinned to commit SHAs rather than tags — the file's header says how to update
 one.
