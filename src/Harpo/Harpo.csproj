@@ -17,6 +17,8 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite.Core" Version="11.0.1" />
+    <!-- Not 2.8.0 as things are: there VACUUM INTO with an empty key no longer makes a plain copy, which
+         DbEncryption relies on to remove the encryption, and keys of the form "raw:" + 32 characters fail. -->
     <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.6.1" />
     <PackageReference Include="System.DirectoryServices.Protocols" Version="11.0.1" />
   </ItemGroup>
