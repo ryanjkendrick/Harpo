@@ -14,7 +14,7 @@
     <ul class="export-facts">
         <li>The export is recorded in the audit log under your name.</li>
         <li>Delete the archive and every file taken out of it, and empty your computer's recycle bin, as soon as you have used it.</li>
-        <li>Personal vaults are not included — not even yours; export that from your vault. Deleted groups and
+        <li>Personal vaults are not included — not even yours, which you can export from the vault itself. Deleted groups and
             deleted passwords are left out, and only current passwords are exported.</li>
     </ul>
     <div class="export-all-count" role="status">
@@ -44,7 +44,7 @@
         <label class="export-format">
             <input type="radio" name="export-all-format" value="json" checked="@(_format == ExportFormat.Json)"
                    @onchange="() => _format = ExportFormat.Json" />
-            <span><strong>JSON</strong> — Harpo's own format, icons included. For moving the groups into another
+            <span><strong>JSON</strong> — Harpo's own format, icons included. Use it to move the groups into another
                 Harpo site.</span>
         </label>
     </fieldset>
@@ -52,7 +52,8 @@
         @if (_started)
         {
             <p class="muted small export-started" role="status">
-                The download should start now. One archive a minute; delete it once you have used it.
+                The download should start now. Delete the archive once you have used it.
+                You may have to wait a little before downloading another.
             </p>
         }
         <div class="modal-actions">

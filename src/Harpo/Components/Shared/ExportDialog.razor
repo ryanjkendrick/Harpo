@@ -27,15 +27,16 @@
         <label class="export-format">
             <input type="radio" name="export-format" value="json" checked="@(_format == ExportFormat.Json)"
                    @onchange="() => _format = ExportFormat.Json" />
-            <span><strong>JSON</strong> — everything Harpo keeps for each entry, icon included, and the vault it
-                came from. For moving entries into another Harpo vault or site.</span>
+            <span><strong>JSON</strong> — all the current details of each entry, icon included, and the vault it
+                came from. Use it to move entries into another Harpo vault or site.</span>
         </label>
     </fieldset>
     <div class="modal-footer">
         @if (_started)
         {
             <p class="muted small export-started" role="status">
-                The download should start now. One export every few seconds; delete the file once you have used it.
+                The download should start now. Delete the file once you have used it.
+                You may have to wait a little before exporting again.
             </p>
         }
         <div class="modal-actions">

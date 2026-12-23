@@ -273,7 +273,7 @@ async function fetchSnapshot(expectedUser = null) {
         throw new Error("DISABLED");
     }
     if (res.status === 429) {
-        throw new Error("The server asked us to slow down — try again in a moment.");
+        throw new Error("Too many requests. Wait a moment, then try again.");
     }
     if (!res.ok) {
         throw new Error("The server rejected the request (" + res.status + ").");
@@ -386,7 +386,7 @@ function renderVault() {
         const p = document.createElement("p");
         p.className = "muted small";
         p.textContent = vaultData.entries.length === 0
-            ? "Your snapshot has no passwords (you may not belong to any group)."
+            ? "Your offline copy has no passwords (you may not belong to any group)."
             : "Nothing matches your search.";
         list.appendChild(p);
         renderPager(0);
@@ -546,7 +546,7 @@ function renderEntry(entry) {
                 currentCode = code;
                 codeEl.textContent = `${code.slice(0, 3)} ${code.slice(3)} · ${remaining}s`;
             } catch {
-                codeEl.textContent = "2FA error";
+                codeEl.textContent = "2FA code unavailable";
                 stopTotp();
             }
         };
@@ -724,7 +724,7 @@ async function doSetup() {
         return;
     }
     if (pass !== pass2) {
-        setError("setupError", "The passphrases don't match.");
+        setError("setupError", "The passphrases do not match.");
         return;
     }
     setError("setupError", null);
@@ -748,7 +748,7 @@ async function doSetup() {
         record = created.record;
         dek = created.key;
         vaultData = snapshot;
-        toast(`Synced ${snapshot.entries.length} entries`);
+        toast(`Synced ${count(snapshot.entries.length)}`);
         enterVaultState();
     } catch (err) {
         handleFlowError(err, "setupError");
@@ -766,7 +766,7 @@ async function doUnlock() {
     }
     const startedAt = epoch;
     btn.disabled = true;
-    btn.textContent = "Deriving key…";
+    btn.textContent = "Unlocking…";
     try {
         let key, data;
         try {
@@ -804,7 +804,7 @@ async function doUnlock() {
                 } else if (failure?.message === "WRONG_USER") {
                     showMessage("Signed in as someone else", wrongUserText(base, failure), { loginLink: true, wipe: true });
                 } else {
-                    showMessage("Snapshot expired",
+                    showMessage("Offline copy expired",
                         "This offline copy is older than allowed. Sign in while online, then refresh it.",
                         { loginLink: true, wipe: true });
                 }
@@ -868,7 +868,7 @@ async function doRefresh() {
         }
         record = refreshed.record;
         vaultData = refreshed.snapshot;
-        toast(`Refreshed — ${refreshed.snapshot.entries.length} entries`);
+        toast(`Refreshed: ${count(refreshed.snapshot.entries.length)}`);
         enterVaultState();
     } catch (err) {
         if (epoch === startedAt) {
@@ -917,8 +917,10 @@ function dropLocalState() {
     $("search").value = "";
 }
 
+const count = (n) => `${n} ${n === 1 ? "password" : "passwords"}`;
+
 async function doWipe() {
-    if (!confirm("Wipe the offline copy from this device? You can re-sync while online.")) {
+    if (!confirm("Wipe the offline copy from this device? You can set it up again while online.")) {
         return;
     }
     dropLocalState();
@@ -943,7 +945,7 @@ async function disableOffline() {
     if (!removed) {
         showMessage("Offline access is disabled",
             "Your administrator turned off offline password storage, but the local copy on this device " +
-            "could not be removed. Use the wipe button or clear this site's data in your browser.",
+            "could not be removed. Use “Wipe offline data”, or clear this site's data in your browser.",
             { wipe: true });
         // The record is still stored; keep the wipe button usable.
         record = await idbGet().catch(() => null);
@@ -961,8 +963,8 @@ async function disableOffline() {
 async function init() {
     updateNetBadge();
     if (!window.isSecureContext || !crypto.subtle) {
-        showMessage("Secure context required",
-            "The offline vault needs HTTPS (or localhost) so the browser exposes its cryptography APIs.");
+        showMessage("HTTPS required",
+            "The offline vault needs HTTPS (or localhost), so that the browser can encrypt your passwords.");
         return;
     }
 
@@ -988,8 +990,8 @@ async function init() {
     }
 
     if (isExpired(record) && !navigator.onLine) {
-        showMessage("Snapshot expired",
-            "This offline copy is older than allowed and can't be shown. Connect to the network to refresh it.",
+        showMessage("Offline copy expired",
+            "This offline copy is older than allowed and cannot be shown. Connect to the network to refresh it.",
             { wipe: true });
         return;
     }

@@ -125,9 +125,10 @@
             Harpo will keep an encrypted, read-only copy of the passwords you can see on
             this device, so you can still get to them without a connection. Choose an
             <strong>offline passphrase</strong> — it protects the local copy and is
-            separate from your sign-in password. If you forget it, wipe and re-sync.
+            separate from your sign-in password. If you forget it, wipe
+            the offline copy and set it up again.
         </p>
-        <label for="setupPass">Offline passphrase (min 10 characters)</label>
+        <label for="setupPass">Offline passphrase (at least 10 characters)</label>
         <input type="password" id="setupPass" autocomplete="new-password" />
         <label for="setupPass2">Repeat passphrase</label>
         <input type="password" id="setupPass2" autocomplete="new-password" />
@@ -161,7 +162,7 @@
             <span id="syncInfo"></span>
             <span>
                 <button id="refreshBtn" class="btn btn-ghost">Refresh from server</button>
-                <button id="wipeBtn2" class="btn btn-danger">Wipe</button>
+                <button id="wipeBtn2" class="btn btn-danger">Wipe offline data</button>
             </span>
         </div>
     </section>

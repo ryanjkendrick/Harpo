@@ -2,7 +2,7 @@ namespace Harpo.Security;
 
 /// <summary>
 /// Deliberately simple, dependency-free password strength heuristic in the
-/// spirit of zxcvbn's buckets: 0 terrible, 1 weak, 2 fair, 3 good, 4 strong.
+/// spirit of zxcvbn's buckets: 0 very weak, 1 weak, 2 fair, 3 good, 4 strong.
 /// It estimates pool entropy from length and character variety, then applies
 /// penalties for well-known passwords, repeats, and sequential runs. It is a
 /// hygiene signal for the health report, not a cracking-cost oracle.
@@ -70,7 +70,7 @@ public static class PasswordStrength
 
     public static string Label(int? score) => score switch
     {
-        0 => "terrible",
+        0 => "very weak",
         1 => "weak",
         2 => "fair",
         3 => "good",

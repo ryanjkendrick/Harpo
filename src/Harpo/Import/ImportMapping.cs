@@ -138,7 +138,7 @@ public static class ImportReader
                 || !document.RootElement.TryGetProperty("entries", out var entries)
                 || entries.ValueKind != JsonValueKind.Array)
             {
-                throw new CsvFormatException("This JSON file is not a Harpo export. Other managers' exports can be imported as CSV.");
+                throw new CsvFormatException("This JSON file is not a Harpo export. Exports from other password managers can be imported as CSV.");
             }
             var rows = new List<CsvRecord>();
             var number = 0;

@@ -105,7 +105,7 @@ public sealed class SetupService
     {
         if (await GetStateAsync(ct) != SetupState.Ready)
         {
-            throw new VaultValidationException("Harpo has been set up already, or is not ready to be.");
+            throw new VaultValidationException("Harpo has been set up already, or is not ready to be set up yet.");
         }
         RequireCode(code, _setupCode, address);
         var result = await _accounts.CreateFirstAdminAsync(username, displayName, password, confirmNameInUse, ct);
@@ -135,7 +135,7 @@ public sealed class SetupService
         {
             _throttle.RecordFailure(address);
             _logger.LogWarning("A wrong setup or recovery code was given from {Address}", address ?? "an unknown address");
-            throw new VaultValidationException("That is not the code. Copy it from Harpo's latest start: every start makes a new one.", "code");
+            throw new VaultValidationException("That is not the code. Copy the newest one from Harpo's log: every start makes a new code.", "code");
         }
     }
 

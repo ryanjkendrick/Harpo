@@ -63,7 +63,7 @@
                             <InputText @bind-Value="SetUp!.Password" type="password" autocomplete="current-password" required />
                         </label>
                     }
-                    <p class="muted small">Anywhere else you are signed in to this site, you will no longer be.</p>
+                    <p class="muted small">You will be signed out of this site everywhere else.</p>
                     <div>
                         <button type="submit" class="btn btn-primary">@(_mine is null ? "Turn on" : "Move")</button>
                         <a class="btn btn-ghost" href="@(_mine is null ? "/account" : "/account/codes")">Cancel</a>
@@ -96,7 +96,7 @@
             </EditForm>
             @if (Codes.Policy == SecondFactorPolicy.Required)
             {
-                <p class="muted small codes-form">Everybody signs in with a code on this site, so yours cannot be turned off.</p>
+                <p class="muted small codes-form">Everyone signs in with a code on this site, so yours cannot be turned off.</p>
             }
             else
             {

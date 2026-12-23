@@ -24,14 +24,15 @@
     {
         <p class="muted small">
             Passwords are not kept in Harpo on this site, so there is nothing to recover here. Site administrators sign in
-            with the directory; <code>Auth__LocalAccounts</code> or <code>Auth__Mode</code> has to allow local accounts first.
+            through the directory. To use this page, first allow local accounts with <code>Auth__LocalAccounts</code> or
+            <code>Auth__Mode</code>.
         </p>
         <a class="btn btn-ghost btn-block" href="/login">Back to sign-in</a>
     }
     else if (!SetUp.CanRecover)
     {
         <p class="muted small">
-            For when no site administrator can sign in any more. Someone with access to the server sets
+            This page is for when no site administrator can sign in any more. Someone with access to the server sets
             <code>Auth__RecoverAdmin</code> to the username of a local account and restarts Harpo, which then
             writes a code for this page to its log.
         </p>
@@ -40,7 +41,7 @@
     else
     {
         <p class="muted small">
-            Gives <strong>@SetUp.RecoverAdmin</strong> a new password, enables the account if it was disabled, and makes it
+            This gives <strong>@SetUp.RecoverAdmin</strong> a new password, enables the account if it was disabled, and makes it
             a site administrator.
         </p>
         <EditForm Model="Model" OnValidSubmit="HandleAsync" FormName="recover">
@@ -52,7 +53,7 @@
                 <span class="field-label">Recovery code</span>
                 <InputText @bind-Value="Model!.Code" class="mono" autocomplete="off" spellcheck="false" autofocus required
                            placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
-                <span class="field-help">In Harpo's log, for example with <code>docker logs</code>.</span>
+                <span class="field-help">Find it in Harpo's log, for example with <code>docker logs</code>.</span>
             </label>
             <NewPasswordFields MinLength="Accounts.MinPasswordLength">
                 <Password><InputText type="password" @bind-Value="Model.Password" autocomplete="new-password" required /></Password>

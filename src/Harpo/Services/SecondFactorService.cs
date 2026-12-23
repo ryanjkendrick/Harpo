@@ -484,7 +484,7 @@ public sealed class SecondFactorService
         await _sessions.RequireLiveAsync(user, ct);
         if (Policy == SecondFactorPolicy.Required)
         {
-            throw new VaultValidationException("Everybody signs in with a code on this site, so yours can only be moved to another app.");
+            throw new VaultValidationException("Everyone signs in with a code on this site, so yours can only be moved to another app.");
         }
         await RequireCodeAsync(user, code, address, "code", ct);
         await ClearAsync(user.Username, "", CancellationToken.None);
@@ -504,7 +504,7 @@ public sealed class SecondFactorService
             // Somebody at an unlocked computer, perhaps: as worth knowing as at the sign-in page.
             var blocks = _throttle.RecordFailure(user.Username, address);
             await _signInAudit.WrongOnAccountPageAsync(
-                user.Username, AuditActions.SecondFactor, "wrong code given to change them", address, check.And(blocks));
+                user.Username, AuditActions.SecondFactor, "wrong code when changing one-time codes", address, check.And(blocks));
         }
         if (check.Problem is { } problem)
         {
@@ -530,7 +530,7 @@ public sealed class SecondFactorService
         }
         if (result?.Username.Equals(user.Username, StringComparison.OrdinalIgnoreCase) != true)
         {
-            await _signInAudit.WrongOnAccountPageAsync(user.Username, AuditActions.SecondFactor, "wrong password given to set them up",
+            await _signInAudit.WrongOnAccountPageAsync(user.Username, AuditActions.SecondFactor, "wrong password when setting up one-time codes",
                 address, _throttle.RecordFailure(user.Username, address));
             throw new VaultValidationException("That is not your password.", "proof");
         }

@@ -31,8 +31,8 @@
                     {
                         <div><strong>@removal.RemovedBy</strong> removed your one-time codes on @When(removal.RemovedAtUtc).</div>
                     }
-                    If you did not ask for that, find out why: together with a new password it is enough to sign in as you, your
-                    personal vault included.
+                    If you did not ask for that, find out why. With the codes gone, a new password is all that anyone needs
+                    to sign in as you, which includes your personal vault.
                     <EditForm Model="Removals" OnSubmit="DismissRemovalsAsync" FormName="dismiss-removal">
                         <input type="hidden" name="Removals.Shown" value="@string.Join(',', newRemovals.Select(r => r.Id))" />
                         <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
@@ -59,7 +59,7 @@
                 </p>
                 @if (Codes.Policy == SecondFactorPolicy.Off)
                 {
-                    <div class="alert alert-warning">They are switched off on this site: here your password alone is enough.</div>
+                    <div class="alert alert-warning">One-time codes are switched off on this site, so your password alone is enough here.</div>
                 }
                 else if (codes.RecoveryCodesLeft < 3)
                 {
@@ -70,8 +70,8 @@
             else
             {
                 <p class="muted">
-                    Off. With them, signing in also takes a code from an app on your phone, so your password alone is of no use to
-                    whoever finds it out.
+                    Off. With one-time codes, signing in also takes a code from an app on your phone, so your password alone is of
+                    no use to anyone who learns it.
                 </p>
                 <a class="btn btn-primary" href="/account/codes">Set up one-time codes</a>
             }
@@ -136,7 +136,7 @@
             }
             @if (_changed)
             {
-                <div class="alert alert-ok" role="status">Your password is changed. Anywhere else you were signed in, you no longer are.</div>
+                <div class="alert alert-ok" role="status">Your password is changed. You have been signed out everywhere else.</div>
             }
             <EditForm Model="Model" OnValidSubmit="ChangeAsync" FormName="change-password" class="form-grid account-form">
                 @if (_error is not null)

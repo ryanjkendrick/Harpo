@@ -37,11 +37,11 @@
             <section class="panel">
                 <h2>Your personal vault</h2>
                 <p class="muted">
-                    This is not a group: it has no members, no settings, and cannot be deleted.
-                    Only you can see what is in it — site administrators included. Should you
+                    This is not a group: it has no members or settings, and cannot be deleted.
+                    Only you can see what is in it; site administrators cannot. Should you
                     leave, an administrator can turn it into an ordinary group so that company
                     accounts kept here are not lost; that is recorded in the audit log, and if
-                    you are still around you would see the change in your vault.
+                    you still have access you would see the change in your vault.
                 </p>
             </section>
         }
@@ -227,14 +227,14 @@
                     @if (_directoryUnavailable)
                     {
                         <p class="muted form-hint directory-note">
-                            The directory cannot be asked (no service account configured, or it is unreachable);
-                            the account name will be stored as typed.
+                            Harpo cannot check the directory (no service account is configured, or the directory is
+                            unreachable), so the username will be stored as typed.
                         </p>
                     }
                     <p class="muted form-hint">
                         @if (Methods.OnlyLocalAccounts)
                         {
-                            <text>The person needs an account first; a site administrator makes them on the Administration page.</text>
+                            <text>The person needs an account first; a site administrator can create one on the Administration page.</text>
                         }
                         else
                         {

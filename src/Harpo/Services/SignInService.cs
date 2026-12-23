@@ -39,7 +39,7 @@ public sealed class SignInService
     private const int MaxPendingPerAddress = 5;
     private const int MaxPendingPerPerson = 50;
 
-    private const string Expired = "That took too long. Sign in again.";
+    private const string Expired = "Your sign-in timed out. Sign in again.";
 
     private readonly IAuthenticator _authenticator;
     private readonly LoginThrottle _throttle;
@@ -272,7 +272,7 @@ public sealed class SignInService
             return SignInOutcome.Refused(ex.Message);
         }
         // The codes are on now, so these are shown even if something after this goes wrong.
-        Finish(step, code, new SignInOutcome(null, "Signing in did not work this time. Save these, then sign in again.", RecoveryCodes: recovery));
+        Finish(step, code, new SignInOutcome(null, "Signing in did not work this time. Save these recovery codes, then sign in again.", RecoveryCodes: recovery));
         await _codes.FirstConfirmedAsync(pending.Result.Username);
         return await FinishAsync(pending.Result, pending.Typed, "with a one-time code") with { RecoveryCodes = recovery };
     }
@@ -318,7 +318,7 @@ public sealed class SignInService
         // The password was right, so this does not count towards the limits.
         await _audit.RefusedAsync(result.Username, reason);
         return SignInOutcome.Refused(reason == EndedSessions.NameTaken
-            ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to sort it out."
+            ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this."
             : "Your account was changed just now. Sign in again.");
     }
 
