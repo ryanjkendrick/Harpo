@@ -187,7 +187,7 @@ if (devAuth)
 {
     app.Logger.LogWarning(
         "AUTH IS IN DEVELOPMENT MODE — users come from Auth:DevUsers in configuration. " +
-        "Never use this outside local testing; set Auth:Mode=Ldap for Active Directory.");
+        "Never use this outside local testing; set Auth:Mode to Local for accounts kept in Harpo, or to Ldap for Active Directory.");
 }
 
 // Before anything touches the database file, and held until the process ends.

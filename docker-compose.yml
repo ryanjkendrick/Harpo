@@ -1,11 +1,15 @@
-# Single-site Harpo against your Active Directory.
+# One Harpo site that keeps its own accounts. Works as it is, and is fine to keep.
 #
-# Before starting:
-#   1. Generate a master key:        openssl rand -base64 32
-#   2. Fill in the Auth__Ldap__* settings for your domain.
-#   3. Put TLS in front (reverse proxy) — the container itself serves plain HTTP.
+#   1. Put a master key in .env, next to this file (README → "Quick start").
+#   2. docker compose up -d
+#   3. docker compose logs harpo      shows the setup code for the first account
+#   4. Open http://localhost:8080 on the same computer.
 #
-# docker compose up -d
+# Before others use it, put HTTPS in front: see "caddy" at the end of this file.
+# People sign in with Active Directory? Fill in that block below.
+#
+# Already running Harpo? Keep your own file and change only the image tag. With
+# this one in its place a site on Active Directory would no longer use it.
 
 services:
   harpo:
@@ -18,16 +22,20 @@ services:
     image: ryanjkendrick/harpo:0.9
     container_name: harpo
     restart: unless-stopped
+    # Reachable from this computer only: the container serves plain HTTP, and ports
+    # that Docker publishes are not held back by most host firewalls. A proxy on
+    # another machine needs "8080:8080"; then let nobody but the proxy reach it.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       Harpo__SiteId: "main"
-      # This container serves plain HTTP and expects the reverse proxy above to
+      # This container serves plain HTTP and expects a reverse proxy in front to
       # terminate TLS. This flag makes Harpo honour the proxy's X-Forwarded-*
       # headers, so the auth cookie is marked Secure, the per-address login
       # limit and the audit log see the real client IP (not the proxy's), and
       # HTTPS redirects work. Keep it set whenever a proxy fronts Harpo; drop it
-      # only if the container is exposed directly (not recommended).
+      # if the container is exposed directly (not recommended), or anybody could
+      # make up the address that the limit and the audit log go by.
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
       # REQUIRED — same value on every replicated site. Generate: openssl rand -base64 32
       Harpo__MasterKey: "${HARPO_MASTER_KEY:?Set HARPO_MASTER_KEY in .env}"
@@ -49,16 +57,25 @@ services:
       # would leave the file unencrypted.
       # Harpo__DatabaseKey: "${HARPO_DATABASE_KEY:?set HARPO_DATABASE_KEY}"
 
-      # --- Active Directory ---
-      Auth__Mode: "Ldap"
-      Auth__Ldap__Server: "dc01.corp.example.com"
-      Auth__Ldap__Port: "636"
-      Auth__Ldap__UseSsl: "true"
-      Auth__Ldap__UpnSuffix: "corp.example.com"
-      Auth__Ldap__SearchBase: "DC=corp,DC=example,DC=com"
+      # --- Signing in ---
+      # Accounts are kept in Harpo unless an Active Directory server is named
+      # below. One-time codes from an app: Optional (each person decides),
+      # Required (everybody) or Off.
+      Auth__SecondFactor: "Optional"
+
+      # --- Active Directory (instead of accounts kept in Harpo) ---
+      # Uncomment and fill in for your domain. See README → "Active Directory settings".
+      # Auth__Mode: "Ldap"
+      # Auth__Ldap__Server: "dc01.corp.example.com"
+      # Auth__Ldap__Port: "636"
+      # Auth__Ldap__UseSsl: "true"
+      # Auth__Ldap__UpnSuffix: "corp.example.com"
+      # Auth__Ldap__SearchBase: "DC=corp,DC=example,DC=com"
       # Direct members of this AD group become Harpo site admins. Use its full DN:
       # a short name matches a group of that name in any OU.
-      Auth__Ldap__AdminGroup: "CN=Harpo Admins,OU=Groups,DC=corp,DC=example,DC=com"
+      # Auth__Ldap__AdminGroup: "CN=Harpo Admins,OU=Groups,DC=corp,DC=example,DC=com"
+      # Also allow accounts kept in Harpo, such as one for when the directory is down:
+      # Auth__LocalAccounts: "true"
 
       # --- Offline access (PWA) ---
       # Lets signed-in users keep an encrypted, passphrase-protected, READ-ONLY
@@ -81,5 +98,20 @@ services:
       # imports them into the org-wide catalogue at startup.
       # - ./icons:/data/icons:ro
 
+  # --- HTTPS (optional) ---
+  # Caddy gets a certificate for your domain by itself and renews it. The name must
+  # lead to this computer, and ports 80 and 443 must be reachable from the internet.
+  # Uncomment this and the volume below. Any other reverse proxy does as well.
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   command: caddy reverse-proxy --from harpo.example.com --to harpo:8080
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - caddy-data:/data
+
 volumes:
   harpo-data:
+  # caddy-data:

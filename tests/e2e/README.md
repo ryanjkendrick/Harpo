@@ -57,6 +57,11 @@ afterwards.
   or `HARPO_IMAGE`. `HARPO_HQ_PORT` and `HARPO_BRANCH_PORT` change the ports,
   and `HARPO_SHOTS` names a folder for screenshots. About 100 seconds, most of
   it waiting for open pages to notice.
+- **`quick-start.sh <image>`** (no browser) — the README's quick start, followed with the
+  `docker-compose.yml` people download: its command for the master key, the setup code,
+  the first account, and then the file's Active Directory and HTTPS blocks,
+  uncommented. It uses port 8080 and the container name `harpo`, as the file does, and
+  refuses to run where a container of that name exists. About 10 seconds.
 - **`ui.e2e.js`** — the interactive UI: dialog keyboard behaviour (focus moves
   in, Tab stays in, Escape closes, focus returns), validation shown at the
   field it concerns, the password and 2FA controls, notes through the editor,

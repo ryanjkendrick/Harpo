@@ -1,6 +1,6 @@
 # Design: local accounts and one-time codes (0.10.0)
 
-Status: agreed 2026-12-22, written against 0.9.0. Being built, in the order below.
+Status: agreed 2026-12-22, written against 0.9.0. Built in the order below, for 0.10.0.
 The wider plan is in [auth-methods-plan.md](auth-methods-plan.md).
 
 **Goal:** someone with no directory can install Harpo, create real accounts, and keep

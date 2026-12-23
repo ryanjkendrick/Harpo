@@ -57,7 +57,7 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         {
             throw new InvalidOperationException(
                 "Auth:Mode is 'Ldap' but Auth:Ldap:Server is not configured. " +
-                "Set the Auth:Ldap:* settings, or use Auth:Mode=Development for local testing.");
+                "Set the Auth:Ldap:* settings, or Auth:Mode=Local to keep the accounts in Harpo.");
         }
 
         if (!string.IsNullOrWhiteSpace(_options.ServiceUser))
