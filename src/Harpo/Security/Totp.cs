@@ -43,12 +43,12 @@ public static class Totp
             }
             if (!uri.Host.Equals("totp", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException("Only otpauth://totp/ URIs are supported (not hotp).");
+                throw new ArgumentException("Only otpauth://totp/ links are supported (not hotp).");
             }
             var query = QueryHelpers.ParseQuery(uri.Query);
             var secret = query.TryGetValue("secret", out var s) && !string.IsNullOrWhiteSpace(s)
                 ? s.ToString()
-                : throw new ArgumentException("The otpauth URI has no secret parameter.");
+                : throw new ArgumentException("That otpauth:// link has no secret in it.");
             var digits = query.TryGetValue("digits", out var d) && int.TryParse(d, out var dv) ? dv : 6;
             var period = query.TryGetValue("period", out var p) && int.TryParse(p, out var pv) ? pv : 30;
             var algorithm = query.TryGetValue("algorithm", out var a) ? a.ToString().ToUpperInvariant() : "SHA1";

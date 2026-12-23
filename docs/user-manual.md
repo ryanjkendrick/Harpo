@@ -144,7 +144,7 @@ Click **New password** in a vault you can write to.
   password. The sliders button opens the generator options: length from 8 to
   64, which character classes to use, and whether to avoid characters that
   look alike (0/O, 1/l). A badge under the field rates the password from
-  *terrible* to *strong* as you type.
+  *very weak* to *strong* as you type.
 - **2FA secret** is optional. Paste the base32 secret or the whole
   `otpauth://` link from the service's "can't scan the QR code?" option, and
   the entry will show 2FA codes (see below).
@@ -284,7 +284,8 @@ Choose the file and Harpo shows what it found before anything is created:
 - **Folders are not used.** Other managers' folder or group columns are
   shown but ignored: everything goes into the vault you have open. Import
   each folder into its own group if you want them apart.
-- **Skip rows whose name and username are already in this vault** is on by
+- **Skip rows whose name and username are already in this vault, or appear earlier in
+  the file** is on by
   default, so importing the same file twice does not give you every entry
   twice. Untick it to create them anyway. This also holds across sites: if
   the same file is imported on two Harpo sites while they can't reach each
@@ -432,7 +433,7 @@ everything, and nobody sees anyone else's personal vault.
 
 ![The vault health report](manual/health.png)
 
-- **Weak** lists passwords that score *terrible* or *weak*: too short, too
+- **Weak** lists passwords that score *very weak* or *weak*: too short, too
   predictable, or on the list of passwords everybody tries first.
 - **Reused** groups entries that share one password. A breach of any of them
   exposes all of them. Harpo finds these without decrypting anything, by
@@ -507,7 +508,7 @@ Good to know:
   unlocking until you sync again.
 - The vault **locks itself** after ten minutes without activity; **Lock** does
   it at once.
-- **Wipe** deletes the copy from the device. Do this on a shared or borrowed
+- **Wipe offline data** deletes the copy from the device. Do this on a shared or borrowed
   computer when you are done, and before handing a device in.
 - The copy belongs to your account. If a colleague signs in to Harpo in the
   same browser, their refresh is refused rather than mixing their passwords
@@ -625,7 +626,7 @@ describe the entry only as "an entry in a personal vault".
 
 Images that people have uploaded for entry icons. You can rename an icon, set
 the **matched URLs** (hostnames whose entries pick the icon up automatically),
-or delete it; entries using a deleted icon fall back to the default glyph. You
+or delete it; entries that use a deleted icon show the default icon instead. You
 can also add icons here directly, and import any images the server operator
 has placed in the site's icon folder with **Import now**. A long catalogue is
 shown 25 icons at a time, and the box above the table finds icons by name or
@@ -633,7 +634,7 @@ matched URL.
 
 ### Groups
 
-- **Groups without an admin** lists groups nobody can manage any more, with a
+- **Groups without an admin** lists groups that only site administrators can manage now, with a
   link to appoint one.
 - **Deleted groups** lists groups that have been deleted, with **Restore**.
   Restoring a group brings back its passwords, except those that had been
@@ -663,7 +664,7 @@ over**.
 Give the resulting group a name and confirm. The vault becomes an ordinary
 group with you as an admin and the former owner as a member, the takeover is
 written to the audit log, and the person gets a fresh, empty personal vault
-on their next visit. This cannot be undone, and if the person is still around
+on their next visit. This cannot be undone, and if the person still has access
 they will see it happen. Use it for departures, not curiosity.
 
 ### Export

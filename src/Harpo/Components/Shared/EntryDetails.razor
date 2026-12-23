@@ -74,8 +74,8 @@
         @if (view.NotesUnreadable)
         {
             <p class="muted small details-notes-state">
-                This entry has notes that this site cannot decrypt — its master key
-                differs from the site that wrote them.
+                This entry has notes that this site cannot decrypt: its master key
+                differs from that of the site that wrote them.
             </p>
         }
         else if (view.Notes.Length == 0)

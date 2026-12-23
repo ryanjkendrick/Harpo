@@ -302,7 +302,7 @@ async function retryUntil(action, probe, tries = 15) {
             } catch (e) {
                 // Another sync within the per-user cooldown window → wait it out once.
                 const throttled = await page.$eval("#setupError", (el) => el.textContent).catch(() => "");
-                if (attempt === 0 && throttled.includes("slow down")) {
+                if (attempt === 0 && throttled.includes("Too many requests")) {
                     await new Promise((r) => setTimeout(r, 31000));
                     continue;
                 }

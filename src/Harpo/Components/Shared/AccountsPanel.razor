@@ -8,7 +8,7 @@
     <p class="muted">
         The accounts kept in Harpo itself. A new one comes with a link its owner opens to choose a password;
         nobody else ever needs to know it. When someone leaves, disable their account rather than removing it: their
-        groups and personal vault belong to the username, and whoever gets that next would get those too.
+        groups and personal vault belong to the username, and whoever is given that username next would get them too.
     </p>
 
     @if (_accounts is null)
@@ -39,8 +39,8 @@
         if (_accounts.Any(a => a.Clashes))
         {
             <div class="alert alert-error name-clash">
-                Two accounts have the same name, made on two sites before those had synced. Neither can sign in until
-                you remove one: check with the people first. What belongs to the name goes to the one you keep.
+                Two accounts have the same username, made on two sites before the sites had synced. Neither can sign in until
+                you remove one: check with the people first. What belongs to the username goes to the one you keep.
             </div>
         }
 
@@ -154,7 +154,7 @@
         {
             <div class="alert alert-warning name-in-use" role="alert">
                 @_inUse Only go on if it is the same person. If they also sign in through a directory at another site, they will
-                no longer be able to there: a username has one way in.
+                no longer be able to do so there: each username can sign in only one way.
             </div>
         }
         @if (_error is not null)
@@ -261,19 +261,19 @@
             return _asked switch
             {
                 Change.Link when _account!.HasPassword => ($"Reset the password of {name}?",
-                    $"You get a link with which {name} can choose another password. The current one works until the link is used. "
+                    $"You will get a link that {name} can use to choose a new password. The current one works until the link is used. "
                     + $"{name} is told that you made it.", "Make a link", false),
                 Change.Link => ($"New link for {name}?", "The earlier link stops working.", "Make a link", false),
-                Change.Promote => ($"Make {name} a site admin?",
-                    "Site admins manage every account and group. They can take over a personal vault, or reset its owner's password; "
-                    + "both are recorded and shown to the owner. " + SignedOut(name), "Make a site admin", false),
-                Change.Demote => ($"Remove {name} as a site admin?", SignedOut(name), "Remove as admin", true),
+                Change.Promote => ($"Make {name} a site administrator?",
+                    "Site administrators manage every account and group. They can take over a personal vault, or reset its owner's password; "
+                    + "both are recorded and shown to the owner. " + SignedOut(name), "Make site administrator", false),
+                Change.Demote => ($"Remove {name} as a site administrator?", SignedOut(name), "Remove as admin", true),
                 Change.Disable => ($"Disable {name}?",
                     $"{name} is signed out everywhere and cannot sign in until you enable the account again. Their groups and personal vault stay as they are.",
                     "Disable", true),
                 Change.Enable => ($"Enable {name}?", $"{name} can sign in again, with the password they had.", "Enable", false),
                 Change.Remove => ($"Remove this account named {name}?",
-                    $"The one that {_account!.CreatedBy} made on {_account.CreatedAtUtc:yyyy-MM-dd} at {_account.CreatedAtUtc:HH:mm} UTC"
+                    $"This is the one that {_account!.CreatedBy} made on {_account.CreatedAtUtc:yyyy-MM-dd} at {_account.CreatedAtUtc:HH:mm} UTC"
                     + $"{(_account.DisplayName != name ? $", for {_account.DisplayName}" : "")}. This cannot be undone.", "Remove", true),
                 _ => ("", "", "", false),
             };
@@ -293,10 +293,10 @@
     }
 
     private static RenderFragment Status(AccountSummary account) =>
-        account.Clashes ? @<span class="badge badge-error">name clash</span>
+        account.Clashes ? @<span class="badge badge-error">username clash</span>
         : account.IsDisabled ? @<span class="badge">disabled</span>
         : account.HasPassword && account.LinkExpiresAtUtc is { } until
-            ? @<span class="badge badge-ok" title="A reset link made on this site works until @until.ToString("yyyy-MM-dd HH:mm") UTC. Disabling the account, or its owner changing the password, cancels it.">active, reset link out</span>
+            ? @<span class="badge badge-ok" title="A reset link made on this site works until @until.ToString("yyyy-MM-dd HH:mm") UTC. Disabling the account, or its owner changing the password, cancels it.">active, reset link pending</span>
         : account.HasPassword ? @<span class="badge badge-ok">active</span>
         : account.LinkExpiresAtUtc is { } expires
             ? @<span class="badge" title="The link expires @expires.ToString("yyyy-MM-dd HH:mm") UTC">no password yet</span>

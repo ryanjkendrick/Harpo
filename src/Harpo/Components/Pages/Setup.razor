@@ -22,7 +22,8 @@
             This site has replication peers, and may get its accounts from them. Setup starts once a peer has answered.
         </div>
         <p class="muted small">
-            If this is the first site, start another one, or take its peers out of the configuration until setup is done.
+            If none of your sites has been set up yet, start one of the others too, or take the peers out of this site's
+            configuration until setup is done.
             A peer on a version before 0.10 has to be upgraded first.
         </p>
         <a class="btn btn-primary btn-block" href="/setup">Check again</a>
@@ -41,7 +42,7 @@
                 <span class="field-label">Setup code</span>
                 <InputText @bind-Value="Model!.Code" class="mono" autocomplete="off" spellcheck="false" required
                            autofocus="@(_error is null)" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
-                <span class="field-help">In Harpo's log, for example with <code>docker logs</code>.</span>
+                <span class="field-help">Find it in Harpo's log, for example with <code>docker logs</code>.</span>
             </label>
             <label class="field">
                 <span class="field-label">Username</span>
@@ -58,10 +59,10 @@
             @if (_inUse is not null)
             {
                 <div class="alert alert-warning">
-                    @_inUse If you also sign in through a directory at another site, you will no longer be able to there:
-                    a username has one way in.
+                    @_inUse If you also sign in through a directory at another site, you will no longer be able to do so there:
+                    each username can sign in only one way.
                     <label class="check-line">
-                        <InputCheckbox @bind-Value="Model.ConfirmNameInUse" /> That is right: it is my own name.
+                        <InputCheckbox @bind-Value="Model.ConfirmNameInUse" /> Yes, this is my own username.
                     </label>
                 </div>
             }

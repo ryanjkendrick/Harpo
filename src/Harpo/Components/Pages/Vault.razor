@@ -33,7 +33,7 @@
                             <span class="group-item-name">@personal.Group.Name</span>
                             <span class="group-item-meta">
                                 @personal.EntryCount @(personal.EntryCount == 1 ? "password" : "passwords")
-                                <span class="badge badge-private" title="Only you can see these — site administrators included">only you</span>
+                                <span class="badge badge-private" title="Only you can see these. Site administrators cannot.">only you</span>
                             </span>
                         </a>
                     </li>
@@ -65,7 +65,7 @@
                                     }
                                     else if (g.MyRole is null)
                                     {
-                                        <span class="badge" title="Visible because you are a site admin">site admin</span>
+                                        <span class="badge" title="Visible because you are a site administrator">site admin</span>
                                     }
                                 </span>
                             </a>
@@ -378,7 +378,7 @@
             <label class="field">
                 <span class="field-label">2FA secret (TOTP) — optional</span>
                 <input @ref="_totpInput" class="mono" @bind="_editor.Totp" @bind:after='() => ClearFieldError("totp")'
-                       placeholder="base32 secret or otpauth:// URI" autocomplete="off"
+                       placeholder="base32 secret or otpauth:// link" autocomplete="off"
                        aria-invalid="@(FieldError("totp") is null ? null : "true")"
                        aria-describedby="@(FieldError("totp") is null ? null : "error-totp")" />
                 @if (FieldError("totp") is { } totpError)
@@ -402,8 +402,8 @@
                 @if (!_editorIsNew && _editorNotesUnreadable)
                 {
                     <span class="muted small">
-                        This entry has notes that this site cannot decrypt — its master key
-                        differs from the site that wrote them. Leave the field empty to keep
+                        This entry has notes that this site cannot decrypt: its master key
+                        differs from that of the site that wrote them. Leave the field empty to keep
                         them as they are; anything typed here replaces them.
                     </span>
                 }
@@ -485,9 +485,10 @@
             else
             {
                 <p>
-                    All <strong>@purge.Count.ToString("N0") deleted @(purge.Count == 1 ? "password" : "passwords")</strong> in
-                    <strong>@purge.VaultName</strong> will be erased for good, with their password history, notes
-                    and 2FA secrets. They disappear from every site and can never be restored.
+                    @(purge.Count == 1 ? "The" : "All") <strong>@purge.Count.ToString("N0") deleted @(purge.Count == 1 ? "password" : "passwords")</strong> in
+                    <strong>@purge.VaultName</strong> will be erased for good, with
+                    @(purge.Count == 1 ? "its password history, notes and 2FA secret. It disappears" : "their password history, notes and 2FA secrets. They disappear")
+                    from every site and can never be restored.
                 </p>
             }
             <p class="alert alert-warning purge-warning">This cannot be undone.</p>

@@ -274,7 +274,7 @@ async function takeLink(page) {
         await openAccounts(ada, HQ);
         await change(ada, "bob", "Reset password");
         const unused = await takeLink(ada);
-        await until("the link in the list", async () => (await statusOf(ada, "bob")) === "active, reset link out");
+        await until("the link in the list", async () => (await statusOf(ada, "bob")) === "active, reset link pending");
         check("an unused reset link shows in the list", true);
         await signIn(bob, HQ, "bob", THIRD);
         await bob.goto(`${HQ}/account`, { waitUntil: "networkidle2" });
@@ -339,7 +339,7 @@ async function takeLink(page) {
         await signIn(stale, BRANCH, "bob", FOURTH);
         await stale.deleteCookie({ name: ".harpo.pending", url: `${BRANCH}/login`, path: "/login" });
         await submit(stale, "form", { Code: saved[1] });
-        check("a form sent too late leads back to sign-in", (await text(stale)).includes("That took too long"), await text(stale));
+        check("a form sent too late leads back to sign-in", (await text(stale)).includes("Your sign-in timed out"), await text(stale));
 
         await openAccounts(ada, HQ);
         check("a site admin without codes is reminded", (await text(ada, ".codes-reminder")).includes("Set up one-time codes"));

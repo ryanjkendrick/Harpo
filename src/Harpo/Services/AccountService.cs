@@ -204,7 +204,7 @@ public sealed class AccountService
             account = await RequireAccountAsync(db, accountId, ct);
             if (account.Clashes)
             {
-                throw new VaultValidationException("Two accounts have this name. Remove one of them first.");
+                throw new VaultValidationException("Two accounts have this username. Remove one of them first.");
             }
             if (account.State?.IsDisabled == true)
             {
@@ -254,7 +254,7 @@ public sealed class AccountService
             }
             if (disabled)
             {
-                RequireSomeoneElse(admin, account, "You cannot disable your own account. Another site admin can.");
+                RequireSomeoneElse(admin, account, "You cannot disable your own account. Another site administrator can.");
                 await RequireAnotherAdminAsync(db, account, ct);
                 await CancelLinksAsync(db, account, ct);
             }
@@ -283,7 +283,7 @@ public sealed class AccountService
             }
             if (!siteAdmin)
             {
-                RequireSomeoneElse(admin, account, "You cannot remove yourself as a site admin. Another one can.");
+                RequireSomeoneElse(admin, account, "You cannot remove yourself as a site administrator. Another one can do it.");
                 await RequireAnotherAdminAsync(db, account, ct);
                 await CancelLinksAsync(db, account, ct);
             }
@@ -465,7 +465,7 @@ public sealed class AccountService
             await transaction.CommitAsync(ct);
         }
         _throttle.RecordSuccess(user.Username);
-        await _audit.RecordAsync(user, AuditActions.AccountPassword, user.Username, "changed by themselves");
+        await _audit.RecordAsync(user, AuditActions.AccountPassword, user.Username, "changed by the account's owner");
     }
 
     // ---- from the server: first start and recovery (see SetupService, which checks the codes) ----
@@ -565,7 +565,7 @@ public sealed class AccountService
         {
             throw new VaultValidationException(
                 $"Upgrade {string.Join(" and ", older)} first. {(older.Count == 1 ? "That site runs" : "Those sites run")} a version of Harpo "
-                + "without local accounts: nobody could sign in there with one, and disabling it would not reach the sites beyond.");
+                + "without local accounts: nobody could sign in there with the new account, and disabling it would not reach the sites beyond.");
         }
         // At setup one answer is enough (see SetupService): whoever is at the server knows what its peers are.
         if (storedPassword is null && blocking.FirstOrDefault(s => !s.IsOlder) is { } silent)
@@ -592,19 +592,19 @@ public sealed class AccountService
             // The name may be a person in the directory, and that person's passwords would come with it.
             if (directory.Status is DirectoryLookupStatus.Found or DirectoryLookupStatus.Ambiguous)
             {
-                throw new VaultValidationException($"'{username}' is an account in the directory. Choose another name.", "username");
+                throw new VaultValidationException($"'{username}' is an account in the directory. Choose another username.", "username");
             }
             // Unless it had a local account before: then it was a person of ours.
             var wasOurs = directory.Status == DirectoryLookupStatus.NotFound && await db.Accounts.AnyAsync(a => a.Username == username, ct);
             if (inUse.Length > 0 && !wasOurs)
             {
                 throw new VaultValidationException(
-                    $"'{username}' already has {inUse}, so it may belong to someone from the directory. Choose another name.", "username");
+                    $"'{username}' already has {inUse}, so it may belong to someone from the directory. Choose another username.", "username");
             }
         }
         if (inUse.Length > 0 && !confirmNameInUse)
         {
-            throw new NameInUseException($"'{username}' already has {inUse}. Whoever gets this account gets those too.");
+            throw new NameInUseException($"'{username}' already has {inUse}. All of that goes to whoever gets this account.");
         }
 
         var account = new Account
@@ -746,7 +746,7 @@ public sealed class AccountService
         if (!(await LocalAuthenticator.LoadAsync(db, null, ct))
                 .Any(a => a.Account.Id != account.Account.Id && a.Account.IsSiteAdmin && a.CanSignIn))
         {
-            throw new VaultValidationException("This is the only site admin who can sign in. Make someone else one first.");
+            throw new VaultValidationException("This is the only site administrator who can sign in. Make someone else a site administrator first.");
         }
     }
 

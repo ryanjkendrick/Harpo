@@ -12,7 +12,7 @@
         <button class="btn btn-primary" @onclick="OpenCreate"><Lucide Name="plus" Size="16" /> New group</button>
     </div>
     <p class="muted">
-        Passwords live inside groups. Only the members of a group and the site administrators
+        Passwords are kept in groups. Only the members of a group and the site administrators
         can see its passwords; group admins decide who is a member. Passwords that are yours alone go in
         your <a href="@PersonalHref">personal vault</a>, which is not a group and has no members.
     </p>
@@ -25,7 +25,7 @@
     {
         <div class="empty-state">
             <span class="empty-icon">👥</span>
-            <p class="muted">You are not a member of any group yet. Create one — you'll be its admin.</p>
+            <p class="muted">You are not a member of any group yet. Create one, and you will be its admin.</p>
         </div>
     }
     else
@@ -75,7 +75,7 @@
         </label>
         <label class="field">
             <span class="field-label">Description</span>
-            <input @bind="_newDescription" placeholder="What lives in this group?" />
+            <input @bind="_newDescription" placeholder="What is this group for?" />
         </label>
         @if (_error is not null)
         {

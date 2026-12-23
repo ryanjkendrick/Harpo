@@ -179,7 +179,7 @@ public class PasswordRevision : IReplicatedRow
     /// </summary>
     public string? Fingerprint { get; set; }
 
-    /// <summary>Heuristic strength 0 (terrible) … 4 (strong), computed at write time. Null = not yet computed.</summary>
+    /// <summary>Heuristic strength 0 (very weak) … 4 (strong), computed at write time. Null = not yet computed.</summary>
     public int? Strength { get; set; }
 
     public string OriginSiteId { get; set; } = "";

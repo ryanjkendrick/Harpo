@@ -7,16 +7,16 @@
     <p class="muted">
         @(Codes.Policy switch
         {
-            SecondFactorPolicy.Off => "Switched off on this site: a password alone lets everybody in here, also those listed below.",
-            SecondFactorPolicy.Required => "Everybody signs in to this site with a code from an app as well as their password. Those without one set it up at their next sign-in.",
-            _ => "Those listed below sign in with a code from an app as well as their password. Everybody can set this up on their account page.",
+            SecondFactorPolicy.Off => "Switched off on this site: everyone can sign in here with a password alone, including those listed below.",
+            SecondFactorPolicy.Required => "Everyone signs in to this site with a code from an app as well as their password. Anyone who has not set this up does so at their next sign-in.",
+            _ => "Those listed below sign in with a code from an app as well as their password. Everyone can set this up on their account page.",
         })
     </p>
     @if (_older.Count > 0)
     {
         <div class="alert alert-warning">
             <strong>@string.Join(", ", _older)</strong> @(_older.Count == 1 ? "runs" : "run") a version of Harpo that never asks for
-            a code. Until upgraded, a password alone is enough there.
+            a code. Until @(_older.Count == 1 ? "it is" : "they are") upgraded, a password alone is enough there.
         </div>
     }
     @if (_all is null)

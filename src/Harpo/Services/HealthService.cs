@@ -182,7 +182,7 @@ public class HealthService
         unhealthy.UnionWith(reused.SelectMany(c => c.Entries).Select(e => e.EntryId));
 
         await _audit.RecordAsync(user, AuditActions.HealthReport, "vault health report",
-            detail: $"{inScope.Count} entries analyzed, {unhealthy.Count} with findings");
+            detail: $"{(inScope.Count == 1 ? "1 entry" : $"{inScope.Count} entries")} analysed, {unhealthy.Count} with findings");
 
         return new VaultHealthReport(
             now,

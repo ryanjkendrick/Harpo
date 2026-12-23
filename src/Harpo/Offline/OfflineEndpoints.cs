@@ -90,7 +90,7 @@ public static class OfflineEndpoints
                 "Offline snapshot issued to {User}: {EntryCount} entries in {GroupCount} groups",
                 user.Username, entries.Count, groups.Count);
             await audit.RecordAsync(user, Harpo.Data.AuditActions.OfflineSync, "offline vault snapshot",
-                detail: $"{entries.Count} entries in {groups.Count} groups");
+                detail: $"{entries.Count} {(entries.Count == 1 ? "entry" : "entries")} in {groups.Count} {(groups.Count == 1 ? "group" : "groups")}");
 
             var snapshot = new OfflineSnapshot(
                 user.Username,

@@ -244,9 +244,9 @@ public class OneTimeCodeTests : IDisposable
         _clock.Advance(TimeSpan.FromMinutes(5));
 
         Assert.Null(site.SignIn.FindPending(pending));
-        Assert.Contains("too long", (await CodeAsync(site, pending, CodeOf(key))).Error);
-        Assert.Contains("too long", (await CodeAsync(site, null, CodeOf(key))).Error);
-        Assert.Contains("too long", (await CodeAsync(site, "made up", CodeOf(key))).Error);
+        Assert.Contains("timed out", (await CodeAsync(site, pending, CodeOf(key))).Error);
+        Assert.Contains("timed out", (await CodeAsync(site, null, CodeOf(key))).Error);
+        Assert.Contains("timed out", (await CodeAsync(site, "made up", CodeOf(key))).Error);
     }
 
     [Fact]
@@ -885,7 +885,7 @@ public class OneTimeCodeTests : IDisposable
         Assert.False(site.SignIn.FindPending((await PasswordAsync(site, "bob", "bob")).Pending)!.MustSetUp);
         var bob = UserContext.FromPrincipal(done.Principal);
         _clock.Advance(TimeSpan.FromSeconds(60));
-        Assert.Contains("Everybody", (await RefusedAsync(() => site.Codes.TurnOffAsync(bob, CodeOf(key), null))).Message);
+        Assert.Contains("Everyone", (await RefusedAsync(() => site.Codes.TurnOffAsync(bob, CodeOf(key), null))).Message);
     }
 
     [Fact]
@@ -1153,7 +1153,7 @@ public class OneTimeCodeTests : IDisposable
         }
 
         var audit = await AuditAsync(site);
-        Assert.Equal(5, audit.Count(e => e == (AuditActions.SecondFactor, "ada", "wrong code given to change them")));
+        Assert.Equal(5, audit.Count(e => e == (AuditActions.SecondFactor, "ada", "wrong code when changing one-time codes")));
         Assert.Contains(audit, e => e.Action == AuditActions.LoginBlocked && e.Target == LoginBlock.Codes);
     }
 
@@ -1169,7 +1169,7 @@ public class OneTimeCodeTests : IDisposable
         await RefusedAsync(() => site.Accounts.ChangePasswordAsync(ada, "wrong", "another fine long one", null));
 
         var audit = await AuditAsync(site);
-        Assert.Contains((AuditActions.SecondFactor, "ada", "wrong password given to set them up"), audit);
+        Assert.Contains((AuditActions.SecondFactor, "ada", "wrong password when setting up one-time codes"), audit);
         Assert.Equal(2, audit.Count(e => e == (AuditActions.AccountPassword, "ada", "wrong current password given to change it")));
         Assert.Contains(audit, e => e.Action == AuditActions.LoginBlocked);
     }

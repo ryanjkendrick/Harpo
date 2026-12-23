@@ -194,7 +194,7 @@ public class GroupService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can see deleted groups.");
+            throw new VaultAccessDeniedException("Only site administrators can see deleted groups.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -219,7 +219,7 @@ public class GroupService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can restore deleted groups.");
+            throw new VaultAccessDeniedException("Only site administrators can restore deleted groups.");
         }
         await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);

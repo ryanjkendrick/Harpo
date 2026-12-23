@@ -12,7 +12,7 @@
         <div class="import-summary" role="status">
             <ul class="import-counts">
                 <li class="import-count-created"><strong>@result.Created</strong> created</li>
-                <li class="import-count-skipped"><strong>@result.Skipped.Count</strong> skipped — already in this vault</li>
+                <li class="import-count-skipped"><strong>@result.Skipped.Count</strong> skipped — already in this vault, or twice in the file</li>
                 <li class="import-count-failed"><strong>@result.Failed.Count</strong> failed</li>
             </ul>
             @if (result.Failed.Count > 0)
@@ -66,8 +66,8 @@
     {
         <p class="import-intro">
             Choose a CSV file exported from another password manager — Bitwarden, 1Password, KeePass,
-            LastPass, Chrome or Edge, for example — or a JSON file exported from Harpo. Its entries are
-            added to <strong>@VaultName</strong>; you see how the columns will be used before anything is imported.
+            LastPass, Chrome or Edge, for example — or a JSON file exported from Harpo. The entries
+            are added to <strong>@VaultName</strong>. You will see how the columns are used before anything is imported.
         </p>
         @if (_reading)
         {
@@ -101,7 +101,7 @@
             {
                 <span class="import-folder-note">
                     The @string.Join(", ", FolderColumns.Select(c => $"“{c}”")) @(FolderColumns.Count == 1 ? "column holds" : "columns hold")
-                    folders from the other manager; @(FolderColumns.Count == 1 ? "it is" : "they are") shown but not used.
+                    folders from your other password manager; @(FolderColumns.Count == 1 ? "it is" : "they are") shown but not used.
                 </span>
             }
         </p>
@@ -156,7 +156,7 @@
         }
         <label class="import-option">
             <input type="checkbox" @bind="_skipDuplicates" disabled="@_busy" />
-            Skip rows whose name and username are already in this vault
+            Skip rows whose name and username are already in this vault, or appear earlier in the file
         </label>
         <div class="modal-footer">
             @if (MappingProblem is { } problem)

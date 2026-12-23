@@ -190,7 +190,7 @@ public class AuditService
     {
         if (!user.IsSiteAdmin)
         {
-            throw new VaultAccessDeniedException("Only site admins can read the audit log.");
+            throw new VaultAccessDeniedException("Only site administrators can read the audit log.");
         }
     }
 }
