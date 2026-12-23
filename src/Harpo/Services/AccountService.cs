@@ -211,6 +211,12 @@ public sealed class AccountService
                 throw new VaultValidationException("The account is disabled. Enable it first.");
             }
             reset = !string.IsNullOrEmpty(account.Password?.EncryptedHash);
+            if (reset)
+            {
+                // It would set a password without asking for the current one, so an
+                // unlocked screen would be enough to take the account over.
+                RequireSomeoneElse(admin, account, "Change your own password on your account page. That takes the current one.");
+            }
             expires = now + (reset ? ResetLifetime : InvitationLifetime);
             db.AccountLinks.RemoveRange(await db.AccountLinks
                 .Where(l => l.AccountId == accountId || l.ExpiresAtUtc <= now).ToListAsync(ct));
@@ -248,6 +254,7 @@ public sealed class AccountService
             }
             if (disabled)
             {
+                RequireSomeoneElse(admin, account, "You cannot disable your own account. Another site admin can.");
                 await RequireAnotherAdminAsync(db, account, ct);
                 await CancelLinksAsync(db, account, ct);
             }
@@ -276,6 +283,7 @@ public sealed class AccountService
             }
             if (!siteAdmin)
             {
+                RequireSomeoneElse(admin, account, "You cannot remove yourself as a site admin. Another one can.");
                 await RequireAnotherAdminAsync(db, account, ct);
                 await CancelLinksAsync(db, account, ct);
             }
@@ -724,8 +732,10 @@ public sealed class AccountService
     }
 
     /// <summary>
-    /// Refuses to take away the last site admin who can sign in. Not where the
-    /// directory has admins of its own: there, an emergency account can go.
+    /// Refuses to take away the last site admin who can sign in. Nobody can do that to
+    /// themselves (<see cref="RequireSomeoneElse"/>), but two could to each other at the
+    /// same moment. Not where the directory has admins of its own: there, an emergency
+    /// account can go.
     /// </summary>
     private async Task RequireAnotherAdminAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct)
     {
@@ -737,6 +747,14 @@ public sealed class AccountService
                 .Any(a => a.Account.Id != account.Account.Id && a.Account.IsSiteAdmin && a.CanSignIn))
         {
             throw new VaultValidationException("This is the only site admin who can sign in. Make someone else one first.");
+        }
+    }
+
+    private static void RequireSomeoneElse(UserContext admin, LocalAccount account, string refusal)
+    {
+        if (account.Account.Username == admin.Username)
+        {
+            throw new VaultValidationException(refusal);
         }
     }
 

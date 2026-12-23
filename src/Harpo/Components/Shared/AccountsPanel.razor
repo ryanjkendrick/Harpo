@@ -79,7 +79,11 @@
                                     }
                                     @if (account.IsSiteAdmin)
                                     {
-                                        <span class="badge badge-admin">site admin</span>
+                                        <text>&#32;</text><span class="badge badge-admin">site admin</span>
+                                    }
+                                    @if (IsOwn(account))
+                                    {
+                                        <text>&#32;</text><span class="badge">you</span>
                                     }
                                 </td>
                                 <td>@Status(account)</td>
@@ -93,16 +97,28 @@
                                     }
                                     else
                                     {
-                                        @if (!account.IsDisabled)
+                                        @* What AccountService refuses for one's own account is not offered. *@
+                                        var own = IsOwn(account);
+                                        @if (own)
+                                        {
+                                            <a class="btn btn-ghost btn-sm" href="/account">Your account</a>
+                                        }
+                                        @if (!account.IsDisabled && !(own && account.HasPassword))
                                         {
                                             <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Link, account)">@(account.HasPassword ? "Reset password…" : "New link…")</button>
                                         }
-                                        <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsSiteAdmin ? Change.Demote : Change.Promote, account)">
-                                            @(account.IsSiteAdmin ? "Remove as admin…" : "Make admin…")
-                                        </button>
-                                        <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsDisabled ? Change.Enable : Change.Disable, account)">
-                                            @(account.IsDisabled ? "Enable…" : "Disable…")
-                                        </button>
+                                        @if (!(own && account.IsSiteAdmin))
+                                        {
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsSiteAdmin ? Change.Demote : Change.Promote, account)">
+                                                @(account.IsSiteAdmin ? "Remove as admin…" : "Make admin…")
+                                            </button>
+                                        }
+                                        @if (!own || account.IsDisabled)
+                                        {
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => Ask(account.IsDisabled ? Change.Enable : Change.Disable, account)">
+                                                @(account.IsDisabled ? "Enable…" : "Disable…")
+                                            </button>
+                                        }
                                         @if (account.IsDisabled || Accounts.BesideDirectory)
                                         {
                                             <button class="btn btn-ghost btn-sm" @onclick="() => Ask(Change.Remove, account)">Remove…</button>
@@ -263,6 +279,8 @@
             };
         }
     }
+
+    private bool IsOwn(AccountSummary account) => account.Username == User.Username;
 
     private static string SignedOut(string name) => $"{name} has to sign in again.";
 

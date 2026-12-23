@@ -367,9 +367,11 @@ async function takeLink(page) {
         check("disabling closes the open pages on both sites", at(bob) === "/login" && at(bobThere) === "/login", `${bob.url()} ${bobThere.url()}`);
         check("a disabled account cannot sign in on either", !(await signIn(bob, HQ, "bob", FOURTH)) && !(await signIn(bobThere, BRANCH, "bob", FOURTH)));
 
-        await change(ada, "ada", "Disable");
-        await until("a refusal", async () => (await text(ada, ".modal-panel .alert-error")).includes("only site admin"), 5000).catch(() => { });
-        check("the only site admin cannot be disabled", (await text(ada, ".modal-panel .alert-error")).includes("only site admin"));
+        const ownRow = await ada.evaluate(() => {
+            const row = [...document.querySelectorAll(".accounts-table tbody tr")].find((r) => r.querySelector(".mono").textContent === "ada");
+            return { you: row.textContent.includes("you"), actions: [...row.querySelectorAll(".cell-actions .btn")].map((b) => b.textContent.trim()) };
+        });
+        check("the admin's own row only leads to their account page", ownRow.you && ownRow.actions.join() === "Your account", JSON.stringify(ownRow));
         const audit = await until("the audit log", async () => {
             await ada.goto(`${HQ}/admin`, { waitUntil: "networkidle2" });
             return ada.evaluate(() => document.querySelector(".audit-table")?.textContent);

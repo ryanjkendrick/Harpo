@@ -782,12 +782,30 @@ public class LocalAccountTests : IDisposable
         await _site.AddAsync(ada, "carol");
         var carolId = (await GetAsync(ada, "carol")).Id;
 
-        Assert.Contains("only site admin", await RefusedAsync(() => _site.Accounts.SetDisabledAsync(ada, adaId, true)));
-        Assert.Contains("only site admin", await RefusedAsync(() => _site.Accounts.SetSiteAdminAsync(ada, adaId, false)));
+        // Another admin, demoted by ada after this change of theirs was let through.
+        var other = new UserContext("dave", "dave", IsSiteAdmin: true);
+        Assert.Contains("only site admin", await RefusedAsync(() => _site.Accounts.SetDisabledAsync(other, adaId, true)));
+        Assert.Contains("only site admin", await RefusedAsync(() => _site.Accounts.SetSiteAdminAsync(other, adaId, false)));
 
         await _site.Accounts.SetSiteAdminAsync(ada, carolId, true);
-        await _site.Accounts.SetSiteAdminAsync(ada, adaId, false);
+        await _site.Accounts.SetSiteAdminAsync((await _site.TrySignInAsync("carol"))!, adaId, false);
         Assert.False((await _site.TrySignInAsync("ada"))!.IsSiteAdmin);
+    }
+
+    [Fact]
+    public async Task Site_admins_cannot_reset_demote_or_disable_themselves()
+    {
+        var ada = await _site.SetUpAsync();
+        await _site.AddAsync(ada, "bob", siteAdmin: true); // so it is not about the last admin
+        var before = await GetAsync(ada, "ada");
+
+        Assert.Contains("your account page", await RefusedAsync(() => _site.Accounts.CreateLinkAsync(ada, before.Id)));
+        Assert.Contains("your own account", await RefusedAsync(() => _site.Accounts.SetDisabledAsync(ada, before.Id, true)));
+        Assert.Contains("remove yourself", await RefusedAsync(() => _site.Accounts.SetSiteAdminAsync(ada, before.Id, false)));
+
+        Assert.True(await _site.IsLiveAsync(ada));
+        Assert.Equal(before, await GetAsync(ada, "ada"));
+        Assert.Empty((await _site.Accounts.GetMineAsync(ada))!.Notices);
     }
 
     [Fact]
