@@ -152,7 +152,7 @@ public static class DbEncryption
     /// <summary>
     /// The key as the engine is given it. After "raw:" it takes the key itself rather than
     /// a passphrase, but its versions differ on which values count: from 2.7 it refuses 32
-    /// or 48 hexadecimal characters, which Harpo 0.8 to 0.10 used as they stand, as bytes.
+    /// or 48 hexadecimal characters, which Harpo 0.8 to 0.10.0 used as they stand, as bytes.
     /// SQLCipher's own notation, x'...', means the same to every version and to the
     /// <c>sqlcipher</c> tool, so raw keys go in as that. Before 2.7 its last character could
     /// be anything, so a mistyped one is put right here, or its database would not open.
@@ -169,7 +169,7 @@ public static class DbEncryption
         && key[2..^1].All(char.IsAsciiHexDigit)
         && char.IsAscii(key[^1]); // the engine counts bytes
 
-    /// <summary>What follows "raw:", as Harpo 0.8 to 0.10 read it: a key, or a key and a salt. Null if it is neither.</summary>
+    /// <summary>What follows "raw:", as Harpo 0.8 to 0.10.0 read it: a key, or a key and a salt. Null if it is neither.</summary>
     private static byte[]? RawKeyBytes(string key)
     {
         if (!key.StartsWith(RawPrefix, StringComparison.Ordinal))
@@ -188,7 +188,7 @@ public static class DbEncryption
 
     /// <summary>
     /// The engine refuses "raw:" with anything but a raw key after it, and offers no way to
-    /// say that it is a passphrase, which Harpo 0.8 to 0.10 took it for. Its error reads
+    /// say that it is a passphrase, which Harpo 0.8 to 0.10.0 took it for. Its error reads
     /// like a problem with the volume, so this is said first.
     /// </summary>
     private static void RequireUsableKey(string? key, string setting)
@@ -198,7 +198,7 @@ public static class DbEncryption
             throw new InvalidOperationException(
                 $"{setting} starts with \"raw:\", which is only for a raw key: 64 hexadecimal characters (or 96, with " +
                 "a salt). Your data has not been changed. For a new database, choose a key that does not start with " +
-                "\"raw:\". If the database is already encrypted with this key, go back to Harpo 0.10, change to such a " +
+                "\"raw:\". If the database is already encrypted with this key, go back to Harpo 0.10.0, change to such a " +
                 "key there with Harpo:PreviousDatabaseKey, and then upgrade.");
         }
     }
