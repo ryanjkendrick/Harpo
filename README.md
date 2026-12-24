@@ -574,6 +574,12 @@ Harpo__DatabaseKey: "…per-site secret…"
   stays unencrypted and the log carries a warning.
 - The key is **per-site** — unlike the master key it does not need to match
   other sites, and replication is completely unaffected.
+- **Any text works as a key**, and the longer and more random, the better. Two forms
+  are taken as the encryption key itself, not as a passphrase: `x'…'` around 64
+  hexadecimal characters, as in SQLCipher, and the same characters after `raw:`. Don't
+  start a passphrase with `raw:`. Harpo refuses it, and says what to do if a database
+  already uses one, unless exactly 32 or 48 characters follow: those are taken as the
+  encryption key too, as they always were.
 - **Rotate keys** by setting `Harpo__PreviousDatabaseKey` to the old key next
   to the new `Harpo__DatabaseKey` for one start (the file is rekeyed in place;
   then remove the previous key from configuration). This needs free space too. Keep
