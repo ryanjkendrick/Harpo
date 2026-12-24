@@ -1,4 +1,5 @@
 using Harpo.Data;
+using Harpo.Replication;
 
 namespace Harpo.Services;
 
@@ -21,7 +22,7 @@ public sealed record AuditRow(AuditEvent Latest, int Count, DateTime OldestUtc)
         {
             if (rows.Count > 0 && rows[^1].Latest is var previous
                 && previous.Action == e.Action && previous.Username == e.Username
-                && previous.Target == e.Target && previous.OriginSiteId == e.OriginSiteId
+                && previous.Target == e.Target && OwnRows.SiteOf(previous.OriginSiteId) == OwnRows.SiteOf(e.OriginSiteId)
                 && previous.ClientAddress == e.ClientAddress
                 && (previous.Detail == e.Detail || !AuditActions.SignIns.Contains(e.Action)))
             {
