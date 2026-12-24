@@ -145,12 +145,12 @@
         </p>
         <label class="field">
             <span class="field-label">Username in Harpo</span>
-            <input class="link-username" @bind="_username" @bind:after="() => (_goes, _changed) = (null, false)" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
+            <input class="link-username" @bind="_username" @bind:after="() => (_question, _changed) = (null, false)" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
         </label>
-        @if (_goes is not null)
+        @if (_question is not null)
         {
             <div class="alert alert-warning name-in-use" role="alert">
-                @Question(_goes)
+                @Points(_question)
                 <p>Only go on if it is the same person. It is audited, and whoever signs in with the name is told.</p>
             </div>
         }
@@ -160,7 +160,7 @@
         }
         <div class="modal-footer">
             <button type="button" class="btn btn-ghost" @onclick="Close">Cancel</button>
-            <button type="submit" class="btn btn-primary confirm-link" disabled="@_busy">@(_goes is null ? "Link" : "It is the same person: link")</button>
+            <button type="submit" class="btn btn-primary confirm-link" disabled="@_busy">@(_question is null ? "Link" : "It is the same person: link")</button>
         </div>
     </form>
 </Modal>
@@ -185,12 +185,12 @@
                     </text>
                 }
             </p>
-            @if (_goes is { Length: > 0 })
+            @if (_question is not null || _goes is { Length: > 0 })
             {
                 <div class="alert alert-warning name-belongings" role="alert">
-                    @if (_keep)
+                    @if (_question is not null)
                     {
-                        @Question(_goes)
+                        @Points(_question)
                         <p>Only go on if the name is this person's. It is audited, and whoever signs in with it is told.</p>
                     }
                     else
@@ -237,18 +237,20 @@
     private LinkSummary? _asked;
     private bool _keep;
     /// <summary>What goes with the username, once it is known: then a click means that the admin has read it.</summary>
+    /// <summary>When a link is removed: what stays with the name.</summary>
     private string? _goes;
+    private LinkQuestionException? _question;
     /// <summary>It is not what the admin has just said yes to: something happened meanwhile.</summary>
     private bool _changed;
 
-    private RenderFragment Question(string goes) =>
+    private RenderFragment Points(LinkQuestionException question) =>
         @<text>
             @if (_changed)
             {
                 <p><strong>This has changed just now.</strong></p>
             }
             <ul>
-                @foreach (var point in goes.Split('\n'))
+                @foreach (var point in question.Points)
                 {
                     <li>@point</li>
                 }
@@ -295,7 +297,7 @@
 
     private void Close()
     {
-        (_linking, _asked, _goes, _error, _changed) = (null, null, null, null, false);
+        (_linking, _asked, _goes, _question, _error, _changed) = (null, null, null, null, null, false);
     }
 
     private void OpenLink(RefusedSignIn refused)
@@ -313,7 +315,7 @@
         _linking = new Linking(link.DisplayName, link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed));
     }
 
-    private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _goes));
+    private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _question?.Answer));
 
     private async Task AskAsync(LinkSummary link, bool keep)
     {
@@ -332,7 +334,7 @@
         }
     }
 
-    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _goes) : Links.RemoveAsync(User, _asked!.Id));
+    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _question?.Answer) : Links.RemoveAsync(User, _asked!.Id));
 
     private async Task RunAsync(Func<Task> change)
     {
@@ -348,9 +350,9 @@
             await LoadAsync();
             await OnChanged.InvokeAsync();
         }
-        catch (NameInUseException ex)
+        catch (LinkQuestionException ex)
         {
-            (_goes, _changed) = (ex.Message, _goes is not null);
+            (_question, _changed) = (ex, _question is not null);
         }
         catch (Exception ex) when (ex is VaultValidationException or VaultNotFoundException or VaultAccessDeniedException)
         {

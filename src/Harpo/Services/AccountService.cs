@@ -39,7 +39,7 @@ public sealed record AccountsElsewhere(IReadOnlyList<string> Usernames, IReadOnl
 /// The name already means something in Harpo: whoever gets an account of that name
 /// gets what belongs to it. Thrown until the caller confirms having seen that.
 /// </summary>
-public sealed class NameInUseException(string message) : Exception(message);
+public class NameInUseException(string message) : Exception(message);
 
 /// <summary>
 /// Local accounts: making them, the links people choose a password with, and what
@@ -636,6 +636,18 @@ public sealed class AccountService
             parts.Add("one-time codes for signing in");
         }
         return parts.Count < 3 ? string.Join(" and ", parts) : $"{parts[0]}, {parts[1]} and {parts[2]}";
+    }
+
+    /// <summary>Which things <see cref="WhatBelongsToAsync"/> counts, and which accounts have the name: the same number may be others.</summary>
+    internal static async Task<List<Guid>> IdsBehindAsync(HarpoDbContext db, string username, CancellationToken ct)
+    {
+        var vaults = db.Groups.Where(g => !g.IsDeleted && g.OwnerUsername == username).Select(g => g.Id);
+        return await db.Accounts.Where(a => !a.IsDeleted && a.Username == username).Select(a => a.Id)
+            .Concat(db.GroupMembers.Where(m => !m.IsDeleted && m.Username == username
+                && db.Groups.Any(g => g.Id == m.GroupId && !g.IsPurged && g.OwnerUsername == "")).Select(m => m.GroupId))
+            .Concat(vaults)
+            .Concat(db.PasswordEntries.Where(e => !e.IsDeleted && vaults.Contains(e.GroupId)).Select(e => e.Id))
+            .ToListAsync(ct);
     }
 
     private async Task SetPasswordAsync(HarpoDbContext db, Guid accountId, string stored, string setBy, CancellationToken ct)

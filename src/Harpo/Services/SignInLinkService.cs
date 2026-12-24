@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Harpo.Data;
 using Harpo.Replication;
@@ -6,6 +8,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Harpo.Services;
+
+/// <summary>What linking somebody would do. Thrown until a site admin says yes to it, with <paramref name="answer"/>.</summary>
+/// <param name="answer">Stands for these points and for the accounts, vaults and passwords behind them.</param>
+public sealed class LinkQuestionException(IReadOnlyList<string> points, string answer) : NameInUseException(string.Join('\n', points))
+{
+    public IReadOnlyList<string> Points => points;
+    public string Answer => answer;
+}
 
 /// <summary>Someone the provider has just vouched for.</summary>
 /// <param name="Provider">The issuer address in the token.</param>
@@ -310,7 +320,7 @@ public sealed partial class SignInLinkService
     /// so do other names of the same person and a local account of the name.
     /// </summary>
     /// <param name="confirmed">
-    /// The question the admin has said yes to, word for word: the message of the <see cref="NameInUseException"/>.
+    /// The question the admin has said yes to: the <see cref="LinkQuestionException.Answer"/> that came with it.
     /// If something else would happen by now, it is thrown again with what that is.
     /// </param>
     public async Task KeepAsync(UserContext admin, Guid linkId, string? confirmed = null, CancellationToken ct = default)
@@ -395,12 +405,12 @@ public sealed partial class SignInLinkService
             }
             belongs = await AccountService.WhatBelongsToAsync(db, username, ct, codes: false);
             var question = await QuestionAsync(db, username, belongs, accounts, losing, ct);
-            if (question.Length > 0 && question != confirmed)
+            if (question is not null && question.Answer != confirmed)
             {
-                throw new NameInUseException(question);
+                throw question;
             }
             given = await WriteAsync(db, person, username, accounts, admin.Username, signedInAt: null, ct);
-            if (question.Length > 0)
+            if (question is not null)
             {
                 db.LinkNotices.Add(new LinkNotice { Id = Guid.NewGuid(), Username = username, Person = About(person), LinkedBy = admin.Username, LinkedAtUtc = Now });
             }
@@ -414,11 +424,11 @@ public sealed partial class SignInLinkService
     }
 
     /// <summary>
-    /// All that happens when the name is given to the person, for a site admin to say yes to; "" if
-    /// nobody loses anything and nothing comes with it. One point to a line; "they" are the person,
-    /// whom the dialog names. What it leaves out would happen unasked.
+    /// All that happens when the name is given to the person, for a site admin to say yes to; null if
+    /// nobody loses anything and nothing comes with it. "They" are the person, whom the dialog
+    /// names. What it leaves out would happen unasked.
     /// </summary>
-    private async Task<string> QuestionAsync(
+    private async Task<LinkQuestionException?> QuestionAsync(
         HarpoDbContext db, string username, string belongs, List<LocalAccount> accounts, List<SignInLink> losing, CancellationToken ct)
     {
         var says = new List<string>();
@@ -428,7 +438,9 @@ public sealed partial class SignInLinkService
         }
         foreach (var account in accounts)
         {
-            var isLast = account.Account.IsSiteAdmin && account.CanSignIn && !(await LocalAuthenticator.LoadAsync(db, null, ct))
+            // If only the clash this settles keeps them out, they are an admin all the same.
+            var works = (account with { Clashes = false }).CanSignIn;
+            var isLast = account.Account.IsSiteAdmin && works && !(await LocalAuthenticator.LoadAsync(db, null, ct))
                 .Any(a => a.Account.Username != username && a.Account.IsSiteAdmin && a.CanSignIn);
             says.Add($"The local account '{username}' is removed, and its password stops working."
                 + (isLast ? " It is the only local site administrator." : account.Account.IsSiteAdmin ? " It is a site administrator." : ""));
@@ -440,14 +452,25 @@ public sealed partial class SignInLinkService
                 : $"They lose the username '{link.Username}'" + (own.Length > 0 ? $", which has {own}." : "."));
             if (link.Username != username && IsAdminByName(link.Username) && !IsAdminByName(username))
             {
-                says.Add($"As '{link.Username}' they are a site administrator, by the setting Auth:Oidc:AdminUsers, which does not name '{username}'.");
+                says.Add($"As '{link.Username}' they are a site administrator at this site, by the setting Auth:Oidc:AdminUsers, which does not name '{username}'.");
             }
         }
         if (IsAdminByName(username) && !losing.Any(l => l.Username != username && IsAdminByName(l.Username)))
         {
-            says.Add($"Whoever signs in as '{username}' is a site administrator, by the setting Auth:Oidc:AdminUsers.");
+            says.Add($"Whoever signs in as '{username}' is a site administrator at this site, by the setting Auth:Oidc:AdminUsers.");
         }
-        return string.Join('\n', says);
+        if (says.Count == 0)
+        {
+            return null;
+        }
+        // The words count things; the answer is to these very ones.
+        var behind = losing.Select(l => l.Id).ToList();
+        foreach (var name in losing.Select(l => l.Username).Append(username).Distinct())
+        {
+            behind.AddRange(await AccountService.IdsBehindAsync(db, name, ct));
+        }
+        var all = string.Join('\n', says.Concat(behind.Select(id => id.ToString()).Order(StringComparer.Ordinal)));
+        return new LinkQuestionException(says, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(all))));
     }
 
     private bool IsAdminByName(string username) => _provider.AdminList.Contains(username);
@@ -530,9 +553,10 @@ public sealed partial class SignInLinkService
         {
             await AccountService.MarkRemovedAsync(db, account, ct);
         }
-        // They go with the password of the account, also one that was removed before. Not those of
-        // somebody from a directory, who would sign in without them if the link is ever removed.
-        if (await db.Accounts.AnyAsync(a => a.Username == username, ct))
+        // They go with the password of the account, also one that was removed before. Not those set up
+        // since by somebody from a directory, who would sign in without them if the link is ever removed.
+        if (accounts.Count > 0 || (await SecondFactorService.FindAsync(db, username, ct) is { } codes
+                && await db.Accounts.AnyAsync(a => a.IsDeleted && a.Username == username && a.UpdatedAtUtc >= codes.SetAtUtc, ct)))
         {
             await SecondFactorService.ClearAsync(db, username, "", now, ct);
         }

@@ -400,4 +400,38 @@ public class FirstSignInTests
         Assert.Empty(await LinksAsync(site));
         Assert.True(await site.Local.Codes.HasAsync("jsmith", default));
     }
+
+    [Fact]
+    public async Task Somebody_called_like_a_site_admin_of_here_can_prove_who_they_are()
+    {
+        var settings = ProviderSite.NewSettings();
+        (settings.AdminClaim, settings.AdminValue, settings.AdminUsers) = ("", "", "ada"); // who keeps the account from before
+        var (site, _) = await StartAsync(settings);
+        await using var __ = site;
+
+        var outcome = await ProveAsync(site, await AskedAsync(site, new Someone("66", "ada")), "jsmith"); // another Ada
+
+        Assert.Null(outcome.Problem);
+        var jane = UserContext.FromPrincipal(outcome.Principal!);
+        Assert.Equal(("jsmith", false), (jane.Username, jane.IsSiteAdmin));
+    }
+
+    [Fact]
+    public async Task A_clash_that_comes_up_during_the_question_is_said()
+    {
+        var (site, _) = await StartAsync();
+        await using var __ = site;
+        var id = await AskedAsync(site, Jane());
+        await using (var db = site.Local.Site.Db.CreateDbContext()) // as another site brings them
+        {
+            foreach (var subject in new[] { "7", "8" })
+            {
+                db.SignInLinks.Add(new SignInLink { Id = SignInLink.IdFor(FakeProvider.Issuer, subject, "jane"), Provider = FakeProvider.Issuer, Subject = subject, Username = "jane" });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(ProviderSignInService.ClashText, (await site.FirstTimes.FindAsync(id))!.Problem);
+        Assert.Equal(ProviderSignInService.ClashText, (await site.FirstTimes.NewAsync(id)).Problem);
+    }
 }

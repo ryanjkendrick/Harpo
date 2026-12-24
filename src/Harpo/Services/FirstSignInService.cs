@@ -141,8 +141,10 @@ public sealed class FirstSignInService(
             {
                 return new FirstSignInOutcome(null, "That username may be another person's. Ask a site administrator to link you.");
             }
+            // Only if they could have the name: somebody else may be the site admin of that name.
             var asThere = step.Person.Username.Trim().ToLowerInvariant();
-            if (provider.IsSiteAdmin(step.Claims, asThere) && !provider.IsSiteAdmin(step.Claims, result.Username))
+            if (provider.IsSiteAdmin(step.Claims, asThere) && !provider.IsSiteAdmin(step.Claims, result.Username)
+                && (await links.ResolveAsync(step.Person, make: false)).IsNew)
             {
                 return new FirstSignInOutcome(null,
                     $"As '{asThere}' you are a site administrator, by the setting Auth:Oidc:AdminUsers, and as '{result.Username}' you would not be. Add '{result.Username}' to it first.");

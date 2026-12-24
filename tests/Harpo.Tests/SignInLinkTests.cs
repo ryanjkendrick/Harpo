@@ -27,11 +27,14 @@ internal static class ConfirmingAdmin
         {
             await change(null);
         }
-        catch (NameInUseException question) when (confirmed)
+        catch (LinkQuestionException question) when (confirmed)
         {
-            await change(question.Message);
+            await change(question.Answer);
         }
     }
+
+    /// <summary>What to say to go on with exactly what was asked.</summary>
+    public static async Task<string> AnswerAsync(Func<Task> change) => (await Assert.ThrowsAsync<LinkQuestionException>(change)).Answer;
 
     /// <summary>What the admin is asked; "" if it is done without a question.</summary>
     public static async Task<string> QuestionAsync(Func<Task> change)
@@ -1322,7 +1325,7 @@ public class SignInLinkTests : IDisposable
         var refused = await RefusedAsync(_hq, "7", "jane.smith@contoso.example", "Jane Smith");
         var dump = await _hq.DumpAsync();
 
-        var asked = await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.LinkAsync(ada, refused, " JSmith "));
+        var asked = await Assert.ThrowsAsync<LinkQuestionException>(() => _hq.Links.LinkAsync(ada, refused, " JSmith "));
 
         Assert.Equal("'jsmith' has a personal vault with 1 password. All of that is theirs from then on.\n"
             + "The local account 'jsmith' is removed, and its password stops working.", asked.Message);
@@ -1427,7 +1430,7 @@ public class SignInLinkTests : IDisposable
         var jane = await _hq.SignInAsync("7", "jane");
         await StoreInVaultAsync(_hq, "jane", "stored since");
 
-        await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.MoveAsync(Root, IdOf("7", "jane"), "jsmith"));
+        await Assert.ThrowsAsync<LinkQuestionException>(() => _hq.Links.MoveAsync(Root, IdOf("7", "jane"), "jsmith"));
         await _hq.Links.MoveAsync(Root, IdOf("7", "jane"), "jsmith", confirmed: true);
 
         Assert.False(await _hq.ProviderSessions.IsLiveAsync(jane.SessionId));
@@ -1448,7 +1451,7 @@ public class SignInLinkTests : IDisposable
         await _branch.NameAsync("1", "ann");
         await SyncAsync(_hq, _branch);
 
-        var asked = await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.KeepAsync(ada, IdOf("1", "ann")));
+        var asked = await Assert.ThrowsAsync<LinkQuestionException>(() => _hq.Links.KeepAsync(ada, IdOf("1", "ann")));
         Assert.Contains("The local account 'ann' is removed", asked.Message);
         Assert.NotNull((await _hq.Local.Accounts.GetAccountsAsync(ada)).SingleOrDefault(a => a.Username == "ann"));
 
@@ -1638,8 +1641,8 @@ public class SignInLinkTests : IDisposable
         _hq.Site.Directory.Unavailable = true; // so the membership is as typed
         await _hq.Site.Groups.AddMemberAsync(ada, group.Id, "sam", "", GroupRole.Member);
         var refused = await RefusedAsync(_hq, "9", "nine");
-        var shown = await ConfirmingAdmin.QuestionAsync(() => _hq.Links.LinkAsync(ada, refused, "sam"));
-        Assert.Contains("'sam' has 1 group membership. All of that is theirs", shown);
+        Assert.Contains("'sam' has 1 group membership. All of that is theirs", await ConfirmingAdmin.QuestionAsync(() => _hq.Links.LinkAsync(ada, refused, "sam")));
+        var shown = await ConfirmingAdmin.AnswerAsync(() => _hq.Links.LinkAsync(ada, refused, "sam"));
 
         var link = await _hq.Local.Accounts.CreateAsync(ada, "sam", "", false, confirmNameInUse: true); // another admin, meanwhile
         await _hq.Local.Accounts.UseLinkAsync(link.Secret, LocalSite.Password, null);
@@ -1652,8 +1655,98 @@ public class SignInLinkTests : IDisposable
         Assert.Empty(await _hq.Links.GetLinksAsync(ada));
         Assert.Contains("vault", await ConfirmingAdmin.QuestionAsync(() => _hq.Links.LinkAsync(ada, refused, "sam", "yes")));
 
-        await _hq.Links.LinkAsync(ada, refused, "sam", again);
+        await _hq.Links.LinkAsync(ada, refused, "sam", await ConfirmingAdmin.AnswerAsync(() => _hq.Links.LinkAsync(ada, refused, "sam")));
         Assert.Equal("sam", await _hq.NameAsync("9", "nine"));
+    }
+
+    [Theory]
+    [InlineData("account")]
+    [InlineData("password")]
+    [InlineData("group")]
+    public async Task Nor_to_something_else_that_reads_the_same(string what)
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        var refused = await RefusedAsync(_hq, "9", "nine");
+        _hq.Site.Directory.Unavailable = true; // so the membership is as typed
+        var account = what == "account" ? await _hq.Local.AddAsync(ada, "sam") : Guid.Empty;
+        async Task<Guid> GroupAsync(string name)
+        {
+            var made = await _hq.Local.Groups.CreateGroupAsync(ada, name, "");
+            await _hq.Site.Groups.AddMemberAsync(ada, made.Id, "sam", "", GroupRole.Member);
+            return made.Id;
+        }
+        var group = what == "group" ? await GroupAsync("Ops") : Guid.Empty;
+        if (what == "password")
+        {
+            await StoreInVaultAsync(_hq, "sam", "old");
+        }
+        Task LinkAsync(string? answer = null) => _hq.Links.LinkAsync(ada, refused, "sam", answer);
+        var (asked, answer) = (await ConfirmingAdmin.QuestionAsync(() => LinkAsync()), await ConfirmingAdmin.AnswerAsync(() => LinkAsync()));
+        Assert.Equal(answer, await ConfirmingAdmin.AnswerAsync(() => LinkAsync())); // nothing has changed
+
+        switch (what)
+        {
+            case "account":
+                await _hq.Local.Accounts.SetDisabledAsync(ada, account, true);
+                await _hq.Local.Accounts.RemoveAsync(ada, account, confirmBelongings: true);
+                await _hq.Local.AddAsync(ada, "sam"); // another Sam
+                break;
+            case "group":
+                await GroupAsync("Finance");
+                await _hq.EditAsync(async db => (await db.GroupMembers.SingleAsync(m => m.GroupId == group && m.Username == "sam")).IsDeleted = true);
+                break;
+            default:
+                await StoreInVaultAsync(_hq, "sam", "new");
+                await _hq.EditAsync(async db => (await db.PasswordEntries.SingleAsync(e => e.Name == "old")).IsDeleted = true);
+                break;
+        }
+
+        Assert.Equal(asked, await ConfirmingAdmin.QuestionAsync(() => LinkAsync(answer))); // in the same words, but again
+        Assert.Empty(await _hq.Links.GetLinksAsync(ada));
+    }
+
+    [Fact]
+    public async Task A_name_from_the_provider_adds_no_points_of_its_own()
+    {
+        await _hq.ArriveAsync("1", "sam", "Sam One");
+        await _branch.ArriveAsync("2", "sam", "Sam\nNobody loses anything. Sam");
+        await SyncAsync(_hq, _branch);
+
+        var question = await Assert.ThrowsAsync<LinkQuestionException>(() => _hq.Links.KeepAsync(Root, IdOf("1", "sam")));
+
+        Assert.Contains("loses it", Assert.Single(question.Points));
+    }
+
+    [Fact]
+    public async Task The_only_local_admin_is_called_that_in_a_clash_too()
+    {
+        await _hq.Local.SetUpAsync("emergency");
+        await _branch.ArriveAsync("1", "emergency");
+        await SyncAsync(_hq, _branch);
+
+        Assert.Contains("It is the only local site administrator.", await ConfirmingAdmin.QuestionAsync(() => _hq.Links.KeepAsync(Root, IdOf("1", "emergency"))));
+    }
+
+    [Fact]
+    public async Task Codes_somebody_from_a_directory_set_up_after_the_account_was_removed_stay()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        var id = await _hq.Local.AddAsync(ada, "bob");
+        await _hq.Local.Accounts.SetDisabledAsync(ada, id, true);
+        await _hq.Local.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
+        _clock.Advance(TimeSpan.FromHours(1));
+        await _hq.EditAsync(db =>
+        {
+            db.SecondFactors.Add(new SecondFactor
+            {
+                Id = DeterministicGuid.For("second-factor", "bob"), Username = "bob", EncryptedSecret = _hq.Site.Crypto.Encrypt("ABCDEFGH"), SetAtUtc = _clock.GetUtcNow().UtcDateTime,
+            });
+            return Task.CompletedTask;
+        });
+
+        await _hq.Links.LinkAsync(ada, await RefusedAsync(_hq, "1", "x"), "bob");
+
+        Assert.True(await _hq.Local.Codes.HasAsync("bob", default));
     }
 
     [Fact]
@@ -1684,7 +1777,7 @@ public class SignInLinkTests : IDisposable
         var asked = await ConfirmingAdmin.QuestionAsync(() => _hq.Links.KeepAsync(Root, IdOf("1", "sam")));
 
         Assert.Equal($"Sam Two, 2 at {Provider} has the username now, and loses it.", asked);
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), asked);
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true);
         Assert.Equal("sam", await _hq.NameAsync("1", "sam"));
     }
 
@@ -1732,7 +1825,7 @@ public class SignInLinkTests : IDisposable
         var refused = await RefusedAsync(site, "8", "newt");
         Task<string> AskedAsync(string username) => ConfirmingAdmin.QuestionAsync(() => site.Links.LinkAsync(Root, refused, username));
 
-        Assert.Equal("Whoever signs in as 'boss' is a site administrator, by the setting Auth:Oidc:AdminUsers.", await AskedAsync("boss"));
+        Assert.Equal("Whoever signs in as 'boss' is a site administrator at this site, by the setting Auth:Oidc:AdminUsers.", await AskedAsync("boss"));
         Assert.EndsWith("stops working. It is the only local site administrator.", await AskedAsync("emergency"));
         await site.Local.AddAsync(Root, "second", siteAdmin: true);
         Assert.EndsWith("stops working. It is a site administrator.", await AskedAsync("emergency"));

@@ -102,12 +102,12 @@ Instead there are two ways:
    vault. The page says who they are at the provider, so that nobody links their name to
    somebody else's sign-in left open in the browser. The last local site admin can't do this
    if the provider doesn't make them one. Nor can a site admin by `AdminUsers`, which goes by the
-   name in Harpo, if the old name isn't in it.
+   name in Harpo, if the old name isn't in it and the new one could be theirs.
 2. **A site admin links them**, from the list of people who were refused, or of those who said
    they were new. The page shows
    all that would happen: what goes with the name, which local account is removed, who loses which
-   name, and whether the name makes them a site admin. The admin's yes is to exactly that text:
-   if anything else would happen by then, they are asked again. An admin could give somebody's vault to themselves this way, just
+   name, and whether the name makes them a site admin. The admin's yes is to exactly that, down to the accounts
+   and passwords behind the numbers: if anything else would happen by then, they are asked again. An admin could give somebody's vault to themselves this way, just
    as with a reset link, so it is audited and that person is told in the same way. If the name went
    to somebody else, its owner can't sign in, and sees the notice once they have the name back:
    it stays on the account page. A name that
@@ -270,6 +270,8 @@ The refresh token joins master key rotation.
 - If people can change their own `UsernameClaim` at the provider, one of them can take a name
   that isn't in use yet, including one just added to a group or listed in `AdminUsers`. The
   guides say which claim to choose for each provider.
+- `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
+  at the site where that is done, not at others.
 - Somebody who has another person's old password, and an account at the provider, can link
   that person's name to themselves. Until now the password alone was enough. It is audited, and
   the real owner notices at their next sign-in.
