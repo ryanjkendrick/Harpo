@@ -78,7 +78,7 @@ At a first sign-in, the name comes from `UsernameClaim`, in full and in lower ca
 | --- | --- |
 | Nobody in Harpo has it | The link is made, and the person is in |
 | It was only typed in when adding a member ("unverified") | Same. That is how a group admin adds someone in advance |
-| It belongs to someone: a personal vault, one-time codes, a checked membership, a local account (even a removed one), or another link | Refused, audited, and listed for the site admins |
+| It belongs to someone: a personal vault, one-time codes, a checked membership, a local account (even a removed one), or another link (even a removed one) | Refused, audited, and listed for the site admins |
 | It has unusual characters | Refused. Letters, digits and `. - _ @ +` are allowed, so that no name can be made to look like another |
 | It comes from `email`, and the provider says the address isn't verified | Refused |
 
@@ -99,14 +99,32 @@ Instead there are two ways:
    as with a reset link, so it is audited and that person is told in the same way.
 
 Either way the old password stops working for that name: one name, one way in. A local
-account is removed as part of it. Removing the link hands the name back.
+account is removed as part of it.
+
+**Removing a link** gives the name to nobody. What belonged to that person may still be here,
+so the next one with the same name is refused, and so is that person, until a site admin says
+whose it is. That is a decision of its own (*keep*), and audited.
 
 ### Two sites
 
-Links replicate, so a name taken at one site is taken at all of them. If two sites link the
-same name to different people before they sync, both are blocked until a site admin removes
-one, as with local accounts. The same person signing in for the first time at two sites is
-one link, not a clash.
+Links replicate, so a name taken at one site is taken at all of them. But a site may not have
+heard yet that a name belongs to somebody. So the question is asked at every sign-in, not only
+at the first: a link that somebody made by signing in is good only while nothing points to
+another person. Otherwise they are blocked until a site admin settles it.
+
+| Before the sites synced | After it |
+| --- | --- |
+| The same person signed in at both, with the same name | One link, nothing to settle |
+| Two people were linked to one name | Both are blocked |
+| One person was linked to two names, having been renamed in between | They are blocked, and so is anybody else with one of the names |
+| Somebody was linked to a name that has a vault, one-time codes, a checked membership or an account (even a removed one) at the other site | They are blocked. The account or the AD user keeps what is theirs, but a local account that still exists is blocked too |
+
+For this to stay visible, the username is part of what identifies a link, and the personal
+vault of somebody from the provider is identified by their link. So the vaults of two people
+with one name stay two vaults, where those of two local accounts would become one.
+
+What a site admin decides about a link is a row of its own. Somebody signing in at a site that
+hasn't heard of a removal can't undo it.
 
 All sites have to use the same provider. Entra ID gives each registered application a
 different `sub` for the same person, which is why Harpo uses `oid` there.
@@ -191,7 +209,9 @@ and refused first sign-ins. A sign-in says that it came through the provider.
 
 | Table | Holds | Replicates |
 | --- | --- | --- |
-| `SignInLinks` | Provider, permanent id, username, display name, how and by whom it was made | Yes |
+| `SignInLinks` | Provider, permanent id, username, when it was made. Never changes | Yes |
+| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed | Yes |
+| `SignInProfiles` | The display name from the provider | Yes |
 | `LinkNotices` | One row for each time a site admin linked someone to an existing name | Yes |
 | `RefusedSignIns` | For the list above | No |
 | `UserSessions` (existing) | New: the way in, and the encrypted refresh token | No |
@@ -219,6 +239,11 @@ The refresh token joins master key rotation.
   the real owner notices at their next sign-in.
 - A site that was on AD without a service account, and moves to `Oidc` without keeping AD,
   has members that were never checked. Whoever arrives with such a name gets the membership.
+- A membership that was only typed in doesn't show who was meant. So if somebody was added to
+  a group in advance at one site, and a different person with that name signs in first, at any
+  site, that person gets the membership. That is the price of adding people in advance.
+- Once a site admin has said whose a name is, only another link or a local account blocks it
+  again. A vault or membership that arrives later from a site that was behind doesn't.
 - If the provider's address changes, all links stop matching. A setting to carry them over can
   follow if someone needs it.
 - Someone disabled at Google may keep a session for up to `Auth__SessionHours`.
@@ -235,8 +260,11 @@ Harpo groups, SAML, and going straight to the provider without showing Harpo's s
 Each is its own pull request into `develop`:
 
 1. **Links and replication**, and the rules under *Who is who*. Nothing visible changes.
-2. **Signing in**: the button, startup checks, site admins, and re-checking sessions.
-3. **People who used Harpo before**, the Administration lists, and adding members.
+2. **Signing in**: the button, startup checks, site admins, and re-checking sessions. A session
+   belongs to a link: it ends at every site when the link is removed or blocked, and that is
+   checked again as the session opens.
+3. **People who used Harpo before**, the Administration lists, and adding members. Settling a
+   clash by removing the local account shows what goes with the name first.
 4. **With Active Directory.**
 5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
    saying whether the project tested it or not.
