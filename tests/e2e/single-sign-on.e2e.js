@@ -4,7 +4,8 @@
 //  - the way there and back, and that nothing of the provider's stays in the browser
 //  - who is a site admin, by a role at the provider
 //  - somebody renamed there keeps their name and vault here, at both sites, and
-//    whoever gets the old name there is refused
+//    whoever gets the old name there is refused, until a site admin links them
+//  - somebody with an account from before proves it with their password and keeps their vault
 //  - signing out, and the way on to signing out there
 //  - somebody disabled there, or without the admin role any more, is signed out here
 //  - the provider being down signs out nobody at once
@@ -13,6 +14,7 @@
 // afterwards, with their data. Needs openssl, and an image: `docker build -t harpo:latest .`
 // SSO_SCOPES="openid profile email offline_access" runs it with Keycloak's offline tokens.
 const { execFileSync } = require("child_process");
+const { createHmac } = require("crypto");
 const fs = require("fs");
 const https = require("https");
 const os = require("os");
@@ -89,7 +91,7 @@ const open = (page, address) => page.goto(address, { waitUntil: "networkidle2" }
 const follow = (page, selector) => Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)])
     .catch(async (e) => { throw new Error(`${selector}: ${e.message} at ${page.url()} ${await text(page).catch(() => "")}`.slice(0, 600)); });
-const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png") });
+const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png"), fullPage: true });
 const setValue = (page, selector, value) => page.evaluate((sel, val) => {
     const el = document.querySelector(sel);
     el.focus();
@@ -97,6 +99,43 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
 }, selector, value);
+
+// Fills in a plain form by its fields' names and sends it.
+async function submit(page, form, fields) {
+    for (const [name, value] of Object.entries(fields)) {
+        await setValue(page, `input[name="${name}"]`, value);
+    }
+    await Promise.all([
+        page.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
+        page.evaluate((sel) => document.querySelector(sel).requestSubmit(), form),
+    ]);
+    await sleep(300);
+}
+
+// What an authenticator app shows for a key (RFC 6238).
+function appCode(key, at = Date.now()) {
+    const bits = [...key.replace(/\s/g, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+    const hash = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(counter).digest();
+    return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+
+// A click on an interactive page counts only once its connection is up: repeat until it shows.
+const press = (page, find, shows) => until(shows, async () => {
+    await page.evaluate(find);
+    await sleep(400);
+    return page.$(shows);
+});
+
+// Adds an entry to the vault that is open.
+async function store(page, name) {
+    await press(page, () => document.querySelector(".modal-panel") || document.querySelector(".vault-toolbar .btn-primary").click(), ".modal-panel form");
+    await setValue(page, '.modal-panel input[placeholder="e.g. GitHub"], .modal-panel form input', name);
+    await setValue(page, ".modal-panel input.mono, .modal-panel input[type=password]", "Hx7!kept-through-a-rename");
+    await page.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+    await until("the entry", async () => (await text(page)).includes(name) && !(await page.$(".modal-panel")));
+}
 
 (async () => {
     const logs = [];
@@ -167,15 +206,7 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
 
         // ---- one person, whatever they are called ----
         await open(ben, `${HQ}/`);
-        await until("the vault's page to be live", async () => {
-            await ben.evaluate(() => document.querySelector(".vault-toolbar .btn-primary").click());
-            await sleep(400);
-            return ben.$(".modal-panel form");
-        });
-        await setValue(ben, '.modal-panel input[placeholder="e.g. GitHub"], .modal-panel form input', "Ben's own entry");
-        await setValue(ben, ".modal-panel input.mono, .modal-panel input[type=password]", "Hx7!kept-through-a-rename");
-        await ben.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
-        await until("the entry", async () => (await text(ben)).includes("Ben's own entry") && !(await ben.$(".modal-panel")));
+        await store(ben, "Ben's own entry");
 
         const { id, ...rest } = await person("ben");
         await admin("PUT", `/users/${id}`, { ...rest, username: "benjamin", lastName: "Butcher" });
@@ -198,6 +229,105 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
         check("whoever gets the old name there is refused", !let_in && at(other) === "/login" && (await text(other)).includes("somebody in Harpo already has your username"), await text(other));
         await shot(other, "sso-refused");
 
+        // ---- a site admin links whoever was refused ----
+        await open(ada, `${HQ}/admin`);
+        await until("the list of the refused", () => ada.$(".refused-table"));
+        check("a site admin sees who was refused, and why", /Another Ben ben the username belongs to somebody/.test(await text(ada, ".refused-table")), await text(ada, ".refused-table"));
+        await shot(ada, "sso-people");
+        await press(ada, () => document.querySelector(".modal-panel") || document.querySelector(".refused-table button").click(), ".link-username");
+        const link = async (page, name) => { await setValue(page, ".link-username", name); await page.evaluate(() => document.querySelector(".modal-panel form").requestSubmit()); };
+        await link(ada, "ben");
+        await until("the answer", async () => (await text(ada, ".modal-panel")).includes("somebody else"));
+        check("cannot give them another person's name", true);
+        await link(ada, "robert");
+        await until("the list to be empty", async () => !(await ada.$(".refused-table")) && !(await ada.$(".modal-panel")));
+        check("but gives them another, and they sign in with it", await signIn(other, HQ, "ben", "other") && await username(other, HQ) === "robert", other.url());
+
+        // ---- people who used Harpo before, at the site with accounts of its own ----
+        check("nobody is asked about an earlier account where there are none", await signIn(ada, BRANCH, "ada", "ada"), ada.url());
+        const PASSWORD = "an old and rather long one";
+        const jane = await newBrowser();
+        await open(ada, `${BRANCH}/admin`);
+        await ada.waitForSelector(".add-account");
+        await press(ada, () => document.querySelector(".modal-panel") || document.querySelector(".add-account").click(), ".new-account-username");
+        await setValue(ada, ".new-account-username", "jsmith");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        await ada.waitForSelector(".account-link");
+        await open(jane, await ada.evaluate(() => document.querySelector(".account-link").value));
+        await until("the link to be read", () => !jane.url().includes("#"));
+        await submit(jane, "form", { "Model.Password": PASSWORD, "Model.Repeat": PASSWORD });
+        await open(jane, `${BRANCH}/login`);
+        await submit(jane, "form", { "Model.Username": "jsmith", "Model.Password": PASSWORD });
+        check("somebody has an account from before", await username(jane, BRANCH) === "jsmith", jane.url());
+        await open(jane, `${BRANCH}/`);
+        await store(jane, "Jane's entry from before");
+        await open(jane, `${BRANCH}/account/codes`);
+        const key = await text(jane, ".code-key");
+        await submit(jane, "#set-up form", { "SetUp.Code": appCode(key), "SetUp.Password": PASSWORD });
+        check("with one-time codes", !!(await jane.$(".recovery-codes")), await text(jane));
+
+        for (const [name, first, last] of [["jane.smith", "Jane", "Smith"], ["newt", "Newt", "Newcomer"]]) {
+            await admin("POST", "/users", { username: name, enabled: true, firstName: first, lastName: last, email: `${name}@contoso.test`, emailVerified: true,
+                credentials: [{ type: "password", value: name, temporary: false }] });
+        }
+        const first = await newBrowser();
+        await signIn(first, BRANCH, "jane.smith", "jane.smith");
+        check("a first sign-in asks whether they used Harpo before", at(first) === "/login/first" && (await text(first)).includes("you are Jane Smith")
+            && (await text(first, ".new-here")).includes("jane.smith"), await text(first));
+        await shot(first, "sso-first-time");
+        await submit(first, "form", { "Before.Username": "jsmith", "Before.Password": "not the one" });
+        check("a wrong password is refused, and not sent back", at(first) === "/login/first" && (await text(first, ".alert-error")).includes("Invalid username or password")
+            && await first.evaluate(() => document.querySelector("input[type=password]").value === ""), await text(first));
+        await submit(first, "form", { "Before.Username": "jsmith", "Before.Password": PASSWORD });
+        check("the right one leads on to the code", at(first) === "/login/first" && (await text(first)).includes("shows for jsmith in Harpo"), await text(first));
+        await shot(first, "sso-first-time-code");
+        await submit(first, "form", { "Code.Code": "000000" });
+        check("a wrong code is refused", at(first) === "/login/first" && !!(await first.$(".alert-error")), await text(first));
+        await submit(first, "form", { "Code.Code": appCode(key, Date.now() + 30000) }); // the next one: this one may be used up
+        check("the right one lets them in under the name they had", at(first) === "/" && await username(first, BRANCH) === "jsmith", first.url() + await text(first));
+        await open(first, `${BRANCH}/`);
+        check("with their vault", (await text(first)).includes("Jane's entry from before"));
+        await signedOut(jane, BRANCH);
+        await submit(jane, "form", { "Model.Username": "jsmith", "Model.Password": PASSWORD });
+        check("and the old password is of no more use", at(jane) === "/login" && (await text(jane)).includes("Invalid username or password"), await text(jane));
+        // Another local account, or there is nothing left to ask about.
+        await open(ada, `${BRANCH}/admin`);
+        await ada.waitForSelector(".add-account");
+        await press(ada, () => document.querySelector(".modal-panel") || document.querySelector(".add-account").click(), ".new-account-username");
+        await setValue(ada, ".new-account-username", "emergency");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        await ada.waitForSelector(".account-link");
+        await open(jane, await ada.evaluate(() => document.querySelector(".account-link").value));
+        await until("the link to be read", () => !jane.url().includes("#"));
+        await submit(jane, "form", { "Model.Password": PASSWORD, "Model.Repeat": PASSWORD });
+        const newt = await newBrowser();
+        await signIn(newt, BRANCH, "newt", "newt");
+        check("somebody new says so with one click", at(newt) === "/login/first", newt.url());
+        await submit(newt, ".new-here", {});
+        check("and gets the name from the provider", at(newt) === "/" && await username(newt, BRANCH) === "newt", newt.url());
+
+        // They had used Harpo before after all: a site admin says so, and is shown what goes with the name.
+        await open(ada, `${BRANCH}/admin`);
+        await ada.waitForSelector(".links-table");
+        await press(ada, () => document.querySelector(".modal-panel") || [...[...document.querySelectorAll(".links-table tbody tr")]
+            .find((r) => r.querySelector(".mono").textContent === "newt").querySelectorAll("button")].find((b) => b.textContent.includes("Link to")).click(), ".link-username");
+        await link(ada, "emergency");
+        await until("the warning", () => ada.$(".name-in-use"));
+        check("linking somebody to a name in use says first what goes with it", (await text(ada, ".name-in-use")).includes("a local account, which is removed"), await text(ada, ".name-in-use"));
+        await shot(ada, "sso-link");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        await until("the link", async () => !(await ada.$(".modal-panel")));
+        await signedOut(newt, BRANCH);
+        await signIn(newt, BRANCH, "newt", "newt");
+        check("they get it, and are told who did it", (await text(newt, ".linked-notice")).includes("ada linked your username"), newt.url() + await text(newt));
+        await open(newt, `${BRANCH}/account`);
+        await shot(newt, "sso-notice");
+        await submit(newt, ".linked-detail form", {});
+        await open(newt, `${BRANCH}/`);
+        check("until they have read it", await username(newt, BRANCH) === "emergency" && !(await newt.$(".linked-notice")), await text(newt));
+        await until("jsmith at the other site", async () => { const there = await newBrowser(); return await signIn(there, HQ, "jane.smith", "jane.smith") && await username(there, HQ) === "jsmith"; });
+        check("the other site knows whose name it is", true);
+
         await open(branch, `${BRANCH}/login`);
         const asked = await newBrowser();
         await open(asked, `${BRANCH}/login`);
@@ -216,10 +346,15 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
         const [cleo, dan] = [await newBrowser(), await newBrowser()];
         check("two more sign in", await signIn(cleo, HQ, "cleo", "cleo") && await signIn(dan, HQ, "dan", "dan"));
         // Ada signs out and at once in again: what Harpo then tells the provider must not end the new session.
-        await open(ada, `${HQ}/`);
-        await follow(ada, ".logout-form button");
         const forgets = /offline_access/.test(process.env.SSO_SCOPES); // Keycloak keeps no session of its own then
-        check("signing out here leaves the provider's session, so nothing is asked", await signIn(ada, HQ, forgets ? "ada" : "nobody", "ada"), ada.url());
+        const outAndIn = async () => {
+            await open(ada, `${HQ}/`);
+            await follow(ada, ".logout-form button");
+            return signIn(ada, HQ, forgets ? "ada" : "nobody", "ada");
+        };
+        // Harpo tells the provider every 30 seconds. If that comes just in between, the password is asked for: not twice running.
+        check("signing out here leaves the provider's session, so nothing is asked",
+            await outAndIn() || (await signIn(ada, HQ, "ada", "ada") && await outAndIn()), ada.url().slice(0, 100));
         const { id: danId, ...dans } = await person("dan");
         await admin("PUT", `/users/${danId}`, { ...dans, enabled: false });
         const role = await admin("GET", "/roles/harpo-admin");

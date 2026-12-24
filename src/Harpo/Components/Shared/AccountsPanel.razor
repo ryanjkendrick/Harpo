@@ -40,8 +40,9 @@
         if (_accounts.Any(a => a.Clashes))
         {
             <div class="alert alert-error name-clash">
-                Two accounts have the same username, made on two sites before the sites had synced. Neither can sign in until
-                you remove one: check with the people first. What belongs to the username goes to the one you keep.
+                Two accounts have the same username, or an account and somebody who uses single sign-on, from two sites that had not
+                synced. Neither can sign in until you remove one: check with the people first. What belongs to the username goes to the
+                one you keep.
             </div>
         }
 
@@ -198,7 +199,7 @@
         @if (_belongs is not null)
         {
             <div class="alert alert-warning name-belongings" role="alert">
-                @_belongs Remove it only to hand the username to the same person in your directory. Otherwise leave it disabled.
+                @_belongs Remove it only to hand the username to the same person. Otherwise leave it disabled.
             </div>
         }
         @if (_error is not null)

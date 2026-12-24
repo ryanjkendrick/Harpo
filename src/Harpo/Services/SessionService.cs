@@ -116,7 +116,7 @@ public sealed class SessionService
     private readonly IProviderSessions? _provider;
 
     // Refresh tokens of sessions that have ended, for SessionMaintenanceService: nobody signing out waits for the provider.
-    private readonly ConcurrentQueue<(Guid? LinkId, string Token)> _toRevoke = new();
+    private readonly ConcurrentQueue<(Guid? LinkId, ProviderPerson? Person, string Token)> _toRevoke = new();
 
     // For the audit trail. Queued rather than written here: AuditService needs
     // this class to check its readers' sessions, so it cannot be needed back.
@@ -270,11 +270,12 @@ public sealed class SessionService
     }
 
     /// <summary>For a refresh token that belongs to no session, or no longer.</summary>
-    public void Discard(string encryptedRefreshToken, Guid? linkId = null)
+    /// <param name="linkId">Whose it was, or else <paramref name="person"/> for somebody who got no link.</param>
+    public void Discard(string encryptedRefreshToken, Guid? linkId = null, ProviderPerson? person = null)
     {
         if (encryptedRefreshToken.Length > 0)
         {
-            _toRevoke.Enqueue((linkId, encryptedRefreshToken));
+            _toRevoke.Enqueue((linkId, person, encryptedRefreshToken));
         }
     }
 
@@ -282,16 +283,19 @@ public sealed class SessionService
     /// Tells the provider about the sessions that have ended. Once each: nobody has the tokens any
     /// more, and they are of little use without Harpo's secret. Not while the person has another
     /// session here: Keycloak ends whatever Harpo has from the same browser, so somebody who
-    /// signs out and in again would be signed out at the next check.
+    /// signs out and in again would be signed out at the next check. The same goes for somebody who
+    /// was refused, or given another username, and is in now.
     /// </summary>
     public async Task RevokeEndedAsync(CancellationToken ct = default)
     {
         while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryDequeue(out var ended))
         {
-            if (ended.LinkId is { } link)
+            await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             {
-                await using var db = await _dbFactory.CreateDbContextAsync(ct);
-                if (await db.UserSessions.AnyAsync(s => s.LinkId == link && s.EncryptedRefreshToken != "", ct))
+                var link = ended.LinkId is { } id ? await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id, ct) : null;
+                var (provider, subject) = (link?.Provider ?? ended.Person?.Provider, link?.Subject ?? ended.Person?.Subject);
+                if (await db.UserSessions.AnyAsync(s => s.EncryptedRefreshToken != ""
+                        && db.SignInLinks.Any(l => l.Id == s.LinkId && l.Provider == provider && l.Subject == subject), ct))
                 {
                     continue;
                 }

@@ -252,9 +252,23 @@ Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
   their name and vaults here, and somebody else who gets the old name there does not get
   them. Choose a claim that people cannot change themselves, because the first to arrive
   with a name gets it, along with any group it was added to in advance.
-- **A name that already belongs to somebody in Harpo** is refused at a first sign-in. So for
-  now this is for new installations: a way to carry over people who used Harpo
-  before comes in a later version.
+- **People who used Harpo before** keep their account. With `Auth__LocalAccounts=true`, whoever
+  signs in this way for the first time is asked "Have you used Harpo before?". They give their
+  old username and password, and a one-time code if they had one, and are that person from then on,
+  whatever the provider calls them. The old password stops working and the local account is
+  removed, so nobody should do this with the emergency account. Once everybody has moved, you can
+  take the setting out.
+- **A name that already belongs to somebody in Harpo** is refused at a first sign-in. A site
+  admin finds that person under *Administration → Single sign-on → Refused*, for 14 days, and can
+  link them to a username. Harpo first shows what goes with the name, such as a personal vault: whoever is
+  linked to it can read that. So it is audited, and whoever signs in with the name is told who did
+  it, on every page until they have read it and on their account page after that. If it was the
+  wrong person, the owner finds that their password no longer works, and sees the notice
+  once the name is theirs again.
+- **The same page lists everybody** who signs in this way. *Link to…* gives somebody another username,
+  such as the one they had before; *Remove…* takes a wrong link away. Usernames that may belong to
+  two people, from two sites that had not synced, come first: nobody can use them until you
+  say whose they are.
 - **Who may sign in** is everybody the provider lets through to Harpo. To narrow it down, use the
   provider's own assignment, or `Auth__Oidc__RequiredClaim` and `Auth__Oidc__RequiredValue`.
   Where anybody can have an account (Google), Harpo insists on the latter: with
@@ -764,6 +778,9 @@ record captures:
 | `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
 | `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
 | `login.blocked` | an account or a client address reaches its limit of failed sign-ins, or someone's one-time codes that of wrong ones; once per block, not per refused attempt |
+| `sso.link` | someone gets a username through single sign-on: at their first sign-in, by proving it with their old password, or because a site admin says so (the detail says which, and what went with the name) |
+| `sso.keep` / `sso.unlink` | a site admin says whose a username is, or takes it away from someone who uses single sign-on |
+| `sso.refuse` | someone the provider let through gets no username, with the reason |
 | `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, the single sign-on settings changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
@@ -1464,7 +1481,8 @@ one.
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
 - **Upgrading from 0.10 to 0.11:** nothing changes unless you turn single sign-on on.
-  Upgrade every site first: until then nobody new can sign in through the provider. A
+  Upgrade every site first: until then nobody new can sign in through the provider. Accounts
+  kept in Harpo can be carried over; people from Active Directory cannot yet. A
   site on `Oidc` cannot go back to 0.10, unless it also has accounts kept in Harpo.
 - **Upgrading from 0.9 to 0.10: keep your own compose file** and change only the image
   tag in it. The `docker-compose.yml` here now sets up accounts kept in Harpo, with

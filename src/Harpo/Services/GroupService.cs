@@ -136,6 +136,7 @@ public class GroupService
             AddedBy = user.Username,
             CreatedAtUtc = now,
             Verified = true, // the creator's identity came from the directory at sign-in
+            LinkId = user.LinkId,
         });
         await db.SaveChangesAsync(ct);
         return group;
@@ -267,7 +268,14 @@ public class GroupService
         {
             return new DirectorySearchResult(true, []);
         }
-        return await _directory.SearchAccountsAsync(term, AccountSuggestionLimit, ct);
+        var fromDirectory = await _directory.SearchAccountsAsync(term, AccountSuggestionLimit, ct);
+        List<DirectoryAccount> linked;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            linked = await SignInLinkService.SearchAsync(db, term, AccountSuggestionLimit, ct);
+        }
+        return linked.Count == 0 ? fromDirectory : new DirectorySearchResult(true,
+            linked.Concat(fromDirectory.Accounts).DistinctBy(a => a.Username).OrderBy(a => a.Username, StringComparer.Ordinal).Take(AccountSuggestionLimit).ToList());
     }
 
     /// <summary>
@@ -303,10 +311,24 @@ public class GroupService
         {
             await RequireGroupAdminAsync(db, user, groupId, ct);
         }
-        var lookup = await _directory.LookupAccountAsync(username, ct);
+        LinkedPerson? person;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            person = await SignInLinkService.FindAsync(db, username, ct);
+        }
+        var lookup = person is null ? await _directory.LookupAccountAsync(username, ct) : DirectoryLookup.Unavailable;
         bool verified;
         switch (lookup.Status)
         {
+            // The username is theirs, whoever else has it in a directory.
+            case var _ when person is not null:
+                if (person.State != LinkState.Good)
+                {
+                    throw new VaultValidationException($"'{username}' may be more than one person. A site administrator has to settle that first.");
+                }
+                displayName = person.DisplayName;
+                verified = true;
+                break;
             case DirectoryLookupStatus.Found:
                 var account = lookup.Account!;
                 if (account.Disabled)
@@ -356,6 +378,7 @@ public class GroupService
                 existing.AddedBy = user.Username;
                 existing.CreatedAtUtc = now;
                 existing.Verified = verified;
+                existing.LinkId = person?.LinkId;
                 storedDisplayName = existing.DisplayName;
             }
             else
@@ -371,6 +394,7 @@ public class GroupService
                     AddedBy = user.Username,
                     CreatedAtUtc = now,
                     Verified = verified,
+                    LinkId = person?.LinkId,
                 });
             }
             await db.SaveChangesAsync(ct);
@@ -523,6 +547,7 @@ public class GroupService
             AddedBy = user.Username,
             CreatedAtUtc = now,
             Verified = true, // the owner's own sign-in
+            LinkId = user.LinkId,
         });
         await db.SaveChangesAsync(ct);
         return group;
@@ -657,6 +682,7 @@ public class GroupService
                     AddedBy = user.Username,
                     CreatedAtUtc = now,
                     Verified = true, // the site admin's own sign-in
+                    LinkId = user.LinkId,
                 });
             }
             else
@@ -666,6 +692,7 @@ public class GroupService
                 membership.AddedBy = user.Username;
                 membership.CreatedAtUtc = now;
                 membership.Verified = true;
+                membership.LinkId = user.LinkId;
             }
             await db.SaveChangesAsync(ct);
         }

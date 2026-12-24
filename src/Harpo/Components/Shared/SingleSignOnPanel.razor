@@ -1,0 +1,346 @@
+@* The Single sign-on section of the Administration page: whose username is whose, and who was refused. *@
+@using Harpo.Replication
+@inject SignInLinkService Links
+@inject OidcOptions Provider
+@inject SignInMethods Methods
+
+<section class="panel" id="single-sign-on">
+    <h2>Single sign-on</h2>
+    <p class="muted">
+        Everybody who signs in with @(Methods.Provider ? Provider.DisplayName : "single sign-on at another site"). A username goes to one person
+        there, whatever they are called later. When someone leaves, disable them there: their session here ends within minutes.
+    </p>
+
+    @if (_links is null)
+    {
+        <p class="muted">Loading…</p>
+    }
+    else
+    {
+        if (_blocking.Count > 0 && Methods.Provider)
+        {
+            <div class="alert alert-warning older-sites">
+                Nobody new can sign in until these sites run Harpo 0.11 or later and have synced with this one:
+                <strong>@string.Join(", ", _blocking.Select(s => s.Name))</strong>.
+            </div>
+        }
+        if (_refused.Count > 0)
+        {
+            <h3>Refused</h3>
+            <p class="muted">
+                They signed in with @Provider.DisplayName in the last @SignInLinkService.RefusalsKept.Days days, but got no username here. If somebody used Harpo
+                before, link them to the username they had.
+            </p>
+            <div class="table-scroll">
+                <table class="refused-table accounts-table">
+                    <thead><tr><th>Person</th><th>Why</th><th>Last tried</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var refused in Paging.Slice(_refused, ref _refusedPage, PageSize))
+                        {
+                            <tr @key="refused.Id">
+                                <td title="@($"{refused.Subject} at {refused.Provider}")">
+                                    @(refused.DisplayName.Length > 0 ? refused.DisplayName : refused.Username.Length > 0 ? "" : refused.Subject)
+                                    @if (refused.Username.Length > 0)
+                                    {
+                                        <text>&#32;</text><span class="mono muted">@refused.Username</span>
+                                    }
+                                </td>
+                                <td>@refused.Reason</td>
+                                <td class="muted">@refused.LastAtUtc.ToString("yyyy-MM-dd HH:mm") UTC</td>
+                                <td class="cell-actions">
+                                    <button class="btn btn-ghost btn-sm" @onclick="() => OpenLink(refused)">Link to…</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <Pager Page="_refusedPage" PageSize="PageSize" Total="_refused.Count" Label="Pages of people who were refused"
+                   OnPage="p => _refusedPage = p" ScrollTo="#single-sign-on" />
+            <h3>People</h3>
+        }
+        if (_links.Any(l => l.State == LinkState.Blocked))
+        {
+            <div class="alert alert-error link-clash">
+                Some usernames may belong to more than one person, as happens when two sites have not synced yet. Nobody can use such a
+                username until you say whose it is: check with the people first.
+            </div>
+        }
+
+        var matching = Matching;
+        if (_links.Count > PageSize || _filter.Length > 0)
+        {
+            <input class="search list-filter links-filter" type="search" placeholder="Find a person by username or name…"
+                   aria-label="Filter the people shown" @bind="_filter" @bind:event="oninput" @bind:after="() => _page = 1" />
+        }
+        if (_links.Count == 0)
+        {
+            <p class="muted">Nobody has signed in this way yet.</p>
+        }
+        else if (matching.Count == 0)
+        {
+            <p class="muted">Nobody matches.</p>
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="links-table accounts-table">
+                    <thead><tr><th>Person</th><th>Status</th><th>Linked</th><th>Last sign-in</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var link in Paging.Slice(matching, ref _page, PageSize))
+                        {
+                            <tr @key="link.Id">
+                                <td title="@($"{link.Subject} at {link.Provider}")">
+                                    <span class="mono">@link.Username</span>
+                                    @if (link.DisplayName != link.Username)
+                                    {
+                                        <text>&#32;</text><span class="muted">· @link.DisplayName</span>
+                                    }
+                                    @if (link.Id == User.LinkId)
+                                    {
+                                        <text>&#32;</text><span class="badge">you</span>
+                                    }
+                                </td>
+                                <td>
+                                    @switch (link.State)
+                                    {
+                                        case LinkState.Good: <span class="badge badge-ok">active</span> break;
+                                        case LinkState.Blocked: <span class="badge badge-error">not settled</span> break;
+                                        default: <span class="badge">removed</span> break;
+                                    }
+                                </td>
+                                <td class="muted" title="@How(link)">@link.LinkedAtUtc.ToString("yyyy-MM-dd")</td>
+                                <td class="muted">@(link.LastSignInUtc?.ToString("yyyy-MM-dd") ?? "never")</td>
+                                <td class="cell-actions">
+                                    @if (link.State != LinkState.Good)
+                                    {
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: true)">It is theirs…</button>
+                                    }
+                                    @if (link.State != LinkState.Removed)
+                                    {
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => OpenLink(link)">Link to…</button>
+                                        @if (link.Id != User.LinkId)
+                                        {
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: false)">Remove…</button>
+                                        }
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <Pager Page="_page" PageSize="PageSize" Total="matching.Count" Label="Pages of people"
+               OnPage="p => _page = p" ScrollTo="#single-sign-on" />
+    }
+</section>
+
+<Modal Visible="_linking is not null" Title="@($"Link {_linking?.Name}")" OnClose="Close" CloseOnBackdrop="false">
+    <form class="form-grid" @onsubmit="LinkAsync">
+        <p>
+            @(_linking?.From is { } from
+                ? $"They are '{from}' here now. What they stored under that name stays there, and they no longer see it."
+                : "They sign in with this username from now on, whatever they are called there.")
+        </p>
+        <label class="field">
+            <span class="field-label">Username in Harpo</span>
+            <input class="link-username" @bind="_username" @bind:after="() => _goes = null" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
+        </label>
+        @if (_goes is not null)
+        {
+            <div class="alert alert-warning name-in-use" role="alert">
+                @_goes Only go on if it is the same person. They are told that you did this.
+            </div>
+        }
+        @if (_error is not null)
+        {
+            <div class="alert alert-error" role="alert">@_error</div>
+        }
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @onclick="Close">Cancel</button>
+            <button type="submit" class="btn btn-primary confirm-link" disabled="@_busy">@(_goes is null ? "Link" : "It is the same person: link")</button>
+        </div>
+    </form>
+</Modal>
+
+<Modal Visible="_asked is not null" Title="@(_keep ? $"Is {_asked?.Username} theirs?" : $"Remove {_asked?.Username} from single sign-on?")" OnClose="Close">
+    @if (_asked is { } link)
+    {
+        <div class="form-grid">
+            <p>
+                @if (_keep)
+                {
+                    <text>
+                        <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider) gets the username
+                        <span class="mono">@link.Username</span>, and nobody else has it any more.
+                    </text>
+                }
+                else
+                {
+                    <text>
+                        <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until you
+                        say that the name is theirs. This is for a link that was a mistake. For someone who has left, disable them where they sign in.
+                    </text>
+                }
+            </p>
+            @if (_goes is { Length: > 0 })
+            {
+                <div class="alert alert-warning name-belongings" role="alert">
+                    @if (_keep)
+                    {
+                        <text>@_goes Only go on if all of it is this person's. They are told that you did this.</text>
+                    }
+                    else
+                    {
+                        <text>
+                            The username has @_goes. That stays with it: whoever has the same username at a site that uses Active Directory, or gets
+                            an account with it, gets that too.
+                        </text>
+                    }
+                </div>
+            }
+            @if (_error is not null)
+            {
+                <div class="alert alert-error" role="alert">@_error</div>
+            }
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost" @onclick="Close">Cancel</button>
+                <button type="button" class="btn @(_keep ? "btn-primary" : "btn-danger") confirm-change" disabled="@_busy" @onclick="ApplyAsync">
+                    @(_keep ? "It is theirs" : "Remove")
+                </button>
+            </div>
+        </div>
+    }
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public UserContext User { get; set; } = default!;
+    /// <summary>After any change, so that the page can refresh its audit log.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    /// <param name="From">For someone who has a username here, which.</param>
+    private sealed record Linking(string Name, string? From, Func<string, bool, Task> Do);
+
+    private const int PageSize = 25;
+    private List<LinkSummary>? _links;
+    private List<RefusedSignIn> _refused = [];
+    private IReadOnlyList<BlockingSite> _blocking = [];
+    private string _filter = "";
+    private int _page = 1;
+    private int _refusedPage = 1;
+
+    private Linking? _linking;
+    private string _username = "";
+    private LinkSummary? _asked;
+    private bool _keep;
+    /// <summary>What goes with the username, once it is known: then a click means that the admin has read it.</summary>
+    private string? _goes;
+    private string? _error;
+    private bool _busy;
+
+    private List<LinkSummary> Matching
+    {
+        get
+        {
+            var term = _filter.Trim();
+            return (_links ?? [])
+                .Where(l => term.Length == 0
+                    || l.Username.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || l.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(l => l.State switch { LinkState.Blocked => 0, LinkState.Good => 1, _ => 2 }) // to be settled: never on a later page
+                .ToList();
+        }
+    }
+
+    private static string How(LinkSummary link) =>
+        $"{link.LinkedAtUtc:yyyy-MM-dd HH:mm} UTC, " + (link.State == LinkState.Removed ? $"removed by {link.LinkedBy}"
+            : link.LinkedBy.Length == 0 ? "at their first sign-in"
+            : link.LinkedBy == link.Username ? "with their old password"
+            : $"by {link.LinkedBy}");
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _links = await Links.GetLinksAsync(User);
+            _refused = await Links.GetRefusedAsync(User);
+            _blocking = await Links.GetBlockingSitesAsync();
+        }
+        catch (VaultAccessDeniedException)
+        {
+            _links ??= []; // the session has just ended; the page itself deals with that
+        }
+    }
+
+    private void Close()
+    {
+        (_linking, _asked, _goes, _error) = (null, null, null, null);
+    }
+
+    private void OpenLink(RefusedSignIn refused)
+    {
+        Close();
+        _username = "";
+        _linking = new Linking(refused.DisplayName.Length > 0 ? refused.DisplayName : refused.Username.Length > 0 ? refused.Username : refused.Subject, null,
+            (username, confirmed) => Links.LinkAsync(User, refused.Id, username, confirmed));
+    }
+
+    private void OpenLink(LinkSummary link)
+    {
+        Close();
+        _username = "";
+        _linking = new Linking(link.DisplayName, link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed));
+    }
+
+    private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _goes is not null));
+
+    private async Task AskAsync(LinkSummary link, bool keep)
+    {
+        Close();
+        (_asked, _keep) = (link, keep);
+        if (!keep)
+        {
+            try
+            {
+                _goes = await Links.WhatGoesWithAsync(User, link.Username);
+            }
+            catch (VaultAccessDeniedException ex)
+            {
+                _error = ex.Message;
+            }
+        }
+    }
+
+    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _goes is not null) : Links.RemoveAsync(User, _asked!.Id));
+
+    private async Task RunAsync(Func<Task> change)
+    {
+        if (_busy)
+        {
+            return;
+        }
+        (_busy, _error) = (true, null);
+        try
+        {
+            await change();
+            Close();
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (NameInUseException ex)
+        {
+            _goes = ex.Message;
+        }
+        catch (Exception ex) when (ex is VaultValidationException or VaultNotFoundException or VaultAccessDeniedException)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

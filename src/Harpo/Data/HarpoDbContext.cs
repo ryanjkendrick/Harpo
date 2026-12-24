@@ -53,6 +53,8 @@ public class HarpoDbContext : DbContext
     public DbSet<SignInLink> SignInLinks => Set<SignInLink>();
     public DbSet<SignInLinkState> SignInLinkStates => Set<SignInLinkState>();
     public DbSet<SignInProfile> SignInProfiles => Set<SignInProfile>();
+    public DbSet<LinkNotice> LinkNotices => Set<LinkNotice>();
+    public DbSet<RefusedSignIn> RefusedSignIns => Set<RefusedSignIn>();
     public DbSet<StreamCursor> StreamCursors => Set<StreamCursor>();
 
     /// <summary>The links that no site admin has removed.</summary>
@@ -211,6 +213,14 @@ public class HarpoDbContext : DbContext
         modelBuilder.Entity<SignInLinkState>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
         modelBuilder.Entity<SignInProfile>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<LinkNotice>(b =>
+        {
+            b.HasIndex(x => x.Username);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<RefusedSignIn>(b => b.HasIndex(x => x.LastAtUtc));
 
         modelBuilder.Entity<StreamCursor>(b => b.HasKey(x => new { x.Stream, x.OriginSiteId }));
     }

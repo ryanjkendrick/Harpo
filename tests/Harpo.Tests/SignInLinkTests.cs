@@ -282,9 +282,9 @@ public class SignInLinkTests : IDisposable
         await StoreInVaultAsync(_hq, "bob", "his");
         await _hq.Links.RemoveAsync(Root, IdOf("1", "bob"));
 
-        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.KeepAsync(TestSite.User("bob"), IdOf("1", "bob")));
-        await Assert.ThrowsAsync<VaultNotFoundException>(() => _hq.Links.KeepAsync(Root, Guid.NewGuid()));
-        await _hq.Links.KeepAsync(Root, IdOf("1", "bob"));
+        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.KeepAsync(TestSite.User("bob"), IdOf("1", "bob"), confirmed: true));
+        await Assert.ThrowsAsync<VaultNotFoundException>(() => _hq.Links.KeepAsync(Root, Guid.NewGuid(), confirmed: true));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "bob"), confirmed: true);
 
         Assert.Equal("bob", await _hq.NameAsync("1", "whatever"));
         Assert.Equal(["his"], await SeesAsync(_hq, "bob"));
@@ -295,10 +295,14 @@ public class SignInLinkTests : IDisposable
     {
         await _hq.ArriveAsync("1", "ann", "Ann Smith");
         var before = await _hq.DumpAsync();
-        _clock.Advance(TimeSpan.FromDays(1));
+        _clock.Advance(TimeSpan.FromHours(23));
 
         await _hq.ArriveAsync("1", "ann", " Ann Smith ");
         Assert.Equal(before, await _hq.DumpAsync());
+
+        _clock.Advance(TimeSpan.FromHours(1)); // the list says when they last signed in, to a day
+        await _hq.ArriveAsync("1", "ann", "Ann Smith");
+        Assert.NotEqual(before, await _hq.DumpAsync());
 
         await _hq.ArriveAsync("1", "ann", "Ann " + new string('x', 200));
         await using var db = _hq.Site.Db.CreateDbContext();
@@ -355,12 +359,14 @@ public class SignInLinkTests : IDisposable
         await StoreInVaultAsync(_hq, "ann", "of the account");
         await _branch.NameAsync("1", "ann");
         await SyncAsync(_hq, _branch);
-        await Assert.ThrowsAsync<VaultValidationException>(() => _hq.Links.KeepAsync(Root, IdOf("1", "ann"))); // the account is still there
+        var asked = await Assert.ThrowsAsync<NameInUseException>(() => _hq.Local.Accounts.RemoveAsync(ada, id));
+        Assert.Contains("1 password", asked.Message);
+        Assert.Contains("single sign-on", asked.Message);
 
-        await _hq.Local.Accounts.RemoveAsync(ada, id);
+        await _hq.Local.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "ann"));
 
-        await _hq.Links.KeepAsync(Root, IdOf("1", "ann")); // now somebody has said so
+        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true); // now somebody has said so
         Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
     }
 
@@ -452,7 +458,7 @@ public class SignInLinkTests : IDisposable
         }
         await _hq.Links.RemoveAsync(Root, IdOf("2", "sam"));
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "sam")); // the other one's vault is still there
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true);
         await SyncAsync(_hq, _branch);
         Assert.Equal("sam", await _branch.NameAsync("1", "sam"));
         Assert.Equal(LinkRefusal.NameInUse, await _branch.RefusalAsync("2", "sam"));
@@ -467,7 +473,7 @@ public class SignInLinkTests : IDisposable
         await SyncAsync(_hq, _branch);
         Assert.True(await _hq.Local.IsLiveAsync(someone)); // nothing has looked yet
 
-        await _hq.Links.KeepAsync(Root, IdOf("2", "bob"));
+        await _hq.Links.KeepAsync(Root, IdOf("2", "bob"), confirmed: true);
 
         Assert.False(await _hq.Local.IsLiveAsync(someone));
         Assert.Equal("bob", await _hq.NameAsync("2", "bob"));
@@ -482,7 +488,7 @@ public class SignInLinkTests : IDisposable
     public async Task Even_a_confirmed_name_is_blocked_when_someone_else_got_it_at_another_site()
     {
         await _hq.NameAsync("1", "sam");
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true);
         await _branch.NameAsync("2", "sam");
         await StoreInVaultAsync(_branch, "sam", "of 2");
 
@@ -509,8 +515,8 @@ public class SignInLinkTests : IDisposable
             Assert.Equal(LinkRefusal.Clash, await site.RefusalAsync("1", "ann.jones"));
             Assert.Equal(LinkRefusal.Clash, await site.RefusalAsync("3", "ann.jones"));
         }
-        await _hq.Links.KeepAsync(Root, IdOf("1", "ann.smith")); // which takes the second name from her
-        await _hq.Links.KeepAsync(Root, IdOf("3", "ann.jones"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "ann.smith"), confirmed: true); // which takes the second name from her
+        await _hq.Links.KeepAsync(Root, IdOf("3", "ann.jones"), confirmed: true);
         Assert.Equal("ann.smith", await _hq.NameAsync("1", "ann.jones"));
         Assert.Equal("ann.jones", await _hq.NameAsync("3", "ann.jones"));
         Assert.Equal(["hers"], await SeesAsync(_hq, "ann.smith"));
@@ -580,7 +586,7 @@ public class SignInLinkTests : IDisposable
 
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "ann"));
         Assert.Equal(LinkRefusal.Clash, await _branch.RefusalAsync("1", "ann"));
-        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true);
         Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
     }
 
@@ -614,7 +620,7 @@ public class SignInLinkTests : IDisposable
     public async Task Removing_another_link_does_not_give_its_things_to_somebody_confirmed_earlier()
     {
         await _hq.NameAsync("1", "sam");
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true);
         await _branch.NameAsync("2", "sam");
         await StoreInVaultAsync(_branch, "sam", "of 2");
         await SyncAsync(_hq, _branch);
@@ -623,7 +629,7 @@ public class SignInLinkTests : IDisposable
         await _hq.Links.RemoveAsync(Root, IdOf("2", "sam"));
 
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "sam"));
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam")); // now somebody has said so
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true); // now somebody has said so
         Assert.Equal("sam", await _hq.NameAsync("1", "sam"));
     }
 
@@ -632,18 +638,18 @@ public class SignInLinkTests : IDisposable
     {
         var ada = await _branch.Local.SetUpAsync();
         await _hq.NameAsync("1", "ann");
-        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true);
         var id = await _branch.Local.AddAsync(ada, "ann");
         await StoreInVaultAsync(_branch, "ann", "of the account");
         await SyncAsync(_hq, _branch);
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "ann")); // confirmed or not
 
         _clock.Advance(TimeSpan.FromMinutes(1));
-        await _branch.Local.Accounts.RemoveAsync(ada, id);
+        await _branch.Local.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
         await SyncAsync(_hq, _branch);
 
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "ann"));
-        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true);
         Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
     }
 
@@ -700,7 +706,7 @@ public class SignInLinkTests : IDisposable
             }
             await RemoveOtherAsync();
         }
-        await hq.Links.KeepAsync(Root, IdOf("1", "ann")); // has heard of nobody else
+        await hq.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true); // has heard of nobody else
         await SyncAsync(hq, _branch);
         if (!removedBeforeTheDecision)
         {
@@ -711,7 +717,7 @@ public class SignInLinkTests : IDisposable
 
         Assert.Equal(LinkRefusal.Clash, await hq.RefusalAsync("1", "ann"));
         Assert.Equal(LinkRefusal.Clash, await _branch.RefusalAsync("1", "ann"));
-        await _branch.Links.KeepAsync(Root, IdOf("1", "ann")); // now somebody has said so
+        await _branch.Links.KeepAsync(Root, IdOf("1", "ann"), confirmed: true); // now somebody has said so
         await SyncAsync(hq, _branch);
         Assert.Equal("ann", await hq.NameAsync("1", "ann"));
         Assert.Equal("ann", await _branch.NameAsync("1", "ann"));
@@ -729,9 +735,9 @@ public class SignInLinkTests : IDisposable
         await _hq.Links.RemoveAsync(Root, IdOf("2", "sam"));
         await SyncAsync(_hq, _branch);
         await SyncAsync(_hq, third);
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam")); // knows that 2 was removed
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true); // knows that 2 was removed
         _clock.Advance(TimeSpan.FromMinutes(1));
-        await _branch.Links.KeepAsync(Root, IdOf("2", "sam")); // knows nothing of 1
+        await _branch.Links.KeepAsync(Root, IdOf("2", "sam"), confirmed: true); // knows nothing of 1
         await _branch.NameAsync("2", "sam");
         await StoreInVaultAsync(_branch, "sam", "of 2");
         _clock.Advance(TimeSpan.FromMinutes(1));
@@ -740,7 +746,7 @@ public class SignInLinkTests : IDisposable
         await SyncAsync(_hq, _branch);
 
         Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "sam"));
-        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"), confirmed: true);
         Assert.Equal("sam", await _hq.NameAsync("1", "sam"));
     }
 
@@ -796,7 +802,7 @@ public class SignInLinkTests : IDisposable
         await SyncAsync(_hq, _branch);
         Assert.True(await _hq.Local.IsLiveAsync(other));
 
-        await _hq.Links.KeepAsync(Root, IdOf("1", "bob"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "bob"), confirmed: true);
 
         Assert.False(await _hq.Local.IsLiveAsync(other));
     }
@@ -847,7 +853,7 @@ public class SignInLinkTests : IDisposable
         await _hq.Links.RemoveAsync(Root, IdOf("1", "ann"));
         await _branch.Site.PullFromAsync(_hq.Site);
         _clock.Advance(TimeSpan.FromMinutes(1));
-        await _branch.Links.KeepAsync(TestSite.User("ada", siteAdmin: true), IdOf("1", "ann"));
+        await _branch.Links.KeepAsync(TestSite.User("ada", siteAdmin: true), IdOf("1", "ann"), confirmed: true);
 
         await SyncAsync(_hq, _branch);
 
@@ -975,7 +981,7 @@ public class SignInLinkTests : IDisposable
                     if (await db.SignInLinks.OrderBy(l => l.Id).FirstOrDefaultAsync(l => l.Username == name) is { } keep
                         && !await db.Accounts.AnyAsync(a => a.Username == name && !a.IsDeleted))
                     {
-                        await site.Links.KeepAsync(Root, keep.Id);
+                        await site.Links.KeepAsync(Root, keep.Id, confirmed: true);
                         var others = await db.SignInLinks.Where(l => l.Username == name).Select(l => l.Subject).ToListAsync();
                         others.AddRange((await db.Accounts.Where(a => a.Username == name).Select(a => a.Id).ToListAsync()).Select(id => $"{id:N}"));
                         given.UnionWith(others.Append("directory").Select(other => (keep.Subject, name, other)));
@@ -1228,5 +1234,345 @@ public class SignInLinkTests : IDisposable
                 File.Delete(file);
             }
         }
+    }
+
+    // ---- people who used Harpo before ----
+
+    private static ProviderPerson Person(string subject, string username, string displayName = "") => new(Provider, subject, username, displayName);
+
+    private static async Task<Guid> RefusedAsync(LinkSite site, string subject, string username, string displayName = "")
+    {
+        await site.Links.NoteRefusedAsync(Person(subject, username, displayName), "for the test");
+        return RefusedSignIn.IdFor(Provider, subject);
+    }
+
+    private static async Task<AuthResult> PasswordAsync(LinkSite site, string username)
+    {
+        var (result, problem) = await site.Local.SignIn.CheckPasswordAsync(username, LocalSite.Password, null, default);
+        Assert.Null(problem);
+        return result!;
+    }
+
+    private static async Task<List<string>> AuditOfAsync(LinkSite site, params string[] actions)
+    {
+        await using var db = site.Site.Db.CreateDbContext();
+        return (await db.AuditEvents.Where(e => actions.Contains(e.Action)).OrderBy(e => e.OriginSeq).ToListAsync())
+            .Select(e => $"{e.Username} {e.Action} {e.Target}: {e.Detail}").ToList();
+    }
+
+    [Fact]
+    public async Task A_site_admin_links_somebody_to_the_name_they_had_once_shown_what_goes_with_it()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.Local.AddAsync(ada, "jsmith");
+        var before = (await _hq.Local.TrySignInAsync("jsmith"))!;
+        await StoreInVaultAsync(_hq, "jsmith", "from before");
+        var refused = await RefusedAsync(_hq, "7", "jane.smith@contoso.example", "Jane Smith");
+        var dump = await _hq.DumpAsync();
+
+        var asked = await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.LinkAsync(ada, refused, " JSmith "));
+
+        Assert.Contains("a personal vault with 1 password and a local account, which is removed", asked.Message);
+        Assert.Contains("Jane Smith, 7 at " + Provider, asked.Message);
+        Assert.Equal(dump, await _hq.DumpAsync()); // nothing has happened yet
+        Assert.NotNull(await _hq.Local.TrySignInAsync("jsmith"));
+        Assert.Single(await _hq.Links.GetRefusedAsync(ada));
+
+        await _hq.Links.LinkAsync(ada, refused, "jsmith", confirmed: true);
+
+        Assert.False(await _hq.Local.IsLiveAsync(before));
+        Assert.Null(await _hq.Local.TrySignInAsync("jsmith")); // one name, one way in
+        Assert.Empty(await _hq.Links.GetRefusedAsync(ada));
+        var jane = await _hq.SignInAsync("7", "jane.smith@contoso.example");
+        Assert.Equal("jsmith", jane.Username);
+        Assert.Equal(["from before"], await SeesAsync(_hq, "jsmith"));
+        var listed = Assert.Single(await _hq.Links.GetLinksAsync(ada));
+        Assert.Equal(("jsmith", "ada", LinkState.Good), (listed.Username, listed.LinkedBy, listed.State));
+        Assert.Equal($"ada sso.link jsmith: for Jane Smith, 7 at {Provider}, with a personal vault with 1 password; removed the local account",
+            Assert.Single(await AuditOfAsync(_hq, AuditActions.SignInLinkMake)));
+
+        var notice = Assert.Single(await _hq.Links.GetNoticesAsync(jane));
+        Assert.Equal(("ada", false, $"Jane Smith, 7 at {Provider}"), (notice.LinkedBy, notice.Seen, notice.Person));
+    }
+
+    [Fact]
+    public async Task The_link_and_the_notice_reach_the_other_site_and_nothing_is_left_to_settle_there()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.Local.AddAsync(ada, "jsmith");
+        await StoreInVaultAsync(_hq, "jsmith", "from before");
+        await SyncAsync(_hq, _branch);
+        Assert.NotNull(await _branch.Local.TrySignInAsync("jsmith"));
+
+        await _hq.Links.LinkAsync(ada, await RefusedAsync(_hq, "7", "jane"), "jsmith", confirmed: true);
+        await SyncAsync(_hq, _branch);
+
+        Assert.Null(await _branch.Local.TrySignInAsync("jsmith"));
+        var jane = await _branch.SignInAsync("7", "jane");
+        Assert.Equal("jsmith", jane.Username);
+        Assert.Equal(["from before"], await SeesAsync(_branch, "jsmith"));
+        var notice = Assert.Single(await _branch.Links.GetNoticesAsync(jane));
+        await _branch.Links.DismissNoticesAsync(jane, [Guid.NewGuid()]);
+        Assert.False(Assert.Single(await _branch.Links.GetNoticesAsync(jane)).Seen); // only what they were shown
+        await _branch.Links.DismissNoticesAsync(jane, [notice.Id]);
+        await SyncAsync(_hq, _branch);
+        Assert.True(Assert.Single(await _hq.Links.GetNoticesAsync(await _hq.SignInAsync("7", "jane"))).Seen);
+        Assert.Empty(await _branch.Links.GetRefusedAsync(Root)); // the list is each site's own
+    }
+
+    [Fact]
+    public async Task A_name_that_meant_nothing_is_given_without_a_question_or_a_notice()
+    {
+        await _hq.Links.LinkAsync(Root, await RefusedAsync(_hq, "7", "jane smith"), "jane");
+
+        var jane = await _hq.SignInAsync("7", "jane smith");
+        Assert.Equal("jane", jane.Username);
+        Assert.Empty(await _hq.Links.GetNoticesAsync(jane));
+    }
+
+    [Fact]
+    public async Task A_site_admin_cannot_give_away_what_is_somebody_elses_or_their_own_account()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.NameAsync("1", "ann");
+        var refused = await RefusedAsync(_hq, "7", "jane");
+        async Task<string> WhyNotAsync(string username) =>
+            (await Assert.ThrowsAsync<VaultValidationException>(() => _hq.Links.LinkAsync(ada, refused, username, confirmed: true))).Message;
+
+        Assert.Contains("somebody else", await WhyNotAsync("ann"));
+        Assert.Contains("signed in with", await WhyNotAsync("ada"));
+        Assert.Contains("Use letters", await WhyNotAsync("jane smith"));
+        Assert.Contains("Use letters", await WhyNotAsync(""));
+        await Assert.ThrowsAsync<VaultNotFoundException>(() => _hq.Links.LinkAsync(ada, Guid.NewGuid(), "jane"));
+        _hq.Local.Tracker.NoteSite("branch", knowsAccounts: true, knowsLinks: false);
+        Assert.Contains("branch", await WhyNotAsync("jane"));
+
+        Assert.NotNull(await _hq.Local.TrySignInAsync("ada"));
+        Assert.Single(await _hq.Links.GetLinksAsync(ada));
+        Assert.Single(await _hq.Links.GetRefusedAsync(ada));
+    }
+
+    [Fact]
+    public async Task Only_a_site_admin_who_is_signed_in_sees_or_changes_any_of_it()
+    {
+        await _hq.NameAsync("1", "ann");
+        var refused = await RefusedAsync(_hq, "7", "jane");
+        foreach (var caller in new[] { TestSite.User("bob"), new UserContext("root", "", true) { SessionId = "gone" } })
+        {
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.GetLinksAsync(caller));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.GetRefusedAsync(caller));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.WhatGoesWithAsync(caller, "ann"));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.LinkAsync(caller, refused, "jane"));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.MoveAsync(caller, IdOf("1", "ann"), "jane"));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.KeepAsync(caller, IdOf("1", "ann")));
+        }
+    }
+
+    [Fact]
+    public async Task Whoever_said_they_were_new_can_be_given_the_name_they_had()
+    {
+        await StoreInVaultAsync(_hq, "jsmith", "from before");
+        var jane = await _hq.SignInAsync("7", "jane");
+        await StoreInVaultAsync(_hq, "jane", "stored since");
+
+        await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.MoveAsync(Root, IdOf("7", "jane"), "jsmith"));
+        await _hq.Links.MoveAsync(Root, IdOf("7", "jane"), "jsmith", confirmed: true);
+
+        Assert.False(await _hq.ProviderSessions.IsLiveAsync(jane.SessionId));
+        Assert.Equal("jsmith", await _hq.NameAsync("7", "jane"));
+        Assert.Equal(["from before"], await SeesAsync(_hq, "jsmith"));
+        Assert.Equal(LinkRefusal.NameInUse, await _hq.RefusalAsync("8", "jane")); // what is there is hers
+        var links = await _hq.Links.GetLinksAsync(Root);
+        Assert.Equal([("jane", LinkState.Removed), ("jsmith", LinkState.Good)], links.Select(l => (l.Username, l.State)));
+        Assert.Contains("removed 'jane' for 7 at", Assert.Single(await AuditOfAsync(_hq, AuditActions.SignInLinkMake), a => a.StartsWith("root")));
+    }
+
+    [Fact]
+    public async Task Keeping_a_name_asks_first_too_and_removes_the_local_account_that_clashed()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.Local.AddAsync(ada, "ann");
+        await StoreInVaultAsync(_hq, "ann", "of the account");
+        await _branch.NameAsync("1", "ann");
+        await SyncAsync(_hq, _branch);
+
+        var asked = await Assert.ThrowsAsync<NameInUseException>(() => _hq.Links.KeepAsync(ada, IdOf("1", "ann")));
+        Assert.Contains("a local account, which is removed", asked.Message);
+        Assert.NotNull((await _hq.Local.Accounts.GetAccountsAsync(ada)).SingleOrDefault(a => a.Username == "ann"));
+
+        await _hq.Links.KeepAsync(ada, IdOf("1", "ann"), confirmed: true);
+
+        Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
+        Assert.Null(await _hq.Local.TrySignInAsync("ann"));
+        await SyncAsync(_hq, _branch);
+        Assert.Equal("ann", await _branch.NameAsync("1", "ann"));
+        Assert.Equal(["of the account"], await SeesAsync(_branch, "ann"));
+    }
+
+    [Fact]
+    public async Task The_old_password_gives_the_name_to_the_person_and_is_of_no_more_use()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.Local.AddAsync(ada, "jsmith");
+        var before = (await _hq.Local.TrySignInAsync("jsmith"))!;
+        await StoreInVaultAsync(_hq, "jsmith", "from before");
+
+        var link = await _hq.Links.ProveAsync(Person("7", "jane", "Jane Smith"), await PasswordAsync(_hq, "jsmith"), staysAdmin: false);
+
+        Assert.Equal(new LinkOutcome("jsmith", LinkId: IdOf("7", "jsmith")), link);
+        Assert.False(await _hq.Local.IsLiveAsync(before));
+        Assert.Null(await _hq.Local.TrySignInAsync("jsmith"));
+        var jane = await _hq.SignInAsync("7", "jane");
+        Assert.Equal(["from before"], await SeesAsync(_hq, "jsmith"));
+        Assert.Empty(await _hq.Links.GetNoticesAsync(jane)); // she did it herself
+        Assert.Equal("jsmith", Assert.Single(await _hq.Links.GetLinksAsync(ada)).LinkedBy);
+        Assert.Equal($"jsmith sso.link jsmith: with their old password, for Jane Smith, 7 at {Provider}; removed the local account",
+            Assert.Single(await AuditOfAsync(_hq, AuditActions.SignInLinkMake)));
+
+        await SyncAsync(_hq, _branch);
+        Assert.Equal("jsmith", await _branch.NameAsync("7", "jane"));
+        Assert.Equal(["from before"], await SeesAsync(_branch, "jsmith"));
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("new password")]
+    [InlineData("removed")]
+    [InlineData("name taken")]
+    [InlineData("person linked")]
+    [InlineData("older site")]
+    public async Task A_password_that_was_right_a_moment_ago_is_not_enough(string meanwhile)
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        var id = await _hq.Local.AddAsync(ada, "jsmith");
+        var proven = await PasswordAsync(_hq, "jsmith");
+        switch (meanwhile)
+        {
+            case "disabled": await _hq.Local.Accounts.SetDisabledAsync(ada, id, true); break;
+            case "new password": await _hq.Local.Accounts.UseLinkAsync((await _hq.Local.Accounts.CreateLinkAsync(ada, id)).Secret, "quite another long one", null); break;
+            case "removed":
+                await _hq.Local.Accounts.SetDisabledAsync(ada, id, true);
+                await _hq.Local.Accounts.RemoveAsync(ada, id, confirmBelongings: true);
+                break;
+            case "name taken":
+                await _branch.NameAsync("8", "jsmith");
+                await SyncAsync(_hq, _branch);
+                break;
+            case "person linked": await _hq.NameAsync("7", "jane"); break;
+            case "older site": _hq.Local.Tracker.NoteSite("branch", knowsAccounts: true, knowsLinks: false); break;
+        }
+        var dump = await _hq.DumpAsync();
+
+        await Assert.ThrowsAsync<VaultValidationException>(() => _hq.Links.ProveAsync(Person("7", "jane"), proven, staysAdmin: false));
+
+        Assert.Equal(dump, await _hq.DumpAsync());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]  // a site admin by what the provider says
+    [InlineData(true, false, true)]  // another one stays
+    public async Task The_last_local_site_admin_does_not_link_the_site_out_of_admins(bool another, bool staysAdmin, bool allowed)
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.Local.AddAsync(ada, "bob", siteAdmin: another);
+        var prove = async () => await _hq.Links.ProveAsync(Person("7", "ada.l"), await PasswordAsync(_hq, "ada"), staysAdmin);
+
+        if (allowed)
+        {
+            Assert.Equal("ada", (await prove()).Username);
+        }
+        else
+        {
+            Assert.Contains("only local site administrator", (await Assert.ThrowsAsync<VaultValidationException>(prove)).Message);
+            Assert.NotNull(await _hq.Local.TrySignInAsync("ada"));
+        }
+    }
+
+    [Fact]
+    public async Task The_list_of_the_refused_has_each_person_once_and_neither_grows_nor_lasts()
+    {
+        await RefusedAsync(_hq, "old", "old");
+        _clock.Advance(TimeSpan.FromDays(13));
+        await RefusedAsync(_hq, "7", "jane", "Jane");
+        _clock.Advance(TimeSpan.FromHours(12));
+        await RefusedAsync(_hq, "7", new string('x', 500), "Jane Smith");
+        var listed = await _hq.Links.GetRefusedAsync(Root);
+        Assert.Equal(["7", "old"], listed.Select(r => r.Subject));
+        Assert.Equal(("Jane Smith", 100), (listed[0].DisplayName, listed[0].Username.Length));
+
+        _clock.Advance(TimeSpan.FromHours(12)); // the first is 14 days old
+        Assert.Equal(["7"], (await _hq.Links.GetRefusedAsync(Root)).Select(r => r.Subject));
+
+        for (var i = 0; i < SignInLinkService.MaxRefusals + 5; i++)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            await RefusedAsync(_hq, $"many {i}", "x");
+        }
+        await using var db = _hq.Site.Db.CreateDbContext();
+        Assert.Equal(SignInLinkService.MaxRefusals, await db.RefusedSignIns.CountAsync());
+        Assert.Equal("many 104", (await _hq.Links.GetRefusedAsync(Root))[0].Subject);
+
+        await _hq.NameAsync("many 104", "somebody"); // in after all
+        Assert.Equal("many 103", (await _hq.Links.GetRefusedAsync(Root))[0].Subject);
+    }
+
+    // ---- adding group members ----
+
+    [Fact]
+    public async Task People_with_a_link_are_suggested_and_count_as_checked_for_the_person_who_was_meant()
+    {
+        var ada = await _hq.Local.SetUpAsync();
+        await _hq.ArriveAsync("1", "ann", "Ann 100% Smith");
+        await _hq.ArriveAsync("2", "bob", "Bob Baker");
+        await _hq.ArriveAsync("3", "gone", "Gone Smith");
+        await _hq.Links.RemoveAsync(ada, IdOf("3", "gone"));
+        var group = await _hq.Local.Groups.CreateGroupAsync(ada, "Ops", "");
+
+        async Task<string> FoundAsync(string term) =>
+            string.Join(' ', (await _hq.Local.Groups.SearchAccountsAsync(ada, group.Id, term)).Accounts.Select(a => a.Username));
+        Assert.Equal("ann", await FoundAsync("smith"));
+        Assert.Equal("ann", await FoundAsync("An"));
+        Assert.Equal("ann", await FoundAsync("100%"));
+        Assert.Equal("", await FoundAsync("A%S"));
+        Assert.Equal("ada", await FoundAsync("ada")); // local accounts as before
+
+        await _hq.Local.Groups.AddMemberAsync(ada, group.Id, "ANN", "typed", GroupRole.Member);
+        await using var db = _hq.Site.Db.CreateDbContext();
+        var member = await db.GroupMembers.SingleAsync(m => m.GroupId == group.Id && m.Username == "ann");
+        Assert.Equal((true, "Ann 100% Smith", IdOf("1", "ann")), (member.Verified, member.DisplayName, member.LinkId!.Value));
+    }
+
+    [Fact]
+    public async Task Nobody_is_added_whose_name_may_be_two_people()
+    {
+        await _hq.NameAsync("1", "ann");
+        await _branch.NameAsync("2", "ann");
+        await SyncAsync(_hq, _branch);
+        var group = await _hq.Site.Groups.CreateGroupAsync(Root, "Ops", "");
+
+        var refused = await Assert.ThrowsAsync<VaultValidationException>(
+            () => _hq.Site.Groups.AddMemberAsync(Root, group.Id, "ann", "", GroupRole.Member));
+
+        Assert.Contains("more than one person", refused.Message);
+        Assert.Empty((await _hq.Site.Groups.SearchAccountsAsync(Root, group.Id, "ann")).Accounts); // nor suggested
+    }
+
+    [Theory]
+    [InlineData(false)] // the clock of the site that added them is behind
+    [InlineData(true)]
+    public async Task A_membership_meant_for_a_link_counts_for_that_link_whatever_the_clocks_say(bool ahead)
+    {
+        await _hq.NameAsync("1", "ann");
+        var group = await _hq.Site.Groups.CreateGroupAsync(Root, "Ops", "");
+        await _hq.Site.Groups.AddMemberAsync(Root, group.Id, "ann", "", GroupRole.Member);
+        await _hq.EditAsync(async db => (await db.GroupMembers.SingleAsync(m => m.Username == "ann")).CreatedAtUtc += TimeSpan.FromDays(ahead ? 1 : -1));
+
+        Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
+        await SyncAsync(_hq, _branch);
+        Assert.Equal("ann", await _branch.NameAsync("1", "ann"));
+
+        await _hq.EditAsync(async db => (await db.GroupMembers.SingleAsync(m => m.Username == "ann")).LinkId = Guid.NewGuid()); // somebody else
+        Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "ann"));
     }
 }

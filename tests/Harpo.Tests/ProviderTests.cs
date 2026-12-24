@@ -196,6 +196,8 @@ public sealed class ProviderSite : IAsyncDisposable
         public Task<bool> RevokeAsync(string encryptedRefreshToken) => Real.RevokeAsync(encryptedRefreshToken);
     }
 
+    public FirstSignInService FirstTimes { get; }
+
     private ProviderSite(OidcOptions settings, bool localAccounts, ManualTime? time)
     {
         Settings = settings;
@@ -210,6 +212,10 @@ public sealed class ProviderSite : IAsyncDisposable
         builder.Services.AddSingleton(Local.SignIn).AddSingleton(Local.Sessions).AddSingleton(Local.SignInAudit).AddSingleton(Links);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
         ProviderSignIn.Add(builder.Services, settings);
+        // Not by registering the clock, which ASP.NET Core's handler would go by, too.
+        FirstTimes = new FirstSignInService(
+            Local.Site.Db, Local.Methods, settings, Links, Local.SignIn, Local.Sessions, Local.Codes, Local.Site.Time);
+        builder.Services.AddSingleton(FirstTimes);
         builder.Services.Configure<OpenIdConnectOptions>(ProviderSignIn.Scheme, o => o.BackchannelHttpHandler = Provider);
         _app = builder.Build();
         _app.UseAuthentication();
@@ -239,16 +245,25 @@ public sealed class ProviderSite : IAsyncDisposable
         Local.Site.Db, new NoPasswords(), Local.Methods, Options.Create(Local.Site.SessionOptions), Local.Site.Time, NullLogger<SessionService>.Instance,
         new ProviderClient(_app.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>(), settings, Local.Site.Crypto, NullLogger<ProviderClient>.Instance));
 
-    public void NewBrowser() => _browser = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() })
+    private CookieContainer _cookies = new();
+    private Uri BaseAddress => new(_app.Urls.Single().Replace("127.0.0.1", "localhost"));
+
+    public void NewBrowser() => _browser = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = _cookies = new CookieContainer() })
     {
-        BaseAddress = new Uri(_app.Urls.Single().Replace("127.0.0.1", "localhost")),
+        BaseAddress = BaseAddress,
     };
+
+    /// <summary>What tells the question at a first sign-in whose browser it is.</summary>
+    public Cookie? PendingCookie => _cookies.GetCookies(new Uri(BaseAddress, "/login/first")).SingleOrDefault(c => c.Name == ".harpo.first");
+    public string? PendingId => PendingCookie?.Value;
+    public string LastSetCookies { get; private set; } = "";
 
     /// <summary>Follows the address, at this site whatever port it says. Returns where it leads next.</summary>
     public async Task<Uri> GoAsync(string address)
     {
         using var response = await _browser.GetAsync(new Uri(address, UriKind.RelativeOrAbsolute) is { IsAbsoluteUri: true } uri ? uri.PathAndQuery : address);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        LastSetCookies = response.Headers.TryGetValues("Set-Cookie", out var set) ? string.Join('\n', set.Where(c => c.StartsWith(".harpo.first", StringComparison.Ordinal))) : "";
         return response.Headers.Location!;
     }
 
@@ -369,6 +384,10 @@ public class ProviderTests
     [InlineData("SubjectClaim", "Preferred_Username", "SubjectClaim must be an id")]
     [InlineData("SubjectClaim", "upn", "SubjectClaim must be an id")]
     [InlineData("SubjectClaim", "preferred_username", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "mail", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "emails", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/EmailAddress", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier", null)]
     [InlineData("SubjectClaim", "employee_id", null)]
     [InlineData("SubjectClaim", "sub", null)]
     [InlineData("RequiredClaims", "groups", "RequiredClaims is not a setting")]
@@ -397,6 +416,30 @@ public class ProviderTests
         (google.Authority, google.RequiredClaim, google.RequiredValue) = ("https://accounts.google.com", "hd", "contoso.example");
 
         Assert.Empty(google.Problems());
+    }
+
+    [Theory]
+    [InlineData("Auth:Oidc_RequiredClaim", "Auth:Oidc_RequiredClaim is not a setting")]
+    [InlineData("Auth:OidcAdminUsers", "Auth:OidcAdminUsers is not a setting")]
+    [InlineData("Auth:Oidc:RequiredClaim", "belong together")] // as it should be spelt, and then it counts
+    public void A_setting_that_misses_the_section_is_not_passed_over(string key, string expected) =>
+        Assert.Contains(OidcOptions.Read(Configuration(
+            ("Auth:Oidc:Authority", "https://sso.example"), ("Auth:Oidc:ClientId", "harpo"), ("Auth:Oidc:ClientSecret", "s"),
+            ("Auth:Oidc:PublicUrl", "https://harpo.example"), ("Auth:Oidc:UsernameClaim", "preferred_username"), (key, "groups"))).Problems(),
+            p => p.Contains(expected));
+
+    [Theory]
+    [InlineData("roles", "", "Site administrators: those whose claim 'roles' has 'Harpo.Admin'")]
+    [InlineData("roles", "Ann bob", "Site administrators: those whose claim 'roles' has 'Harpo.Admin'; ann, bob")]
+    [InlineData("", "ann", "Site administrators: ann")]
+    public async Task The_log_says_at_the_start_who_is_a_site_admin(string claim, string users, string expected)
+    {
+        var settings = ProviderSite.NewSettings();
+        (settings.AdminClaim, settings.AdminUsers) = (claim, users);
+
+        await using var site = await ProviderSite.StartAsync(settings);
+
+        Assert.Contains(expected, site.Log);
     }
 
     [Fact]
@@ -524,7 +567,7 @@ public class ProviderTests
             case "clash":
                 await site.SignInAsync(ann);
                 await site.Links.RemoveAsync(Root, SignInLink.IdFor(FakeProvider.Issuer, "1", "ann@contoso.example"));
-                await site.Links.KeepAsync(Root, SignInLink.IdFor(FakeProvider.Issuer, "1", "ann@contoso.example"));
+                await site.Links.KeepAsync(Root, SignInLink.IdFor(FakeProvider.Issuer, "1", "ann@contoso.example"), confirmed: true);
                 await using (var db = site.Local.Site.Db.CreateDbContext())
                 {
                     db.SignInLinks.Add(new SignInLink { Id = Guid.NewGuid(), Provider = FakeProvider.Issuer, Subject = "2", Username = "ann@contoso.example" });
@@ -1232,7 +1275,7 @@ public class ProviderTests
 
         Assert.NotNull(await site.Local.TrySignInAsync("emergency"));
         Assert.Null(await site.Local.TrySignInAsync("ann"));
-        Assert.Equal($"/login?Problem={ProviderProblem.NameInUse}", await NewcomerAsync("emergency"));
+        Assert.Equal("/login/first?ReturnUrl=%2Fgroups", await NewcomerAsync("emergency")); // may prove that it is theirs
 
         Task<string> NewcomerAsync(string name)
         {

@@ -10,6 +10,8 @@
 @inject GroupService Groups
 @inject AccountService Accounts
 @inject SecondFactorService Codes
+@inject SignInLinkService Links
+@inject SignInMethods Methods
 @inject AuditService Audit
 @inject SignInAudit SignIns
 @inject IconService Icons
@@ -30,6 +32,10 @@
         @if (Accounts.Enabled)
         {
             <a href="/admin#accounts">Accounts</a>
+        }
+        @if (_singleSignOn)
+        {
+            <a href="/admin#single-sign-on">Single sign-on</a>
         }
         <a href="/admin#one-time-codes">One-time codes</a>
         <a href="/admin#replication">Replication</a>
@@ -109,6 +115,11 @@
             }
             <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
         </section>
+    }
+
+    @if (_singleSignOn && _user is not null)
+    {
+        <SingleSignOnPanel User="_user" OnChanged="LoadAuditAsync" />
     }
 
     @if (_user is not null)
@@ -942,6 +953,7 @@
     }
     private Timer? _refreshTimer;
     private AccountsElsewhere? _elsewhere;
+    private bool _singleSignOn;
 
     private const int AuditPageSize = 50;
     private static readonly TimeSpan AuditFilterDebounce = TimeSpan.FromMilliseconds(250);
@@ -966,6 +978,7 @@
         _remindOfCodes = _user.LinkId is null && Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
         _groups = await Groups.GetMyGroupsAsync(_user);
         _elsewhere = await Accounts.GetElsewhereAsync(_user);
+        _singleSignOn = Methods.Provider || await Links.AnyAsync();
         _status = await Engine.GetStatusAsync();
         await LoadAuditAsync();
         await LoadDeletedGroupsAsync();
