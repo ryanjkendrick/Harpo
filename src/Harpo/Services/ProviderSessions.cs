@@ -13,6 +13,9 @@ public sealed record ProviderAnswer(
 /// <summary>Asks an OpenID Connect provider about the sessions it opened.</summary>
 public interface IProviderSessions
 {
+    /// <summary>Stands for the settings that say who may enter and as what. A session opened under others ends.</summary>
+    string SettingsStamp { get; }
+
     /// <summary>Whether the person with this link may stay. Trouble is reported as <see cref="DirectoryAccountStatus.Unavailable"/>, not thrown.</summary>
     Task<ProviderAnswer> RecheckAsync(SignInLink link, string encryptedRefreshToken);
 

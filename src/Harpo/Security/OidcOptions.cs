@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Harpo.Services;
 
 namespace Harpo.Security;
@@ -62,7 +64,18 @@ public sealed class OidcOptions
         && (uri.Host.EndsWith(".microsoftonline.com", StringComparison.OrdinalIgnoreCase)
             || uri.Host.EndsWith(".microsoftonline.us", StringComparison.OrdinalIgnoreCase)
             || uri.Host.EndsWith(".partner.microsoftonline.cn", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".ciamlogin.com", StringComparison.OrdinalIgnoreCase));
+            || uri.Host.EndsWith(".ciamlogin.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.ToLowerInvariant() is "sts.windows.net" or "login.windows.net" or "login.microsoft.com");
+
+    // For everybody with a Microsoft account. The last is the tenant that all personal ones belong to.
+    private static readonly string[] EntraForEverybody = ["", "common", "organizations", "consumers", "9188040d-6c67-4c5b-b112-36a304b66dad"];
+
+    // Claims that go to another person sooner or later, or that people change themselves.
+    private static readonly string[] NotPermanent =
+    [
+        "email", "email_verified", "preferred_username", "upn", "unique_name", "username", "user_name", "login", "name", "nickname",
+        "given_name", "family_name", "phone_number", "samaccountname", "onpremisessamaccountname", "groups", "roles",
+    ];
 
     // Anybody can have an account with these. Not a complete list, but the ones somebody may well try.
     private static readonly string[] OpenToEverybody =
@@ -71,11 +84,20 @@ public sealed class OidcOptions
     /// <summary>Reads the settings, without the slips that are easily made. Checks nothing: see <see cref="Problems"/>.</summary>
     public static OidcOptions Read(IConfiguration configuration)
     {
-        var options = configuration.GetSection(Section).Get<OidcOptions>() ?? new OidcOptions();
-        foreach (var text in typeof(OidcOptions).GetProperties().Where(p => p.PropertyType == typeof(string) && p.CanWrite))
+        var section = configuration.GetSection(Section);
+        var options = section.Get<OidcOptions>() ?? new OidcOptions();
+        var settings = typeof(OidcOptions).GetProperties().Where(p => p.PropertyType == typeof(string) && p.CanWrite).ToList();
+        foreach (var text in settings)
         {
             text.SetValue(options, ((string?)text.GetValue(options) ?? "").Trim());
         }
+        options._misread =
+        [
+            .. section.GetChildren().Where(s => !settings.Any(p => p.Name.Equals(s.Key, StringComparison.OrdinalIgnoreCase)))
+                .Select(s => $"{Section}:{s.Key} is not a setting. Check how it is spelt."),
+            .. section.GetChildren().Where(s => s.GetChildren().Any(c => !c.Key.Equals("File", StringComparison.OrdinalIgnoreCase)))
+                .Select(s => $"{Section}:{s.Key} must be a single value."),
+        ];
         const string Document = "/.well-known/openid-configuration";
         if (options.Authority.EndsWith(Document, StringComparison.OrdinalIgnoreCase))
         {
@@ -85,10 +107,21 @@ public sealed class OidcOptions
         return options;
     }
 
+    // Not passed over in silence: a RequiredClaim that is misspelt would let everybody in.
+    private IReadOnlyList<string> _misread = [];
+
+    /// <summary>
+    /// Stands for the settings that say who may enter, who they are and who is a site admin. After
+    /// a change everybody signs in again: not all can be asked about at the provider.
+    /// </summary>
+    public string SettingsStamp => _stamp ??= "sso " + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n',
+        Authority, ClientId, Subject, AdminClaim, AdminValue, string.Join(' ', AdminList), RequiredClaim, RequiredValue)))[..8]);
+    private string? _stamp;
+
     /// <summary>Everything that keeps this from working, each with what to do about it.</summary>
     public IReadOnlyList<string> Problems()
     {
-        var problems = new List<string>();
+        var problems = new List<string>(_misread);
         void Need(string value, string name, string what)
         {
             if (value.Length == 0)
@@ -118,13 +151,19 @@ public sealed class OidcOptions
         {
             problems.Add($"{Section}:RequiredClaim and {Section}:RequiredValue belong together: set both or neither.");
         }
+        if (NotPermanent.Contains(SubjectClaim.ToLowerInvariant())
+            || (SubjectClaim.Length > 0 && SubjectClaim == UsernameClaim && SubjectClaim is not ("sub" or "oid")))
+        {
+            problems.Add($"{Section}:SubjectClaim must be an id that the provider never changes and never gives to anybody else. "
+                + $"With '{SubjectClaim}', the next person to get it would get the first one's passwords. Leave it out unless you need another than {new OidcOptions { Authority = Authority }.Subject}.");
+        }
         if (!ScopeList.Contains("openid"))
         {
             problems.Add($"{Section}:Scopes must include openid.");
         }
         if (AuthorityUri is { } uri)
         {
-            if (IsEntra && uri.AbsolutePath.Split('/')[1].ToLowerInvariant() is "common" or "organizations" or "consumers" or "")
+            if (IsEntra && EntraForEverybody.Contains(uri.AbsolutePath.Split('/')[1].ToLowerInvariant()))
             {
                 problems.Add($"{Section}:Authority lets in people of every organization. Use the address with your own tenant id: "
                     + "https://login.microsoftonline.com/<tenant-id>/v2.0.");

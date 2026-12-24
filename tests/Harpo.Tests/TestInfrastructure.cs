@@ -231,8 +231,10 @@ public sealed class TestSite : IDisposable
     }
 
     /// <summary>Pulls everything this site is missing from <paramref name="source"/> (loops through HasMore batches).</summary>
-    public async Task PullFromAsync(TestSite source, bool viaJson = false)
+    /// <returns>Whether sessions have to be looked at now, as the background service does.</returns>
+    public async Task<bool> PullFromAsync(TestSite source, bool viaJson = false)
     {
+        var mayEndSessions = false;
         for (var round = 0; round < 100; round++)
         {
             var request = await Engine.BuildRequestAsync(source.SiteId);
@@ -246,10 +248,11 @@ public sealed class TestSite : IDisposable
             if (response.RowCount > 0)
             {
                 await Engine.ApplyAsync(response, source.SiteId);
+                mayEndSessions |= response.MayEndSessions;
             }
             if (!response.HasMore)
             {
-                return;
+                return mayEndSessions;
             }
         }
         throw new InvalidOperationException("Replication did not converge within 100 rounds.");

@@ -191,6 +191,7 @@ public sealed class ProviderSite : IAsyncDisposable
     private sealed class Later : IProviderSessions
     {
         public IProviderSessions Real { get; set; } = null!;
+        public string SettingsStamp => Real.SettingsStamp;
         public Task<ProviderAnswer> RecheckAsync(SignInLink link, string encryptedRefreshToken) => Real.RecheckAsync(link, encryptedRefreshToken);
         public Task<bool> RevokeAsync(string encryptedRefreshToken) => Real.RevokeAsync(encryptedRefreshToken);
     }
@@ -232,6 +233,11 @@ public sealed class ProviderSite : IAsyncDisposable
         site.NewBrowser();
         return site;
     }
+
+    /// <summary>The sessions as the site sees them after a restart with other settings.</summary>
+    public SessionService RestartedWith(OidcOptions settings) => new(
+        Local.Site.Db, new NoPasswords(), Local.Methods, Options.Create(Local.Site.SessionOptions), Local.Site.Time, NullLogger<SessionService>.Instance,
+        new ProviderClient(_app.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>(), settings, Local.Site.Crypto, NullLogger<ProviderClient>.Instance));
 
     public void NewBrowser() => _browser = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() })
     {
@@ -357,6 +363,17 @@ public class ProviderTests
     [InlineData("Authority", "https://login.microsoftonline.com/Organizations/v2.0", "your own tenant id")]
     [InlineData("Authority", "https://login.microsoftonline.com/consumers/v2.0", "your own tenant id")]
     [InlineData("Authority", "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0", null)]
+    [InlineData("Authority", "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0", "your own tenant id")] // consumers, by its id
+    [InlineData("Authority", "https://sts.windows.net/common/", "your own tenant id")]
+    [InlineData("SubjectClaim", "email", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "Preferred_Username", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "upn", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "preferred_username", "SubjectClaim must be an id")]
+    [InlineData("SubjectClaim", "employee_id", null)]
+    [InlineData("SubjectClaim", "sub", null)]
+    [InlineData("RequiredClaims", "groups", "RequiredClaims is not a setting")]
+    [InlineData("AdminUsers:0", "ann", "AdminUsers must be a single value")]
+    [InlineData("ClientSecret:File", "/run/secrets/x", null)]
     [InlineData("Authority", "https://accounts.google.com", "RequiredClaim")]
     [InlineData("Authority", "https://Accounts.Google.com/", "RequiredClaim")]
     public void What_is_wrong_with_the_settings_is_said_and_what_is_right_is_not(string name, string value, string? problem)
@@ -383,6 +400,17 @@ public class ProviderTests
     }
 
     [Fact]
+    public void The_claim_for_the_username_is_no_permanent_id()
+    {
+        var settings = ProviderSite.NewSettings();
+        settings.UsernameClaim = settings.SubjectClaim = "staff_code";
+        Assert.Contains("SubjectClaim must be an id", Assert.Single(settings.Problems()));
+
+        settings.UsernameClaim = settings.SubjectClaim = "sub"; // some providers send a name in it, which never changes
+        Assert.Empty(settings.Problems());
+    }
+
+    [Fact]
     public void Slips_in_the_settings_do_no_harm()
     {
         var read = OidcOptions.Read(Configuration(
@@ -399,6 +427,7 @@ public class ProviderTests
     [InlineData("https://contoso.ciamlogin.com/x/v2.0", "", "oid")]
     [InlineData("https://login.microsoftonline.com/x/v2.0", "employee_id", "employee_id")]
     [InlineData("https://login.microsoftonline.com.evil.example", "", "sub")]
+    [InlineData("https://sts.windows.net/x/", "", "oid")]
     [InlineData("https://sso.example", "", "sub")]
     public void Entra_people_go_by_the_id_that_is_the_same_for_every_application(string authority, string claim, string expected) =>
         Assert.Equal(expected, new OidcOptions { Authority = authority, SubjectClaim = claim }.Subject);
@@ -523,6 +552,7 @@ public class ProviderTests
         else
         {
             Assert.EndsWith($"; 1 at {FakeProvider.Issuer}", Assert.Single(refusals).Detail);
+            Assert.Contains($"Warning Nobody was signed in{(refusals[0].Target.Contains('@') ? " as ann@contoso.example" : "")}: {refusals[0].Detail}", site.Log);
             Assert.Equal(SignInAudit.UnknownAccount, refusals[0].Username);
         }
     }
@@ -787,12 +817,96 @@ public class ProviderTests
         var before = site.Provider.Requests;
 
         await site.SweepAsync(Due);
-        Assert.Equal(before + 1, site.Provider.Requests); // not five times ten seconds
+        Assert.Equal(before + SessionService.ProviderIsDownAfter, site.Provider.Requests); // not five times ten seconds
         Assert.Equal(5, (await site.SessionsAsync()).Count);
         site.Provider.Instead = null;
         await site.SweepAsync(TimeSpan.FromSeconds(30));
 
         Assert.All(await site.SessionsAsync(), s => Assert.Equal(site.Local.Site.Time.GetUtcNow().UtcDateTime, s.LastValidatedAtUtc));
+    }
+
+    [Fact]
+    public async Task Whoever_the_provider_never_answers_for_does_not_hold_up_the_others()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        var stuck = new List<string>();
+        for (var i = 1; i <= 12; i++)
+        {
+            await site.SignInAsync(new Someone($"{i}", $"person{i}"));
+            if (i is >= 2 and <= 6)
+            {
+                stuck.AddRange(site.Provider.RefreshTokens.Keys.Except(stuck).Where(t => site.Provider.RefreshTokens[t].Token["sub"].Equals($"{i}")));
+            }
+            site.NewBrowser();
+        }
+        Assert.Equal(5, stuck.Count);
+        site.Provider.Instead = request => request.RequestUri!.AbsolutePath == "/token"
+            && stuck.Any(request.Content!.ReadAsStringAsync().Result.Contains) ? throw new TaskCanceledException("no answer in time") : null;
+        site.Provider.RefreshTokens.Remove(site.Provider.RefreshTokens.Single(t => t.Value.Token["sub"].Equals("12")).Key); // disabled there
+
+        await site.SweepAsync(Due);
+        for (var i = 0; i < 4; i++)
+        {
+            await site.SweepAsync(TimeSpan.FromSeconds(30));
+        }
+        Assert.Equal(11, (await site.SessionsAsync()).Count);
+        Assert.Equal(("person12", EndedSessions.ProviderRefused), Assert.Single(site.Local.Sessions.TakeEnded()) is var refused ? (refused.Username, refused.Reason) : default);
+        stuck.RemoveRange(3, 2); // it answers for person5 and person6 again
+        for (var i = 0; i < 20; i++)
+        {
+            foreach (var session in await site.SessionsAsync())
+            {
+                await site.Local.Sessions.IsLiveAsync(session.Id); // busy
+            }
+            await site.SweepAsync(TimeSpan.FromMinutes(15));
+            await site.SweepAsync(TimeSpan.FromSeconds(30));
+            await site.SweepAsync(TimeSpan.FromSeconds(30));
+        }
+
+        Assert.Equal(["person1", "person10", "person11", "person5", "person6", "person7", "person8", "person9"], (await site.SessionsAsync()).Select(s => s.Username).Order(StringComparer.Ordinal));
+        Assert.All(site.Local.Sessions.TakeEnded(), e => Assert.Equal(EndedSessions.ProviderUnreachable, e.Reason));
+    }
+
+    [Fact]
+    public async Task A_few_people_the_provider_never_answers_for_do_not_make_it_look_down()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        for (var i = 1; i <= 12; i++)
+        {
+            await site.SignInAsync(new Someone($"{i}", $"person{i}"));
+            site.NewBrowser();
+        }
+        var asked = 0;
+        site.Provider.Instead = request => request.RequestUri!.AbsolutePath == "/token" && ++asked % 2 == 0 ? throw new TaskCanceledException("no answer in time") : null;
+
+        await site.SweepAsync(Due);
+
+        Assert.Equal(12, asked);
+    }
+
+    [Theory]
+    [InlineData("the same", false)]
+    [InlineData("name", false)]
+    [InlineData("admins", true)]
+    [InlineData("who may enter", true)]
+    public async Task Sessions_opened_under_other_settings_end_even_if_nobody_can_be_asked(string what, bool end)
+    {
+        var settings = ProviderSite.NewSettings();
+        settings.AdminUsers = "ann, bob";
+        await using var site = await ProviderSite.StartAsync(settings);
+        site.Provider.SendsRefreshTokens = false;
+        await site.SignInAsync(new Someone("1", "ann"));
+        var now = ProviderSite.NewSettings();
+        (now.AdminUsers, now.Name) = (what == "admins" ? "bob" : " Ann,bob ", what == "name" ? "Contoso" : "");
+        if (what == "who may enter")
+        {
+            (now.RequiredClaim, now.RequiredValue) = ("groups", "staff");
+        }
+
+        var ended = await site.RestartedWith(now).EndOutdatedAsync();
+
+        Assert.Equal(end ? 1 : 0, ended);
+        Assert.Equal(end ? "sso " : null, ended == 0 ? null : now.SettingsStamp[..4]);
     }
 
     [Theory]
@@ -917,6 +1031,111 @@ public class ProviderTests
 
         Assert.Equal("cat", Assert.Single(await site.SessionsAsync()).Username);
         Assert.Equal([("ann", EndedSessions.LinkRemoved), ("bob", EndedSessions.LinkBlocked)], site.Local.Sessions.TakeEnded().Select(e => (e.Username, e.Reason)).Order());
+    }
+
+    [Theory]
+    [InlineData("vault")]
+    [InlineData("checked membership")]
+    [InlineData("codes")]
+    public async Task Somebody_signed_in_does_not_see_what_a_sync_brings_of_another_person_with_the_name(string what)
+    {
+        using var directorySite = new LocalSite("ad", localAccounts: false, directory: new FakeDirectory()); // where no one has a link
+        var ann = TestSite.User("ann");
+        var root = TestSite.User("root", siteAdmin: true);
+        var group = await directorySite.Site.Groups.CreateGroupAsync(root, "Ops", "");
+        switch (what)
+        {
+            case "vault":
+                var vault = await directorySite.Site.Groups.EnsurePersonalVaultAsync(ann);
+                await directorySite.Site.Vault.CreateEntryAsync(ann, vault.Id, "bank", "", "", "", "", "of the other ann");
+                break;
+            default:
+                await using (var db = directorySite.Site.Db.CreateDbContext())
+                {
+                    if (what == "codes")
+                    {
+                        db.SecondFactors.Add(new SecondFactor { Id = Guid.NewGuid(), Username = "ann", EncryptedSecret = directorySite.Site.Crypto.Encrypt("x") });
+                    }
+                    else
+                    {
+                        db.GroupMembers.Add(new GroupMember { Id = Guid.NewGuid(), GroupId = group.Id, Username = "ann", AddedBy = "root", Verified = true, CreatedAtUtc = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) });
+                    }
+                    await db.SaveChangesAsync();
+                }
+                break;
+        }
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(new Someone("1", "ann"));
+        site.NewBrowser();
+        await site.SignInAsync(new Someone("2", "bob"));
+        var bob = (await site.SessionsAsync()).Single(s => s.Username == "bob").Id;
+        using var peer = new PeerSite(directorySite.Site);
+        var tracker = new Harpo.Replication.ReplicationStatusTracker();
+        using var service = new Harpo.Replication.ReplicationBackgroundService(site.Local.Site.Engine,
+            Options.Create(new Harpo.Replication.ReplicationOptions { Key = "k", IntervalSeconds = 3600, Peers = { new() { Name = "ad", Url = "http://ad" } } }),
+            tracker, peer, site.Local.Sessions, NullLogger<Harpo.Replication.ReplicationBackgroundService>.Instance);
+
+        await service.StartAsync(CancellationToken.None);
+        // Not by looking at the sessions: a test site has a single connection, which the service is using.
+        for (var deadline = DateTime.UtcNow.AddSeconds(30); tracker.All is [{ LastSuccessUtc: null, LastError: null }] or [] && DateTime.UtcNow < deadline;)
+        {
+            await Task.Delay(20);
+        }
+        await service.StopAsync(CancellationToken.None);
+        Assert.Null(Assert.Single(tracker.All).LastError);
+        Assert.NotNull(tracker.All[0].LastSuccessUtc);
+
+        Assert.Equal(bob, Assert.Single(await site.SessionsAsync()).Id);
+        Assert.Equal(("ann", EndedSessions.LinkBlocked), Assert.Single(site.Local.Sessions.TakeEnded()) is var ended ? (ended.Username, ended.Reason) : default);
+    }
+
+    [Fact]
+    public async Task What_the_site_knows_by_itself_does_not_wait_for_a_provider_that_is_slow()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(new Someone("1", "ann"));
+        var asked = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<ProviderAnswer>();
+        var slow = new SlowProvider(ProviderSite.NewSettings().SettingsStamp, asked, answer.Task);
+        var sessions = new SessionService(site.Local.Site.Db, new NoPasswords(), site.Local.Methods, Options.Create(site.Local.Site.SessionOptions),
+            site.Local.Site.Time, NullLogger<SessionService>.Instance, slow);
+        site.Local.Site.Time.Advance(Due);
+
+        var recheck = sessions.RevalidateDueAsync();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await using (var db = site.Local.Site.Db.CreateDbContext())
+        {
+            await db.SignInLinks.ExecuteDeleteAsync(); // as if a sync had brought that it is not good any more
+        }
+        Assert.Equal(1, await sessions.EndOutdatedAsync()); // while the other is still waiting
+
+        Assert.Empty(await site.SessionsAsync());
+        answer.SetResult(new ProviderAnswer(DirectoryAccountStatus.Active, EncryptedRefreshToken: "new"));
+        await recheck;
+        Assert.Empty(await site.SessionsAsync());
+    }
+
+    private sealed class SlowProvider(string stamp, TaskCompletionSource asked, Task<ProviderAnswer> answer) : IProviderSessions
+    {
+        public string SettingsStamp => stamp;
+        public Task<bool> RevokeAsync(string encryptedRefreshToken) => Task.FromResult(true);
+        public Task<ProviderAnswer> RecheckAsync(SignInLink link, string encryptedRefreshToken)
+        {
+            asked.TrySetResult();
+            return answer;
+        }
+    }
+
+    /// <summary>A site as the other one's replication sees it.</summary>
+    private sealed class PeerSite(TestSite site) : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => new(HttpStatusCode.OK)
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(
+                await site.Engine.BuildResponseAsync((await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Harpo.Replication.PullRequest>(request.Content!, cancellationToken))!)),
+        };
     }
 
     [Fact]

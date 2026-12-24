@@ -268,6 +268,8 @@ Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
   no longer a site admin, the session ends. If it does not answer, sessions carry on for
   `Auth__RevalidateGraceMinutes`. Harpo needs a refresh token for this. If the provider sends none, which is
   the rule with Google, a session ends `Auth__SessionHours` after signing in, however busy.
+- **Changing who may sign in, or who is a site admin,** in these settings signs everybody out
+  who came through the provider.
 - **Signing out** ends the session in Harpo, and the page that follows leads on to signing
   out of the provider.
 - **If the provider is down** nobody new gets in. An account kept in Harpo
@@ -762,7 +764,7 @@ record captures:
 | `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
 | `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
 | `login.blocked` | an account or a client address reaches its limit of failed sign-ins, or someone's one-time codes that of wrong ones; once per block, not per refused attempt |
-| `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
+| `session.ended` | Harpo ends someone's sessions by itself: the account was disabled in the directory, its site-admin role changed, the single sign-on settings changed, or it could not be re-checked before the grace period ran out — `directory unreachable`, or `not re-checked in time` if the directory was not seen to fail, as after Harpo itself was stopped (ordinary expiry is not recorded) |
 
 Each event stores who, when, what (denormalized names, so the trail outlives
 renames, deletions and purges — the audit trail itself is never purged), the
@@ -1201,7 +1203,7 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Auth__Oidc__ClientId` / `ClientSecret` | *(empty)* | What the provider gave Harpo. The secret is sent as `client_secret_post` |
 | `Auth__Oidc__PublicUrl` | *(empty)* | Where people open Harpo, `https` and without a path. The address to register is this plus `/signin-oidc` |
 | `Auth__Oidc__UsernameClaim` | *(empty)* | The claim that names a new person, such as `preferred_username` or `email` |
-| `Auth__Oidc__SubjectClaim` | `sub`, or `oid` for Entra ID | The claim with the permanent id. Changing it makes everybody a new person |
+| `Auth__Oidc__SubjectClaim` | `sub`, or `oid` for Entra ID | The claim with the permanent id, which the provider must never change or give to anybody else: whoever has it is that person, with their passwords. Harpo refuses an email address or a username. Changing the setting makes everybody a new person |
 | `Auth__Oidc__AdminClaim` / `AdminValue` | *(empty)* | Whoever has this value in this claim is a site admin |
 | `Auth__Oidc__AdminUsers` | *(empty)* | Site admins by username, separated by commas |
 | `Auth__Oidc__RequiredClaim` / `RequiredValue` | *(empty)* | Only those with this value in this claim may sign in |

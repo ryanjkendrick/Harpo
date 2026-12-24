@@ -1036,6 +1036,22 @@ public class OneTimeCodeTests : IDisposable
         Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameTaken), await AuditAsync(branch));
     }
 
+    [Fact]
+    public async Task Whoever_shares_a_username_with_somebody_from_single_sign_on_is_told_so()
+    {
+        var site = NewSite(directory: new FakeDirectory(), localAccounts: false);
+        await using (var db = site.Site.Db.CreateDbContext())
+        {
+            db.SignInLinks.Add(new SignInLink { Id = Guid.NewGuid(), Provider = "https://sso.example", Subject = "1", Username = "bob", LinkedAtUtc = _clock.GetUtcNow().UtcDateTime });
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await PasswordAsync(site, "bob", "bob");
+
+        Assert.Contains("Your username is also that of somebody who uses single sign-on", outcome.Error);
+        Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameLinked), await AuditAsync(site));
+    }
+
     [Theory]
     [InlineData("move")]
     [InlineData("remove")]

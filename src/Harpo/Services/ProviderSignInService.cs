@@ -86,7 +86,7 @@ public sealed class ProviderSignInService(
         try
         {
             return new(await signIn.SignInAsync(
-                new AuthResult(link.Username, displayName, provider.IsSiteAdmin(claims, link.Username), LinkId: link.LinkId, EncryptedRefreshToken: encryptedToken),
+                new AuthResult(link.Username, displayName, provider.IsSiteAdmin(claims, link.Username), provider.SettingsStamp, link.LinkId, encryptedToken),
                 "with single sign-on"));
         }
         catch (SessionRefusedException ex) // settled or removed in this very moment
@@ -97,7 +97,9 @@ public sealed class ProviderSignInService(
 
     private async Task<ProviderSignInOutcome> RefuseAsync(ProviderProblem problem, ProviderPerson person, string username, string reason)
     {
-        await audit.ProviderRefusedAsync(username, $"{reason}; {person.Subject} at {person.Provider}");
+        var detail = $"{reason}; {person.Subject} at {person.Provider}";
+        logger.LogWarning("Nobody was signed in{As}: {Detail}", username.Length > 0 ? $" as {username}" : "", detail.ReplaceLineEndings(" "));
+        await audit.ProviderRefusedAsync(username, detail);
         return new(null, problem);
     }
 }

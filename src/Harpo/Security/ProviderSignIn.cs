@@ -182,6 +182,9 @@ public sealed class ProviderStartupCheck(
     {
         logger.LogInformation("People sign in through {Authority}. The address to register there is {Callback}",
             provider.Authority, provider.PublicUrl + OidcOptions.CallbackPath);
+        logger.LogInformation("{Who} may sign in{Admins}",
+            provider.RequiredClaim.Length > 0 ? $"Those whose claim '{provider.RequiredClaim}' has '{provider.RequiredValue}'" : "Everybody the provider lets through to Harpo",
+            provider.AdminClaim.Length > 0 ? $", those whose claim '{provider.AdminClaim}' has '{provider.AdminValue}' as site administrators" : "");
         if (!provider.CanHaveAdmins && !methods.LocalAccounts)
         {
             logger.LogWarning("Nobody can be a site administrator. Set Auth:Oidc:AdminClaim and Auth:Oidc:AdminValue, or Auth:Oidc:AdminUsers.");

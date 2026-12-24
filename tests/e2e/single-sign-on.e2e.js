@@ -246,7 +246,8 @@ const setValue = (page, selector, value) => page.evaluate((sel, val) => {
         check("signing in says so", at(nobody) === "/login" && (await text(nobody)).includes("cannot be reached at the moment"), await text(nobody));
         await shot(nobody, "sso-provider-down");
 
-        const lines = compose("logs", "--no-log-prefix", "hq", "branch");
+        // One after the other: together, a line of one can come between two of the other.
+        const lines = ["hq", "branch"].map((site) => compose("logs", "--no-log-prefix", site)).join("\n");
         check("no token or secret is in a server log", !/eyJ[\w-]{10}|e2e-client-secret/.test(lines));
         check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
         const all = lines.split("\n");

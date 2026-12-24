@@ -44,12 +44,14 @@ public class SignInLinkTests : IDisposable
             Links = new SignInLinkService(Site.Db, Local.Sessions, Site.Audit, Local.Tracker, Options.Create(Local.Replication), clock);
         }
 
+        public SessionService ProviderSessions => Local.SessionsWith(new NoPasswords(), Local.Methods with { Provider = true });
+
         /// <summary>As at a site people sign in to through the provider.</summary>
         public async Task<UserContext> SignInAsync(string subject, string username)
         {
             var link = await ArriveAsync(subject, username);
             var result = new AuthResult(link.Username, link.Username, false, LinkId: link.LinkId);
-            var sessions = Local.SessionsWith(new NoPasswords(), Local.Methods with { Provider = true });
+            var sessions = ProviderSessions;
             return UserContext.FromPrincipal(HarpoClaims.CreatePrincipal(result, await sessions.CreateAsync(result)));
         }
 
@@ -903,6 +905,7 @@ public class SignInLinkTests : IDisposable
         string[] names = ["ann", "ann", "ann", "bob"], people = ["1", "2", "3"];
         var steps = new List<string>();
         var given = new HashSet<(string Person, string Name, string Other)>(); // by a site admin who could know of the other
+        var open = new List<(LinkSite Site, string Person, UserContext User)>(); // sessions nobody has ended
         var admins = new List<UserContext>();
         foreach (var site in sites)
         {
@@ -928,7 +931,10 @@ public class SignInLinkTests : IDisposable
                     break;
                 case < 12:
                     var from = sites[(i + random.Next(1, 3)) % 3];
-                    await site.Site.PullFromAsync(from.Site);
+                    if (await site.Site.PullFromAsync(from.Site))
+                    {
+                        await site.ProviderSessions.EndOutdatedAsync();
+                    }
                     steps.Add($"{site.Site.SiteId} pulls from {from.Site.SiteId}");
                     break;
                 case 12:
@@ -989,10 +995,32 @@ public class SignInLinkTests : IDisposable
                 Assert.True((await hq.DumpAsync()).SequenceEqual(await branch.DumpAsync()) && (await hq.DumpAsync()).SequenceEqual(await third.DumpAsync()), Log());
                 foreach (var visited in sites)
                 {
+                    await visited.ProviderSessions.EndOutdatedAsync();
                     foreach (var visitor in people)
                     {
                         await VisitAsync(visited, visitor, names[random.Next(names.Length)], store: false);
                     }
+                }
+            }
+
+            // Whoever signed in earlier, and has only left the page open.
+            foreach (var (at, who, user) in open.ToList())
+            {
+                if (await at.ProviderSessions.IsLiveAsync(user.SessionId, touch: false))
+                {
+                    await LookAsync(at, who, user.Username, "still ");
+                }
+                else
+                {
+                    open.Remove((at, who, user));
+                }
+            }
+
+            async Task LookAsync(LinkSite at, string who, string username, string how)
+            {
+                foreach (var secret in await SeesAsync(at, username))
+                {
+                    Assert.True(secret.StartsWith($"{who} ") || given.Contains((who, username, secret.Split(' ')[0])), $"{who} {how}sees '{secret}': {Log()}");
                 }
             }
 
@@ -1003,11 +1031,9 @@ public class SignInLinkTests : IDisposable
                 {
                     return;
                 }
+                open.Add((at, who, await at.SignInAsync(who, called)));
                 steps.Add($"{who} in at {at.Site.SiteId} as {outcome.Username}");
-                foreach (var secret in await SeesAsync(at, outcome.Username))
-                {
-                    Assert.True(secret.StartsWith($"{who} ") || given.Contains((who, outcome.Username, secret.Split(' ')[0])), $"{who} sees '{secret}': {Log()}");
-                }
+                await LookAsync(at, who, outcome.Username, "");
                 if (store)
                 {
                     await StoreAsync(at, outcome.Username, who);

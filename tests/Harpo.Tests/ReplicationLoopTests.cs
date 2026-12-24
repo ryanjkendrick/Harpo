@@ -54,6 +54,23 @@ public class ReplicationLoopTests
     }
 
     [Fact]
+    public void Every_kind_of_row_that_can_show_whose_a_name_is_leads_to_a_look_at_the_sessions()
+    {
+        string[] never = ["Entries", "Revisions", "Audits", "Icons"];
+        var kinds = typeof(PullResponse).GetProperties().Where(p => p.PropertyType.IsGenericType && p.Name != nameof(PullResponse.Streams)).ToList();
+        Assert.All(never, name => Assert.Contains(kinds, k => k.Name == name));
+        Assert.All(kinds, kind =>
+        {
+            var response = new PullResponse();
+            var rows = (System.Collections.IList)kind.GetValue(response)!;
+            rows.Add(Activator.CreateInstance(kind.PropertyType.GetGenericArguments()[0]));
+            Assert.Equal(1, response.RowCount);
+            Assert.Equal(!never.Contains(kind.Name), response.MayEndSessions);
+        });
+        Assert.False(new PullResponse().MayEndSessions);
+    }
+
+    [Fact]
     public async Task A_peer_that_never_answers_does_not_hold_up_the_others()
     {
         using var site = new TestSite("alpha");

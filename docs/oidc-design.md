@@ -61,8 +61,11 @@ button always leads to this address, because the browser has to come back to the
 `PublicUrl` isn't HTTPS (except on `localhost`), or if the provider is one that anybody can
 have an account with (Google) and there is no `RequiredClaim`. Entra ID's `common`,
 `organizations` and `consumers` addresses are refused outright: each of their tokens names a
-tenant of its own as the issuer, so they need checks that a team's own tenant doesn't. It only warns if the provider can't be reached
-just then, or if nobody can be a site admin.
+tenant of its own as the issuer, so they need checks that a team's own tenant doesn't. The same
+goes for a `SubjectClaim` that isn't permanent, such as an email address: the next person to get
+it would become the first. And a setting under `Auth__Oidc` that Harpo doesn't know stops it too,
+because a misspelt `RequiredClaim` would let everybody in. It only warns if the provider can't be
+reached just then, or if nobody can be a site admin.
 
 ## Who is who
 
@@ -122,6 +125,10 @@ another person. Otherwise they are blocked until a site admin settles it.
 | Two people were linked to one name | Both are blocked |
 | One person was linked to two names, having been renamed in between | They are blocked, and so is anybody else with one of the names |
 | Somebody was linked to a name that has a vault (even one a site admin has taken over or purged), one-time codes, a checked membership or an account (even a removed one) at the other site | They are blocked. The account or the AD user keeps what is theirs, but a local account that still exists is blocked too |
+
+Whoever is signed in at that moment is signed out as soon as the site has taken in what shows it,
+not only at their next sign-in. Whatever a sync brings but entries, revisions, icons and audit
+events leads to that check.
 
 For this to stay visible, the username is part of what identifies a link, and the personal
 vault of somebody from the provider is identified by their link. So the vaults of two people
@@ -192,6 +199,10 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 - **Only a clear refusal counts.** If the provider can't be reached, the 4 hours of grace
   apply as with AD. The same goes for a client secret that has expired, which happens with
   Entra ID: Harpo logs it as an error instead of signing everybody out at once.
+- **One person the provider doesn't answer for** doesn't hold up the others. Harpo takes the
+  provider to be down only after three in a row, and starts the next round with the others.
+- A session belongs to the settings that say who may enter and who is a site admin. If those
+  change, it ends at the restart, as not everybody can be asked about.
 - A few providers send no new token about the person when Harpo asks. If what they do send
   doesn't have the claims Harpo goes by, the last row applies.
 - A refresh token is not revoked while the person has another session at the site. Keycloak
@@ -263,6 +274,8 @@ The refresh token joins master key rotation.
 - If the provider's address changes, all links stop matching. A setting to carry them over can
   follow if someone needs it.
 - Someone disabled at Google may keep a session for up to `Auth__SessionHours`.
+- Where a refresh token works only once, and the provider's answer with the next one is lost on
+  the way, the session ends at the next check as if the provider had refused.
 - If the provider is down, nobody new gets in. A local account for emergencies
   (`Auth__LocalAccounts=true`) is the way around it, with one-time codes switched on.
 
@@ -283,7 +296,8 @@ Each is its own pull request into `develop`:
    the provider, and sessions already open under it end. Otherwise two people would share the
    vault that belongs to the link.
 3. **People who used Harpo before**, the Administration lists, and adding members. Settling a
-   clash by removing the local account shows what goes with the name first. A checked membership
+   clash by removing the local account shows what goes with the name first. So does removing a
+   link where the site also has another way in: whoever has that name in AD gets it. A checked membership
    records which link it was meant for.
 4. **With Active Directory.**
 5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
@@ -341,4 +355,5 @@ Agreed on 2026-12-24:
   (`offline_access` is needed for a refresh token)
 - Authelia: [claims](https://www.authelia.com/integration/openid-connect/openid-connect-1.0-claims/) and
   [clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/). Its
-  clients have to be set to `client_secret_post`, the only way the handler sends the secret
+  clients have to be set to `client_secret_post`, the only way the handler sends the secret. A
+  refresh token needs the `offline_access` scope, the `refresh_token` grant and the person's consent

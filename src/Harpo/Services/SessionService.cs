@@ -38,6 +38,8 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string RoleChanged = "admin role changed";
     /// <summary>The site no longer signs people in the way this session was opened.</summary>
     public const string MethodOff = "sign-in method switched off";
+    /// <summary>Who may enter, or who is a site admin, is decided by other settings than when they signed in.</summary>
+    public const string SettingsChanged = "single sign-on settings changed";
     /// <summary>Someone from the directory whose username is also a local account: two people, one vault.</summary>
     public const string NameTaken = "username belongs to a local account";
     public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
@@ -124,6 +126,13 @@ public sealed class SessionService
     private volatile bool _directoryFailing;
     private volatile bool _providerFailing;
 
+    /// <summary>After no answer about this many people in a row, the provider is taken to be down until the next sweep.</summary>
+    internal const int ProviderIsDownAfter = 3;
+
+    // Sessions the provider gave no answer about when last asked, and in which order. Only the one sweep uses these.
+    private readonly Dictionary<string, long> _unanswered = [];
+    private long _unansweredSoFar;
+
     private string GraceEndedReason(UserSession session) => session.LinkId is not null
         ? _providerFailing ? EndedSessions.ProviderUnreachable : EndedSessions.NotRechecked
         : _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
@@ -206,7 +215,8 @@ public sealed class SessionService
         var linked = (await db.LiveSignInLinks.Where(l => names.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct)).ToHashSet();
         var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), ct) : [];
         return sessions.Select(s => s.LinkId is { } link
-            ? !_methods.Provider ? EndedSessions.MethodOff : LinkReason(links[link])
+            ? !_methods.Provider ? EndedSessions.MethodOff
+                : LinkReason(links[link]) ?? (s.CredentialStamp != (_provider?.SettingsStamp ?? "") ? EndedSessions.SettingsChanged : null)
             : OutdatedReason(s, accounts[s.Username].FirstOrDefault(), linked.Contains(s.Username))).ToList();
     }
 
@@ -218,8 +228,8 @@ public sealed class SessionService
     };
 
     /// <summary>
-    /// For someone who signed in with a password. Every local account's session has a stamp
-    /// and no other session has. <paramref name="linked"/>: someone from a provider has the
+    /// For someone who signed in with a password. Every local account's session has a stamp,
+    /// and none of the directory's has. <paramref name="linked"/>: someone from a provider has the
     /// username. They may be two people, and would share a vault.
     /// </summary>
     private string? OutdatedReason(UserSession session, LocalAccount? account, bool linked)
@@ -548,8 +558,13 @@ public sealed class SessionService
     private async Task<int> RevalidateWithProviderAsync(List<UserSession> due, DateTime now, CancellationToken ct)
     {
         var ended = 0;
+        var unanswered = 0;
         // Those without a token first: they need no answer, and must not wait for a provider that is down.
-        foreach (var session in due.OrderBy(s => s.EncryptedRefreshToken.Length > 0))
+        // Then those that had no answer the longest ago, so that whoever the provider never answers for
+        // does not keep the others from being asked about.
+        var ids = due.Select(s => s.Id).ToHashSet();
+        _unanswered.Keys.Where(id => !ids.Contains(id)).ToList().ForEach(id => _unanswered.Remove(id));
+        foreach (var session in due.OrderBy(s => s.EncryptedRefreshToken.Length > 0).ThenBy(s => _unanswered.GetValueOrDefault(s.Id)))
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
             var link = await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == session.LinkId, ct);
@@ -586,7 +601,13 @@ public sealed class SessionService
                 NoteEnded(session.Username, reason, count);
                 _logger.LogWarning("Ended a session of {User}: {Reason}", session.Username, reason);
             }
-            if (answer.IsDown)
+            if (!answer.IsDown)
+            {
+                unanswered = 0;
+                continue;
+            }
+            _unanswered[session.Id] = ++_unansweredSoFar;
+            if (++unanswered == ProviderIsDownAfter)
             {
                 break; // the rest stay due; past the grace period PurgeExpiredAsync ends them
             }
@@ -652,22 +673,15 @@ public sealed class SessionMaintenanceService : BackgroundService
     {
         try
         {
-            using var timer = new PeriodicTimer(SessionService.SweepInterval, _time);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
-            {
-                try
+            // Two loops: what this site knows by itself must not wait for a directory or provider that is slow to answer.
+            await Task.WhenAll(
+                EverySweepAsync(() => _sessions.EndOutdatedAsync(stoppingToken), stoppingToken),
+                EverySweepAsync(async () =>
                 {
-                    await _sessions.EndOutdatedAsync(stoppingToken);
                     await _sessions.RevalidateDueAsync(stoppingToken);
                     await _sessions.PurgeExpiredAsync(stoppingToken);
-                    await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
                     await _sessions.RevokeEndedAsync(stoppingToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogError(ex, "Session maintenance sweep failed");
-                }
-            }
+                }, stoppingToken));
         }
         catch (OperationCanceledException)
         {
@@ -676,6 +690,23 @@ public sealed class SessionMaintenanceService : BackgroundService
         {
             // Whatever a sweep cut short by the shutdown, or an open page, ended since.
             await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
+        }
+    }
+
+    private async Task EverySweepAsync(Func<Task> work, CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(SessionService.SweepInterval, _time);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                await work();
+                await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Session maintenance sweep failed");
+            }
         }
     }
 }

@@ -24,6 +24,8 @@ public sealed class ProviderClient(
     private static readonly string[] Refusals =
         ["invalid_grant", "interaction_required", "login_required", "consent_required", "account_selection_required"];
 
+    public string SettingsStamp => provider.SettingsStamp;
+
     private OpenIdConnectOptions Options => handler.Get(ProviderSignIn.Scheme);
 
     public async Task<ProviderAnswer> RecheckAsync(SignInLink link, string encryptedRefreshToken)

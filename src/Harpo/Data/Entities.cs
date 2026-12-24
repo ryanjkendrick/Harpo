@@ -219,8 +219,10 @@ public class UserSession
     public DateTime LastSeenAtUtc { get; set; }
     /// <summary>
     /// For a local account, the version of its password this session was opened
-    /// with (origin site and sequence number); otherwise empty. A session with an
-    /// older one ends. Not a time: that would compare the clocks of two sites.
+    /// with (origin site and sequence number). A session with an older one ends. Not a
+    /// time: that would compare the clocks of two sites. For someone from an OpenID Connect
+    /// provider, which settings let them in; 0.10, which knows no such stamp, ends the session.
+    /// For someone from the directory empty.
     /// </summary>
     public string CredentialStamp { get; set; } = "";
     /// <summary>

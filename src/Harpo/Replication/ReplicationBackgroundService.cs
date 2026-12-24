@@ -111,7 +111,7 @@ public class ReplicationBackgroundService : BackgroundService
             if (response.RowCount > 0)
             {
                 await _engine.ApplyAsync(response, peer.Name, ct);
-                if (response.SignInLinks.Count + response.SignInLinkStates.Count + response.Accounts.Count > 0)
+                if (response.MayEndSessions)
                 {
                     // Not at the next sweep: until these end, two people may share what belongs to one username.
                     await _sessions.EndOutdatedAsync(ct);
