@@ -173,6 +173,16 @@ public sealed class ProviderSite : IAsyncDisposable
     public ProviderClient Client { get; }
     public string Log => string.Join('\n', _log.Lines);
 
+    /// <summary>For what is said in the background once the site has started, which nothing waits for.</summary>
+    public async Task SaysAsync(string expected)
+    {
+        for (var tries = 0; tries < 300 && !Log.Contains(expected); tries++)
+        {
+            await Task.Delay(50);
+        }
+        Assert.Contains(expected, Log);
+    }
+
     private readonly LogLines _log = new();
     private readonly WebApplication _app;
     private HttpClient _browser = null!;
@@ -442,7 +452,7 @@ public class ProviderTests
 
         await using var site = await ProviderSite.StartAsync(settings);
 
-        Assert.Contains(expected, site.Log);
+        await site.SaysAsync(expected);
     }
 
     [Fact]
@@ -679,7 +689,7 @@ public class ProviderTests
         Assert.Equal("/login?Problem=Unreachable", (await site.GoAsync(back)).ToString());
         await using var other = await ProviderSite.StartAsync(before: provider => provider.Instead = _ => throw new HttpRequestException("no connection"));
         Assert.Equal("/login?Problem=Unreachable", (await other.GoAsync("/login/provider")).ToString());
-        Assert.Contains("nobody can sign in through it for now", other.Log);
+        await other.SaysAsync("nobody can sign in through it for now");
     }
 
     [Fact]
