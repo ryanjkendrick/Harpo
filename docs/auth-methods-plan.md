@@ -1,6 +1,7 @@
 # Plan: more ways to sign in than Active Directory
 
-Status: agreed plan, written 2026-12-22 against 0.8.0. Nothing is built.
+Status: agreed plan, written 2026-12-22 against 0.8.0. Steps 1 and 2 are in 0.10.0. Step 3
+has a design of its own, [oidc-design.md](oidc-design.md), which goes where the two differ.
 
 ## Who this is for
 
@@ -63,7 +64,8 @@ change or be reused. They give each person a permanent id instead. Harpo will us
   vaults. Someone else who arrives with the same name is refused, and that is audited.
 - **A name that already exists in Harpo** is not linked automatically, because that
   would hand over its passwords. `LinkExistingAccounts=true` allows it while moving
-  from another method, and should be switched off afterwards.
+  from another method, and should be switched off afterwards. (Changed in the design: people
+  prove their old account with its password instead, or a site admin links them.)
 
 The links replicate, so that a name claimed at one site cannot be claimed by someone
 else at another. Until replication catches up, two sites could link the same name to
