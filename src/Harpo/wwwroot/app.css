@@ -235,6 +235,8 @@ input:focus, select:focus, textarea:focus {
 .alert-warning { background: #fdf1d7; color: #7a4d00; }
 .alert-ok { background: var(--ok-soft); color: var(--ok); }
 .alert-quiet { background: var(--bg); color: var(--muted); }
+.name-in-use ul, .name-belongings ul { margin: .35rem 0; padding-left: 1.1rem; }
+.name-in-use p, .name-belongings p { margin: 0; }
 .reset-history, .codes-removed-history { margin-bottom: 1rem; }
 .reset-history ul, .codes-removed-history ul { margin: .4rem 0 0; }
 
@@ -288,6 +290,10 @@ input:focus, select:focus, textarea:focus {
 .login-card p { margin: 0; }
 .login-or { text-align: center; color: var(--muted); font-size: .85rem; }
 .field-help { color: var(--muted); font-size: .8rem; }
+
+.first-time { max-width: 430px; }
+.first-time h1 { letter-spacing: 0; font-size: 1.4rem; }
+.new-here { border-top: 1px solid var(--border); padding-top: 1rem; }
 
 /* The warning goes once app.js has found the link's secret in the address. */
 .link-read .link-missing, .link-missing.link-known { display: none; }

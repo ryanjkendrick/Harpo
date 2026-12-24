@@ -163,7 +163,19 @@ internal static class ReplicatedTables
                 to.DecidedBy = from.DecidedBy;
                 to.DecidedAtUtc = from.DecidedAtUtc;
             }),
-            new ReplicatedTable<SignInProfile>(db => db.SignInProfiles, r => r.SignInProfiles, (from, to) => to.DisplayName = from.DisplayName),
+            new ReplicatedTable<SignInProfile>(db => db.SignInProfiles, r => r.SignInProfiles, (from, to) =>
+            {
+                to.DisplayName = from.DisplayName;
+                to.LastSignInUtc = from.LastSignInUtc;
+            }),
+            new ReplicatedTable<LinkNotice>(db => db.LinkNotices, r => r.LinkNotices, (from, to) =>
+            {
+                to.Username = from.Username;
+                to.Person = from.Person;
+                to.LinkedBy = from.LinkedBy;
+                to.LinkedAtUtc = from.LinkedAtUtc;
+                to.Seen = from.Seen;
+            }),
         ],
     };
 

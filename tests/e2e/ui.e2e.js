@@ -624,7 +624,7 @@ async function groupId(page) {
                 .find((s) => s.querySelector("h2")?.textContent === "Deleted groups")?.querySelectorAll(".group-card").length ?? 0,
         }));
         check("administration has jump links to every section",
-            admin.nav.length === 7 && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.sticky === "sticky"
+            admin.nav.length === (admin.nav.includes("single-sign-on") ? 8 : 7) && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.sticky === "sticky"
             && await page.evaluate((ids) => ids.every((i) => document.getElementById(i)), admin.nav), admin.nav.join(","));
         check("offline stat is spelled out", /^(Allowed offline copies · expire after \d+ days|Off offline copies)$/.test(admin.offline || ""), String(admin.offline));
         // Say which it should be with HARPO_DB_ENCRYPTED=true|false; otherwise either passes.

@@ -39,7 +39,7 @@ public sealed record AccountsElsewhere(IReadOnlyList<string> Usernames, IReadOnl
 /// The name already means something in Harpo: whoever gets an account of that name
 /// gets what belongs to it. Thrown until the caller confirms having seen that.
 /// </summary>
-public sealed class NameInUseException(string message) : Exception(message);
+public class NameInUseException(string message) : Exception(message);
 
 /// <summary>
 /// Local accounts: making them, the links people choose a password with, and what
@@ -286,16 +286,20 @@ public sealed class AccountService
     {
         await RequireAdminAsync(admin, ct);
         LocalAccount account;
+        bool another; // account of the same name
+        var linked = false;
         var belongs = "";
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
             account = await RequireAccountAsync(db, accountId, ct);
-            if (!account.Clashes)
+            another = await db.Accounts.AnyAsync(a => a.Id != accountId && !a.IsDeleted && a.Username == account.Account.Username, ct);
+            if (!another)
             {
+                linked = await db.LiveSignInLinks.AnyAsync(l => l.Username == account.Account.Username, ct);
                 // Beside a directory this hands the name over to it, which an admin must
                 // be able to do for their own account too: nobody else may be left.
-                if (account.State?.IsDisabled != true && !BesideDirectory)
+                if (account.State?.IsDisabled != true && !BesideDirectory && !linked)
                 {
                     throw new VaultValidationException("Disable the account first.");
                 }
@@ -303,20 +307,21 @@ public sealed class AccountService
                 if (belongs.Length > 0 && !confirmBelongings)
                 {
                     throw new NameInUseException(
-                        $"'{account.Account.Username}' still has {belongs}. That stays with the username: whoever signs in with it next, "
-                        + "through a directory or with a new account, gets it too.");
+                        $"'{account.Account.Username}' still has {belongs}. That stays with the username: " + (linked
+                            ? "somebody from single sign-on has it too, and gets all of that once you say, under Single sign-on, that the username is theirs."
+                            : "whoever signs in with it next, through a directory or with a new account, gets it too."));
                 }
             }
             await MarkRemovedAsync(db, account, ct);
             await db.SaveChangesAsync(ct);
         }
-        if (!account.Clashes)
+        if (!another)
         {
             await _sessions.EndAllForUserAsync(account.Account.Username, ct);
         }
         await _audit.RecordAsync(admin, AuditActions.AccountRemove, account.Account.Username,
             $"the one {account.Account.CreatedBy} made on {account.Account.CreatedAtUtc:yyyy-MM-dd HH:mm} UTC"
-            + (account.Clashes ? "; another has the same name"
+            + (another ? "; another has the same name"
                 : belongs.Length > 0 ? $"; {belongs} stayed with the username" : "; nothing belonged to it"));
     }
 
@@ -610,7 +615,7 @@ public sealed class AccountService
     }
 
     /// <summary>"3 group memberships and a personal vault with 12 passwords", or "".</summary>
-    private static async Task<string> WhatBelongsToAsync(HarpoDbContext db, string username, CancellationToken ct)
+    internal static async Task<string> WhatBelongsToAsync(HarpoDbContext db, string username, CancellationToken ct, bool codes = true)
     {
         var groups = await db.GroupMembers.CountAsync(m => !m.IsDeleted && m.Username == username
             // A deleted group can be restored, members and all; a purged one cannot.
@@ -626,11 +631,23 @@ public sealed class AccountService
             var entries = await db.PasswordEntries.CountAsync(e => !e.IsDeleted && vaults.Contains(e.GroupId), ct);
             parts.Add($"a personal vault with {(entries == 1 ? "1 password" : $"{entries} passwords")}");
         }
-        if (await SecondFactorService.FindAsync(db, username, ct) is not null)
+        if (codes && await SecondFactorService.FindAsync(db, username, ct) is not null)
         {
             parts.Add("one-time codes for signing in");
         }
         return parts.Count < 3 ? string.Join(" and ", parts) : $"{parts[0]}, {parts[1]} and {parts[2]}";
+    }
+
+    /// <summary>Which things <see cref="WhatBelongsToAsync"/> counts, and which accounts have the name: the same number may be others.</summary>
+    internal static async Task<List<Guid>> IdsBehindAsync(HarpoDbContext db, string username, CancellationToken ct)
+    {
+        var vaults = db.Groups.Where(g => !g.IsDeleted && g.OwnerUsername == username).Select(g => g.Id);
+        return await db.Accounts.Where(a => !a.IsDeleted && a.Username == username).Select(a => a.Id)
+            .Concat(db.GroupMembers.Where(m => !m.IsDeleted && m.Username == username
+                && db.Groups.Any(g => g.Id == m.GroupId && !g.IsPurged && g.OwnerUsername == "")).Select(m => m.GroupId))
+            .Concat(vaults)
+            .Concat(db.PasswordEntries.Where(e => !e.IsDeleted && vaults.Contains(e.GroupId)).Select(e => e.Id))
+            .ToListAsync(ct);
     }
 
     private async Task SetPasswordAsync(HarpoDbContext db, Guid accountId, string stored, string setBy, CancellationToken ct)
@@ -659,7 +676,8 @@ public sealed class AccountService
         (row.IsDisabled, row.ChangedBy) = (disabled, by);
     }
 
-    private static async Task MarkRemovedAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct)
+    /// <summary>The caller saves.</summary>
+    internal static async Task MarkRemovedAsync(HarpoDbContext db, LocalAccount account, CancellationToken ct)
     {
         account.Account.IsDeleted = true;
         if (account.Password is { } password)

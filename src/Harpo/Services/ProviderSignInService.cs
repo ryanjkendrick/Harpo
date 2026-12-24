@@ -30,7 +30,8 @@ public enum ProviderProblem
     Failed,
 }
 
-public sealed record ProviderSignInOutcome(ClaimsPrincipal? Principal, ProviderProblem Problem = ProviderProblem.None);
+/// <param name="Pending">There is a question first: the id for <see cref="FirstSignInService"/>.</param>
+public sealed record ProviderSignInOutcome(ClaimsPrincipal? Principal, ProviderProblem Problem = ProviderProblem.None, string? Pending = null);
 
 /// <summary>
 /// The steps after a provider has vouched for somebody: whether they may enter, who they
@@ -38,16 +39,20 @@ public sealed record ProviderSignInOutcome(ClaimsPrincipal? Principal, ProviderP
 /// as that is the provider's part. Whoever calls this has checked the token.
 /// </summary>
 public sealed class ProviderSignInService(
-    OidcOptions provider, SignInLinkService links, SignInService signIn, SessionService sessions, SignInAudit audit,
+    OidcOptions provider, SignInLinkService links, FirstSignInService firstSignIns, SignInService signIn, SessionService sessions, SignInAudit audit,
     CryptoService crypto, ILogger<ProviderSignInService> logger)
 {
+    /// <summary>For the person, on the sign-in page and at the question.</summary>
+    public const string OlderSiteText = "New people cannot sign in just now, as another Harpo site has to be upgraded or reached first. Ask a site administrator.",
+        ClashText = "Your username may also be that of another person. Ask a site administrator to resolve this.";
+
     public async Task<ProviderSignInOutcome> SignInAsync(string issuer, ProviderClaims claims, string? refreshToken)
     {
         var token = string.IsNullOrEmpty(refreshToken) ? "" : crypto.Encrypt(refreshToken);
         var outcome = await TryAsync(issuer, claims, token);
-        if (outcome.Principal is null)
+        if (outcome is { Principal: null, Pending: null })
         {
-            sessions.Discard(token);
+            sessions.Discard(token, person: provider.PersonOf(issuer, claims));
         }
         return outcome;
     }
@@ -64,20 +69,37 @@ public sealed class ProviderSignInService(
         {
             return await RefuseAsync(ProviderProblem.NotAllowed, person, "", $"{provider.RequiredClaim} is not {provider.RequiredValue}");
         }
-        var link = await links.ResolveAsync(person);
+        var ask = await firstSignIns.CanAskAsync();
+        var link = await links.ResolveAsync(person, make: !ask);
+        if (ask && (link.IsNew || link.Refusal is LinkRefusal.NameInUse or LinkRefusal.BadName))
+        {
+            if (await links.GetBlockingSitesAsync() is { Count: > 0 } sites)
+            {
+                link = link with { Refusal = LinkRefusal.OlderSite, Sites = sites }; // no use in asking
+            }
+            else
+            {
+                if (link.Refusal != LinkRefusal.None)
+                {
+                    // Listed already: they may have lost the old password, too.
+                    await RefuseAsync(ProviderProblem.NameInUse, person, link.Refusal == LinkRefusal.BadName ? "" : link.Username, ReasonOf(link, claims));
+                }
+                return new(null, Pending: firstSignIns.Begin(person, claims, encryptedToken));
+            }
+        }
         switch (link.Refusal)
         {
             case LinkRefusal.BadName when provider.IsUnverified(claims):
-                return await RefuseAsync(ProviderProblem.Unverified, person, "", "the provider says that their address is not verified");
+                return await RefuseAsync(ProviderProblem.Unverified, person, "", ReasonOf(link, claims));
             case LinkRefusal.BadName when !claims.Has(provider.UsernameClaim):
                 logger.LogError("{Provider} sent no claim '{Claim}', so somebody new has no username. See Auth:Oidc:UsernameClaim and Scopes.", issuer, provider.UsernameClaim);
                 return new(null, ProviderProblem.Incomplete);
             case LinkRefusal.BadName:
-                return await RefuseAsync(ProviderProblem.BadName, person, "", $"{provider.UsernameClaim} has characters that no username here can have");
+                return await RefuseAsync(ProviderProblem.BadName, person, "", ReasonOf(link, claims));
             case LinkRefusal.NameInUse:
-                return await RefuseAsync(ProviderProblem.NameInUse, person, link.Username, "the username belongs to somebody");
+                return await RefuseAsync(ProviderProblem.NameInUse, person, link.Username, ReasonOf(link, claims));
             case LinkRefusal.Clash:
-                return await RefuseAsync(ProviderProblem.Clash, person, link.Username, "the username may be somebody else's, too");
+                return await RefuseAsync(ProviderProblem.Clash, person, link.Username, ReasonOf(link, claims));
             case LinkRefusal.OlderSite:
                 return await RefuseAsync(ProviderProblem.OlderSite, person, link.Username,
                     $"no new people until these sites run 0.11 or have synced: {string.Join(", ", link.Sites!.Select(s => s.Name))}");
@@ -95,11 +117,26 @@ public sealed class ProviderSignInService(
         }
     }
 
+    private string ReasonOf(LinkOutcome link, ProviderClaims claims) => link.Refusal switch
+    {
+        LinkRefusal.NameInUse => "the username belongs to somebody",
+        LinkRefusal.Clash => "the username may be somebody else's, too",
+        _ => provider.IsUnverified(claims) ? "the provider says that their address is not verified"
+            : !claims.Has(provider.UsernameClaim) ? $"the provider sent no {provider.UsernameClaim}"
+            : $"{provider.UsernameClaim} has characters that no username here can have",
+    };
+
     private async Task<ProviderSignInOutcome> RefuseAsync(ProviderProblem problem, ProviderPerson person, string username, string reason)
     {
         var detail = $"{reason}; {person.Subject} at {person.Provider}";
         logger.LogWarning("Nobody was signed in{As}: {Detail}", username.Length > 0 ? $" as {username}" : "", detail.ReplaceLineEndings(" "));
         await audit.ProviderRefusedAsync(username, detail);
+        if (problem is ProviderProblem.NameInUse or ProviderProblem.BadName or ProviderProblem.Unverified)
+        {
+            // Not those who may not enter, whom no link would help: there could be any number of them.
+            // Nor a clash: they have a link, and are in the list of people.
+            await links.NoteRefusedAsync(person, reason);
+        }
         return new(null, problem);
     }
 }

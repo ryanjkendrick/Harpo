@@ -1,0 +1,204 @@
+@page "/login/first"
+@attribute [AllowAnonymous]
+@layout Harpo.Components.Layout.AuthLayout
+@inject OidcOptions Provider
+@inject SignInMethods Methods
+@inject IServiceProvider Services
+@inject NavigationManager Navigation
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+
+<PageTitle>Have you used Harpo before? · Harpo</PageTitle>
+
+@* A first sign-in through the provider, where some still have an account from before. The provider has
+   said who this is, and a cookie says whose browser it is; there is no session until this is answered. *@
+<div class="login-card first-time">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>@(_first?.Proven is not null ? "Enter your code" : "Have you used Harpo before?")</h1>
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-error" role="alert">@_error</div>
+    }
+    @if (_first is null or { Problem: not null })
+    {
+        @if (_error is null)
+        {
+            <div class="alert alert-error" role="alert">@(_first?.Problem ?? "That took too long, or is already done. Sign in again.")</div>
+        }
+        <a class="btn btn-primary btn-block" href="/login">Back to sign-in</a>
+        @* Never shown: a form sent too late needs one of its name here, or the answer is a bare error page. *@
+        <form method="post" hidden @onsubmit="ProveAsync" @formname="before"></form>
+        <form method="post" hidden @onsubmit="CodeAsync" @formname="before-code"></form>
+        <form method="post" hidden @onsubmit="NewAsync" @formname="new-here"></form>
+    }
+    else if (_first.Proven is { } proven)
+    {
+        <EditForm Model="Code" OnValidSubmit="CodeAsync" FormName="before-code">
+            <label class="field">
+                <span class="field-label">Code</span>
+                <InputText @bind-Value="Code!.Code" autocomplete="one-time-code" autofocus required spellcheck="false" autocapitalize="characters" />
+                <span class="field-help">The six digits your authenticator app shows for <span class="mono">@proven</span> in Harpo, or a recovery code.</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-block">Continue</button>
+        </EditForm>
+        <p class="login-hint"><a href="@Here("again=true")">Use another username</a></p>
+    }
+    else
+    {
+        <p class="muted small">
+            According to @Provider.DisplayName, you are <strong>@_first.Name</strong>. This is your first time here that way.
+        </p>
+        <EditForm Model="Before" OnValidSubmit="ProveAsync" FormName="before">
+            <p>
+                <strong>Yes:</strong> give the username and password you had, and you keep your passwords and groups. After that you
+                sign in with @Provider.DisplayName only. The old password stops working, at every site.
+            </p>
+            <label class="field">
+                <span class="field-label">Old username</span>
+                <InputText @bind-Value="Before!.Username" autocomplete="username" required placeholder="e.g. jsmith" />
+            </label>
+            <label class="field">
+                <span class="field-label">Old password</span>
+                <InputText type="password" @bind-Value="Before!.Password" autocomplete="current-password" required />
+            </label>
+            <button type="submit" class="btn btn-primary btn-block">Continue as before</button>
+        </EditForm>
+        @if (_first.NewUsername is { } fresh)
+        {
+            <EditForm Model="Empty" OnSubmit="NewAsync" FormName="new-here" class="new-here">
+                <p><strong>No:</strong> you start with an empty personal vault, as <span class="mono">@fresh</span>.</p>
+                <button type="submit" class="btn btn-ghost btn-block">I am new here</button>
+            </EditForm>
+        }
+        else
+        {
+            <p class="login-hint name-taken">
+                @if (_first.Taken is { } taken)
+                {
+                    <text>The username <span class="mono">@taken</span> already belongs to somebody in Harpo.</text>
+                }
+                else
+                {
+                    <text>Harpo cannot use the name that @Provider.DisplayName gives you as a username.</text>
+                }
+                If you are new, or no longer have your old password, ask a site administrator, who finds you on the Administration page.
+            </p>
+            <form method="post" hidden @onsubmit="NewAsync" @formname="new-here"></form>
+        }
+        <form method="post" hidden @onsubmit="CodeAsync" @formname="before-code"></form>
+    }
+</div>
+
+@code {
+    private const string CookieName = ".harpo.first";
+    private static readonly object Empty = new();
+
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromForm(FormName = "before")]
+    private BeforeModel? Before { get; set; }
+
+    [SupplyParameterFromForm(FormName = "before-code")]
+    private CodeModel? Code { get; set; }
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    [SupplyParameterFromQuery]
+    private bool Again { get; set; }
+
+    private FirstSignIn? _first;
+    private string? _error;
+
+    // There is one only where people sign in with a provider.
+    private FirstSignInService? Service => Methods.Provider ? Services.GetRequiredService<FirstSignInService>() : null;
+
+    /// <summary>
+    /// Lets this browser, and no other, answer the question. Lax, unlike the cookie between a password
+    /// and a code: the browser comes here straight from the provider, and would leave a strict one out.
+    /// </summary>
+    internal static void Remember(HttpContext http, string pending) => http.Response.Cookies.Append(CookieName, pending, Options(http));
+
+    private static CookieOptions Options(HttpContext http) => new()
+    {
+        HttpOnly = true, SameSite = SameSiteMode.Lax, Secure = http.Request.IsHttps, Path = "/login",
+        IsEssential = true, // gone with the browser, like a session: the server knows when it is over
+    };
+
+    private string? PendingId => HttpContext?.Request.Cookies[CookieName];
+
+    private string Here(string query) => "/login/first?" + (string.IsNullOrEmpty(ReturnUrl) ? query : $"ReturnUrl={Uri.EscapeDataString(ReturnUrl)}&{query}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        Before ??= new BeforeModel();
+        Code ??= new CodeModel();
+        if (HttpContext is not { } http)
+        {
+            return;
+        }
+        if (Service is not { } service)
+        {
+            Navigation.NavigateTo("/login");
+            return;
+        }
+        if (HttpMethods.IsGet(http.Request.Method))
+        {
+            if (http.User.Identity?.IsAuthenticated == true)
+            {
+                Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+                return;
+            }
+            if (Again)
+            {
+                service.Restart(PendingId);
+            }
+        }
+        _first = await service.FindAsync(PendingId);
+    }
+
+    private Task ProveAsync() => AnswerAsync((service, http) => service.ProveAsync(
+        PendingId, Before!.Username, Before.Password, http.Connection.RemoteIpAddress, http.RequestAborted));
+
+    private Task CodeAsync() => AnswerAsync((service, http) => service.CodeAsync(
+        PendingId, Code!.Code, http.Connection.RemoteIpAddress, http.RequestAborted));
+
+    private Task NewAsync() => AnswerAsync((service, _) => service.NewAsync(PendingId));
+
+    private async Task AnswerAsync(Func<FirstSignInService, HttpContext, Task<FirstSignInOutcome>> answer)
+    {
+        if (HttpContext is not { } http || Service is not { } service)
+        {
+            return; // Only reachable during static server-side rendering.
+        }
+        var outcome = await answer(service, http);
+        if (outcome.Principal is { } principal)
+        {
+            await http.SignInAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
+            http.Response.Cookies.Delete(CookieName, Options(http));
+            Navigation.NavigateTo(Login.SafeReturnUrl(ReturnUrl));
+            return;
+        }
+        _error = outcome.Problem;
+        _first = await service.FindAsync(PendingId);
+        Before!.Password = ""; // nothing secret is sent back
+        Code = new CodeModel();
+    }
+
+    public sealed class BeforeModel
+    {
+        public string Username { get; set; } = "";
+        public string Password { get; set; } = "";
+    }
+
+    public sealed class CodeModel
+    {
+        public string Code { get; set; } = "";
+    }
+}

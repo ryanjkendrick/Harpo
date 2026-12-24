@@ -94,6 +94,12 @@ public class GroupMember : IReplicatedRow
     /// that says nothing about any of them.
     /// </summary>
     public bool? Verified { get; set; }
+    /// <summary>
+    /// For someone from an OpenID Connect provider, the link (<see cref="SignInLink"/>) of the person
+    /// who was meant. Null: anybody else, or not known, as on a row from before 0.11 or through a peer
+    /// from before. It says whom the username stood for, and gives no access by itself.
+    /// </summary>
+    public Guid? LinkId { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

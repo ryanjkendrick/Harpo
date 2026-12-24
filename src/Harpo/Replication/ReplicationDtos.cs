@@ -44,6 +44,7 @@ public sealed class PullResponse
     public List<SignInLink> SignInLinks { get; set; } = new();
     public List<SignInLinkState> SignInLinkStates { get; set; } = new();
     public List<SignInProfile> SignInProfiles { get; set; } = new();
+    public List<LinkNotice> LinkNotices { get; set; } = new();
     /// <summary>False from a site on a version without accounts, which does not send the field.</summary>
     public bool KnowsAccounts { get; set; }
     /// <summary>The later streams of tables the responding site's version has.</summary>

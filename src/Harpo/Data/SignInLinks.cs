@@ -64,11 +64,58 @@ public class SignInProfile : IReplicatedRow
 {
     public Guid Id { get; set; }
     public string DisplayName { get; set; } = "";
+    /// <summary>
+    /// When they last signed in, at whichever site, within a day: written again only once it is a
+    /// day old, as every write goes to every site. Null if a site admin made the link and they have yet to.
+    /// </summary>
+    public DateTime? LastSignInUtc { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
     public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// A site admin gave a username that already meant something to someone from a provider. Shown
+/// to whoever signs in with it, as an admin could give a vault to themselves this way.
+/// </summary>
+public class LinkNotice : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public string Username { get; set; } = "";
+    /// <summary>Who got it, as the provider knows them: their id there and its address.</summary>
+    public string Person { get; set; } = "";
+    public string LinkedBy { get; set; } = "";
+    public DateTime LinkedAtUtc { get; set; }
+    /// <summary>Whether somebody signed in with the username has said they have read it.</summary>
+    public bool Seen { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// Someone a provider vouched for who got no username here, so that a site admin can link them
+/// (<see cref="Services.SignInLinkService.LinkAsync"/>). One row for each person, on this site
+/// only, and not for long.
+/// </summary>
+public class RefusedSignIn
+{
+    /// <summary>Derived from the provider and the permanent id there.</summary>
+    public Guid Id { get; set; }
+    public string Provider { get; set; } = "";
+    public string Subject { get; set; } = "";
+    /// <summary>What the provider calls them, which may be no username Harpo takes; "" if it does not say.</summary>
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    /// <summary>For a site admin to read.</summary>
+    public string Reason { get; set; } = "";
+    public DateTime LastAtUtc { get; set; }
+
+    public static Guid IdFor(string provider, string subject) => DeterministicGuid.For("refused-sign-in", provider, subject);
 }
 
 /// <summary>

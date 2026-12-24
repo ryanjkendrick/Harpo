@@ -25,6 +25,7 @@ public static class ProviderSignIn
         services.AddSingleton<ProviderClient>();
         services.AddSingleton<IProviderSessions>(sp => sp.GetRequiredService<ProviderClient>());
         services.AddSingleton<ProviderSignInService>();
+        services.AddSingleton<FirstSignInService>();
         services.AddHostedService<ProviderStartupCheck>();
         services.AddAuthentication().AddOpenIdConnect(Scheme, options => Configure(options, provider));
     }
@@ -96,6 +97,11 @@ public static class ProviderSignIn
                     // Only this principal goes into the cookie: no claim and no token of the provider's.
                     await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties { IsPersistent = false });
                     http.Response.Redirect(Login.SafeReturnUrl(context.ReturnUri));
+                }
+                else if (outcome.Pending is { } pending)
+                {
+                    Components.Pages.FirstTime.Remember(http, pending);
+                    http.Response.Redirect("/login/first" + (Login.SafeReturnUrl(context.ReturnUri) is var target && target == "/" ? "" : $"?ReturnUrl={Uri.EscapeDataString(target)}"));
                 }
                 else
                 {
@@ -182,9 +188,14 @@ public sealed class ProviderStartupCheck(
     {
         logger.LogInformation("People sign in through {Authority}. The address to register there is {Callback}",
             provider.Authority, provider.PublicUrl + OidcOptions.CallbackPath);
-        logger.LogInformation("{Who} may sign in{Admins}",
+        string[] admins =
+        [
+            .. provider.AdminClaim.Length > 0 ? new[] { $"those whose claim '{provider.AdminClaim}' has '{provider.AdminValue}'" } : [],
+            .. provider.AdminList.Count > 0 ? new[] { string.Join(", ", provider.AdminList) } : [],
+        ];
+        logger.LogInformation("{Who} may sign in. Site administrators: {Admins}",
             provider.RequiredClaim.Length > 0 ? $"Those whose claim '{provider.RequiredClaim}' has '{provider.RequiredValue}'" : "Everybody the provider lets through to Harpo",
-            provider.AdminClaim.Length > 0 ? $", those whose claim '{provider.AdminClaim}' has '{provider.AdminValue}' as site administrators" : "");
+            admins.Length > 0 ? string.Join("; ", admins) : "none from the provider");
         if (!provider.CanHaveAdmins && !methods.LocalAccounts)
         {
             logger.LogWarning("Nobody can be a site administrator. Set Auth:Oidc:AdminClaim and Auth:Oidc:AdminValue, or Auth:Oidc:AdminUsers.");

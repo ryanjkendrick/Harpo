@@ -447,6 +447,7 @@ public class ReplicationEngine
                 // A peer older than member verification sends no field, which
                 // reads as null ("not known"), and is copied as such.
                 local.Verified = incoming.Verified;
+                local.LinkId = incoming.LinkId;
                 CopyStamps(incoming, local);
                 accepted++;
             }

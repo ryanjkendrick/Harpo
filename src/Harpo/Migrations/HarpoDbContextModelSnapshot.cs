@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224124008_AddProviderSessions";
+    public override string LastMigrationId => "20261224172123_AddFirstSignIns";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -442,6 +442,9 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
 
+                b.Property<Guid?>("LinkId")
+                    .HasColumnType("TEXT");
+
                 b.Property<long>("OriginSeq")
                     .HasColumnType("INTEGER");
 
@@ -472,6 +475,52 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("GroupMembers");
+            });
+
+        modelBuilder.Entity("Harpo.Data.LinkNotice", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("LinkedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("LinkedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Person")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Seen")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("LinkNotices");
             });
 
         modelBuilder.Entity("Harpo.Data.PasswordEntry", b =>
@@ -641,6 +690,42 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("RecoveryCodeSets");
             });
 
+        modelBuilder.Entity("Harpo.Data.RefusedSignIn", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("LastAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LastAtUtc");
+
+                b.ToTable("RefusedSignIns");
+            });
+
         modelBuilder.Entity("Harpo.Data.SecondFactor", b =>
             {
                 b.Property<Guid>("Id")
@@ -778,6 +863,9 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
+
+                b.Property<DateTime?>("LastSignInUtc")
+                    .HasColumnType("TEXT");
 
                 b.Property<long>("OriginSeq")
                     .HasColumnType("INTEGER");

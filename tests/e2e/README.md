@@ -60,7 +60,8 @@ afterwards.
 - **`single-sign-on.e2e.js`** — signing in with OpenID Connect, against a real Keycloak and two
   sites behind a proxy with HTTPS (`single-sign-on/compose.yml`): the way there and
   back, a site admin by role, somebody renamed at the provider (who keeps their vault, at both
-  sites) and somebody else who gets the old name (who is refused), signing out, somebody
+  sites) and somebody else who gets the old name (who is refused, and then linked by a site admin),
+  somebody with an account from before who proves it, and somebody who has none, signing out, somebody
   disabled there and somebody who loses the role, and the provider being down. No token or
   secret may be in a server log. Everything is on one port, 8443 or `SSO_PORT`, under names
   that only the containers and the browser know, so nothing has to be added to a hosts file.

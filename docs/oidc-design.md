@@ -97,13 +97,27 @@ Instead there are two ways:
 1. **The person proves it.** Where the old way of signing in still works, a first sign-in
    asks **Have you used Harpo before?** They give their old username and password, and a
    one-time code if they have one. The link then goes to the old username, whatever the
-   provider calls them. The usual limits on wrong passwords apply.
-2. **A site admin links them**, from the list of people who were refused. The page shows
-   what goes with the name. An admin could give somebody's vault to themselves this way, just
-   as with a reset link, so it is audited and that person is told in the same way.
+   provider calls them. The usual limits on wrong passwords apply. It is asked even if the name
+   from the provider is free, or somebody whose name changed would start again with an empty
+   vault. The page says who they are at the provider, so that nobody links their name to
+   somebody else's sign-in left open in the browser. The last local site admin can't do this
+   if the provider doesn't make them one. Nor can a site admin by `AdminUsers`, which goes by the
+   name in Harpo, if the old name isn't in it and the new one could be theirs.
+2. **A site admin links them**, from the list of people who were refused, or of those who said
+   they were new. The page shows
+   all that would happen: what goes with the name, which local account is removed, who loses which
+   name, whether the name makes them a site admin, and whether it was taken away from them before. The admin's yes is to exactly that, down to the accounts
+   and passwords behind the numbers: if anything else would happen by then, they are asked again. Nobody can give away the
+   name they are signed in with. An admin could give somebody's vault to themselves this way, just
+   as with a reset link, so it is audited and that person is told in the same way. If the name went
+   to somebody else, its owner can't sign in, and sees the notice once they have the name back:
+   it stays on the account page. A name that
+   is another person's link has to be taken away from them first, also to give it back to
+   somebody it was removed from.
 
 Either way the old password stops working for that name: one name, one way in. A local
-account is removed as part of it.
+account is removed as part of it, with its one-time codes. Both ways go through the same steps,
+in one transaction, which also remove any other name the person had.
 
 **Removing a link** gives the name to nobody. What belonged to that person may still be here,
 so the next one with the same name is refused, and so is that person, until a site admin says
@@ -137,7 +151,9 @@ with one name stay two vaults, where those of two local accounts would become on
 What a site admin decides about a link is a row of its own. Somebody signing in at a site that
 hasn't heard of a removal can't undo it.
 
-All sites have to use the same provider. Entra ID gives each registered application a
+All sites have to use the same provider, and all of them before anybody who used Harpo before moves: the
+old password stops working everywhere, so at a site without the provider that person can't sign in, and it
+may lose its only site admin. A site doesn't know how the others sign people in, so it can't stop this. Entra ID gives each registered application a
 different `sub` for the same person, which is why Harpo uses `oid` there.
 
 ## With Active Directory
@@ -206,7 +222,8 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 - A few providers send no new token about the person when Harpo asks. If what they do send
   doesn't have the claims Harpo goes by, the last row applies.
 - A refresh token is not revoked while the person has another session at the site. Keycloak
-  would end that one, too, if it is in the same browser.
+  would end that one, too, if it is in the same browser. Sites don't know of each other's sessions:
+  signing out at one can end the one at another site in the same browser, at its next check.
 - **Google** sends a refresh token only the first time somebody agrees to it, so its
   users mostly get the last row. A shorter `Auth__SessionHours` helps.
 
@@ -216,8 +233,10 @@ Offline copies on a device keep working until they expire, as today.
 
 - **People from single sign-on:** username, name, when linked and how, last sign-in. Remove a
   link. Paged and searchable like the other lists.
-- **Refused:** who tried, why, and *Link to…*. Kept for 14 days, at most 100, on this site only.
-- **Name clashes**, as for local accounts.
+- **Refused:** who tried, why, and *Link to…*. Kept for 14 days, at most 100, on this site only,
+  and not shown once they have a name, wherever they got it.
+  Not those who may not sign in at all, whom a link wouldn't help and of whom there can be many.
+- **Name clashes** are in the first list, before everybody else, and settled there.
 - **Adding group members** suggests the people who have signed in before, who count as checked.
   Any other name can be typed and is marked "unverified", as today.
 
@@ -230,9 +249,10 @@ and refused first sign-ins. A sign-in says that it came through the provider.
 | --- | --- | --- |
 | `SignInLinks` | Provider, permanent id, username, when it was made. Never changes | Yes |
 | `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed | Yes |
-| `SignInProfiles` | The display name from the provider | Yes |
+| `SignInProfiles` | The display name from the provider, and the last sign-in to within a day | Yes |
 | `LinkNotices` | One row for each time a site admin linked someone to an existing name | Yes |
 | `RefusedSignIns` | For the list above | No |
+| `GroupMembers` (existing) | New: which link a checked membership was meant for | Yes |
 | `UserSessions` (existing) | New: the way in, and the encrypted refresh token | No |
 
 The refresh token joins master key rotation.
@@ -253,6 +273,11 @@ The refresh token joins master key rotation.
 - If people can change their own `UsernameClaim` at the provider, one of them can take a name
   that isn't in use yet, including one just added to a group or listed in `AdminUsers`. The
   guides say which claim to choose for each provider.
+- Moving people before every site has the provider shuts them out of the others, see *Two sites*.
+- A site doesn't know who is in the directory of another. If a name with something under it is linked, the
+  page says that whoever uses it with a directory password no longer can, without knowing if there is such a person.
+- `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
+  at the site where that is done, not at others.
 - Somebody who has another person's old password, and an account at the provider, can link
   that person's name to themselves. Until now the password alone was enough. It is audited, and
   the real owner notices at their next sign-in.
@@ -265,7 +290,8 @@ The refresh token joins master key rotation.
   again. A vault or membership that arrives later from a site that was behind doesn't.
 - Somebody who was removed can go on at a site that hasn't heard of it. What they store there
   under the name goes to the person it was given to.
-- A checked membership counts as somebody else's if it is older than the link. If it was added
+- A checked membership says which link was meant, if there was one. If it says nothing, it counts
+  as somebody else's if it is older than the link. If it was added
   after the link was made, by a site that hadn't heard of the link, or if the sites' clocks
   differ by more than the time in between, it goes to the person with the link. This needs
   somebody from the directory who was added to a group but has no vault, because they never

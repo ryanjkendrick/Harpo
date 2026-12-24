@@ -1,7 +1,8 @@
 @* Tells people that a site admin made a link with which someone could sign in as
-   them, or removed their one-time codes. Drawn with every page until they say they have read it on their account page. *@
+   them, removed their one-time codes, or gave their username to somebody from single sign-on. Drawn with every page until they say they have read it on their account page. *@
 @inject AccountService Accounts
 @inject SecondFactorService Codes
+@inject SignInLinkService Links
 
 @if (_notice is { } notice)
 {
@@ -20,12 +21,21 @@
     </div>
 }
 
+@if (_linked is { } linked)
+{
+    <div class="alert alert-warning reset-notice linked-notice" role="status">
+        <strong>@linked.LinkedBy</strong> linked your username to single sign-on on @linked.LinkedAtUtc.ToString("d MMMM yyyy 'at' HH:mm") UTC.
+        If you did not ask for that, find out why. <a href="/account">See your account</a>
+    </div>
+}
+
 @code {
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private AccountNotice? _notice;
     private int _more;
     private CodeRemoval? _removal;
+    private LinkNotice? _linked;
 
     protected override async Task OnInitializedAsync()
     {
@@ -37,6 +47,7 @@
         {
             var me = UserContext.FromPrincipal(user);
             _removal = (await Codes.GetRemovalsAsync(me)).FirstOrDefault(r => !r.Seen);
+            _linked = (await Links.GetNoticesAsync(me)).FirstOrDefault(n => !n.Seen);
             var unread = Accounts.Enabled ? (await Accounts.GetMineAsync(me))?.Unread.ToList() ?? [] : [];
             (_notice, _more) = (unread.FirstOrDefault(), unread.Count - 1);
         }

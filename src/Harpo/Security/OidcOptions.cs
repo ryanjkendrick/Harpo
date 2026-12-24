@@ -49,7 +49,7 @@ public sealed class OidcOptions
     public string DisplayName => Name.Length > 0 ? Name : "single sign-on";
     public string Subject => SubjectClaim.Length > 0 ? SubjectClaim : IsEntra ? "oid" : "sub";
     public IReadOnlyList<string> ScopeList => Words(Scopes.Length > 0 ? Scopes : DefaultScopes);
-    private IReadOnlyList<string> AdminList => Words(AdminUsers.ToLowerInvariant());
+    public IReadOnlyList<string> AdminList => Words(AdminUsers.ToLowerInvariant());
     public bool CanHaveAdmins => AdminClaim.Length > 0 || AdminList.Count > 0;
 
     /// <summary>The address behind the button. Always this one, as the browser has to come back to the one it left.</summary>
@@ -75,7 +75,11 @@ public sealed class OidcOptions
     [
         "email", "email_verified", "preferred_username", "upn", "unique_name", "username", "user_name", "login", "name", "nickname",
         "given_name", "family_name", "phone_number", "samaccountname", "onpremisessamaccountname", "groups", "roles",
+        "mail", "emails", "email_address", "emailaddress", "primary_email", "verified_primary_email", "proxyaddresses",
     ];
+
+    // Some claims have an address for a name, whose last part says what they are.
+    private static bool IsPermanent(string claim) => !NotPermanent.Contains(claim.ToLowerInvariant().Split('/')[^1]);
 
     // Anybody can have an account with these. Not a complete list, but the ones somebody may well try.
     private static readonly string[] OpenToEverybody =
@@ -97,6 +101,9 @@ public sealed class OidcOptions
                 .Select(s => $"{Section}:{s.Key} is not a setting. Check how it is spelt."),
             .. section.GetChildren().Where(s => s.GetChildren().Any(c => !c.Key.Equals("File", StringComparison.OrdinalIgnoreCase)))
                 .Select(s => $"{Section}:{s.Key} must be a single value."),
+            // Auth__Oidc_RequiredClaim, with one underscore too few, is no part of the section.
+            .. configuration.GetSection("Auth").GetChildren().Where(s => s.Key.StartsWith("Oidc", StringComparison.OrdinalIgnoreCase) && s.Key.Length > 4)
+                .Select(s => $"Auth:{s.Key} is not a setting. Write Auth__Oidc__ with two underscores on both sides."),
         ];
         const string Document = "/.well-known/openid-configuration";
         if (options.Authority.EndsWith(Document, StringComparison.OrdinalIgnoreCase))
@@ -151,7 +158,7 @@ public sealed class OidcOptions
         {
             problems.Add($"{Section}:RequiredClaim and {Section}:RequiredValue belong together: set both or neither.");
         }
-        if (NotPermanent.Contains(SubjectClaim.ToLowerInvariant())
+        if (!IsPermanent(SubjectClaim)
             || (SubjectClaim.Length > 0 && SubjectClaim == UsernameClaim && SubjectClaim is not ("sub" or "oid")))
         {
             problems.Add($"{Section}:SubjectClaim must be an id that the provider never changes and never gives to anybody else. "
