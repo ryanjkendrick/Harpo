@@ -17,6 +17,12 @@ internal abstract class ReplicatedTable
 
     public abstract Task<IEnumerable<IReplicatedRow>> NewerAsync(HarpoDbContext db, string origin, long since, int limit, CancellationToken ct);
 
+    /// <summary>The rows a site wrote with numbers in a range, tracked.</summary>
+    public abstract Task<IEnumerable<IReplicatedRow>> WrittenAsync(HarpoDbContext db, string origin, long since, long upTo, CancellationToken ct);
+
+    /// <summary>The local version of a row; null, without a task, if it belongs to another table.</summary>
+    public abstract Task<IReplicatedRow?>? LocalAsync(HarpoDbContext db, IReplicatedRow row, CancellationToken ct);
+
     /// <summary>Adds the rows that belong to this table to a response.</summary>
     public abstract void Put(PullResponse response, IEnumerable<IReplicatedRow> rows);
 
@@ -40,6 +46,16 @@ internal sealed class ReplicatedTable<T>(Func<HarpoDbContext, DbSet<T>> table, F
         HarpoDbContext db, string origin, long since, int limit, CancellationToken ct) =>
         await table(db).AsNoTracking().Where(x => x.OriginSiteId == origin && x.OriginSeq > since)
             .OrderBy(x => x.OriginSeq).Take(limit).ToListAsync(ct);
+
+    public override async Task<IEnumerable<IReplicatedRow>> WrittenAsync(
+        HarpoDbContext db, string origin, long since, long upTo, CancellationToken ct) =>
+        await table(db).Where(x => x.OriginSiteId == origin && x.OriginSeq > since && x.OriginSeq <= upTo).ToListAsync(ct);
+
+    public override Task<IReplicatedRow?>? LocalAsync(HarpoDbContext db, IReplicatedRow row, CancellationToken ct) =>
+        row is T mine ? FindAsync(db, mine.Id, ct) : null;
+
+    private async Task<IReplicatedRow?> FindAsync(HarpoDbContext db, Guid id, CancellationToken ct) =>
+        await table(db).SingleOrDefaultAsync(x => x.Id == id, ct);
 
     public override void Put(PullResponse response, IEnumerable<IReplicatedRow> rows) => list(response).AddRange(rows.OfType<T>());
 

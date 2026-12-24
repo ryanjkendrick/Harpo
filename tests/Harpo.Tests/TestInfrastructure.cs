@@ -235,7 +235,7 @@ public sealed class TestSite : IDisposable
     {
         for (var round = 0; round < 100; round++)
         {
-            var request = await Engine.BuildRequestAsync();
+            var request = await Engine.BuildRequestAsync(source.SiteId);
             var response = await source.Engine.BuildResponseAsync(request);
             if (viaJson)
             {
@@ -245,7 +245,7 @@ public sealed class TestSite : IDisposable
             }
             if (response.RowCount > 0)
             {
-                await Engine.ApplyAsync(response);
+                await Engine.ApplyAsync(response, source.SiteId);
             }
             if (!response.HasMore)
             {

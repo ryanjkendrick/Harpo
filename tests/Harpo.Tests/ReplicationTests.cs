@@ -220,14 +220,13 @@ public class ReplicationTests : IDisposable
 
         Assert.Single(await alphaRestored.Groups.GetMyGroupsAsync(_alice));
 
-        // Its sequence counter must have jumped past everything already in the mesh,
-        // so new local writes don't reuse (site, seq) pairs.
+        // Nothing it writes from now on may reuse a (site, seq) pair already in the mesh.
         _clock.Advance(TimeSpan.FromMinutes(1));
         var group2 = await alphaRestored.Groups.CreateGroupAsync(_alice, "New Group", "");
         await using var db = alphaRestored.Db.CreateDbContext();
         var newRow = db.Groups.Single(g => g.Id == group2.Id);
-        var maxOldAlphaSeq = db.PasswordRevisions.Where(r => r.OriginSiteId == "alpha").Max(r => r.OriginSeq);
-        Assert.True(newRow.OriginSeq > maxOldAlphaSeq);
+        var known = (await _beta.Engine.GetVectorAsync())["alpha"];
+        Assert.True(newRow.OriginSiteId != "alpha" && newRow.OriginSeq > known); // the second in case it goes back to 0.10
     }
 
     [Fact]

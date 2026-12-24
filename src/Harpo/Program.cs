@@ -222,6 +222,7 @@ await DbInitializer.InitializeAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), connectionString, app.Logger);
 await DbEncryption.ReportStateAsync(
     rawConnectionString, dbEncryption, app.Services.GetRequiredService<DbEncryptionStatus>(), app.Logger);
+await Harpo.Replication.OwnRows.PrepareAsync(app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>());
 await Harpo.Replication.UpgradeResync.EnsureAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), app.Logger);
 

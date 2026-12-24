@@ -391,8 +391,9 @@ public class SignInLinkTests : IDisposable
         Assert.Equal(LinkRefusal.NameInUse, await _branch.RefusalAsync("2", "ann"));
         Assert.Equal("ann", await _branch.NameAsync("1", "renamed"));
         Assert.Equal(0, (await _hq.Site.Engine.BuildResponseAsync(await _branch.Site.Engine.BuildRequestAsync())).RowCount);
-        // Nor is a site sent what it wrote itself.
-        Assert.Empty((await _branch.Site.Engine.BuildResponseAsync(await _hq.Site.Engine.BuildRequestAsync())).SignInLinks);
+        // A site gets back what it wrote itself, but once: see OwnRows.
+        await _hq.Site.PullFromAsync(_branch.Site);
+        Assert.Equal(0, (await _branch.Site.Engine.BuildResponseAsync(await _hq.Site.Engine.BuildRequestAsync("branch"))).RowCount);
     }
 
     [Fact]
@@ -1078,6 +1079,7 @@ public class SignInLinkTests : IDisposable
         using var rebuilt = new LinkSite("hq", _clock);
         await PullAsVersion010Async(rebuilt, _branch); // first from a peer that passes on everything but links
         await rebuilt.Site.PullFromAsync(_branch.Site);
+        await _branch.Site.PullFromAsync(rebuilt.Site); // sent again under a new name
         Assert.Equal(await _branch.DumpAsync(), await rebuilt.DumpAsync());
 
         await rebuilt.NameAsync("2", "bob");

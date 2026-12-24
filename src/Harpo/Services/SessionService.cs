@@ -204,17 +204,13 @@ public sealed class SessionService
         var names = sessions.Select(s => s.Username).Distinct().ToList();
         var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
         var linked = (await db.LiveSignInLinks.Where(l => names.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct)).ToHashSet();
-        var links = new Dictionary<Guid, LinkState>();
-        foreach (var id in sessions.Select(s => s.LinkId).OfType<Guid>().Distinct())
-        {
-            links[id] = _methods.Provider ? await SignInLinkService.StateAsync(db, id, ct) : LinkState.Good;
-        }
+        var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), ct) : [];
         return sessions.Select(s => s.LinkId is { } link
-            ? LinkReason(links[link])
+            ? !_methods.Provider ? EndedSessions.MethodOff : LinkReason(links[link])
             : OutdatedReason(s, accounts[s.Username].FirstOrDefault(), linked.Contains(s.Username))).ToList();
     }
 
-    private string? LinkReason(LinkState link) => !_methods.Provider ? EndedSessions.MethodOff : link switch
+    private static string? LinkReason(LinkState link) => link switch
     {
         LinkState.Good => null,
         LinkState.Removed => EndedSessions.LinkRemoved,

@@ -282,9 +282,10 @@ public class HarpoDbContext : DbContext
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
+        var name = (await Replication.OwnRows.NamesAsync(this, cancellationToken))[^1];
         foreach (var (row, isEdit) in rows)
         {
-            row.OriginSiteId = _siteId;
+            row.OriginSiteId = name;
             row.OriginSeq = counter.NextSeq++;
             // The newest row wins on every site, so an edit must be newer than what
             // it replaces even if that came from a site whose clock is ahead.

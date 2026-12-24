@@ -1,4 +1,5 @@
 using Harpo.Data;
+using Harpo.Replication;
 using Microsoft.EntityFrameworkCore;
 
 namespace Harpo.Services;
@@ -235,12 +236,12 @@ public sealed class RotationService
         var totpChanges = events.Where(e => e.Action == AuditActions.TotpChange && e.EntryId != null)
             .GroupBy(e => e.EntryId!.Value).ToDictionary(g => g.Key, g => g.MaxBy(e => e.OccurredAtUtc)!);
         var reveals = events.Where(e => Reveals.Contains(e.Action) && e.EntryId != null)
-            .GroupBy(e => e.EntryId!.Value).ToDictionary(g => g.Key, g => new Times(g.Select(e => (e.OriginSiteId, e.OccurredAtUtc))));
+            .GroupBy(e => e.EntryId!.Value).ToDictionary(g => g.Key, g => new Times(g.Select(e => (OwnRows.SiteOf(e.OriginSiteId), e.OccurredAtUtc))));
         var historyReveals = events.Where(e => HistoryReveals.Contains(e.Action) && e.EntryId != null).ToLookup(e => e.EntryId!.Value);
         var vaultExports = events.Where(e => e.Action == AuditActions.VaultExport && e.GroupId != null)
-            .GroupBy(e => e.GroupId!.Value).ToDictionary(g => g.Key, g => new Times(g.Select(e => (e.OriginSiteId, e.OccurredAtUtc))));
-        var siteExports = new Times(events.Where(e => e.Action == AuditActions.SiteExport).Select(e => (e.OriginSiteId, e.OccurredAtUtc)));
-        var syncs = new Times(events.Where(e => e.Action == AuditActions.OfflineSync).Select(e => (e.OriginSiteId, e.OccurredAtUtc)));
+            .GroupBy(e => e.GroupId!.Value).ToDictionary(g => g.Key, g => new Times(g.Select(e => (OwnRows.SiteOf(e.OriginSiteId), e.OccurredAtUtc))));
+        var siteExports = new Times(events.Where(e => e.Action == AuditActions.SiteExport).Select(e => (OwnRows.SiteOf(e.OriginSiteId), e.OccurredAtUtc)));
+        var syncs = new Times(events.Where(e => e.Action == AuditActions.OfflineSync).Select(e => (OwnRows.SiteOf(e.OriginSiteId), e.OccurredAtUtc)));
 
         var known = new Dictionary<Guid, Knowledge>(); // by revision
         var possible = new HashSet<Guid>();            // revisions in use while they were a member
@@ -407,9 +408,9 @@ public sealed class RotationService
             DateTime? last = null;
             foreach (var (site, at) in _bySite)
             {
-                var start = site == revision.OriginSiteId ? revision.CreatedAtUtc : revision.CreatedAtUtc - ClockMargin;
+                var start = site == OwnRows.SiteOf(revision.OriginSiteId) ? revision.CreatedAtUtc : revision.CreatedAtUtc - ClockMargin;
                 var end = next is null ? DateTime.MaxValue
-                    : site == next.OriginSiteId ? next.CreatedAtUtc : next.CreatedAtUtc + ClockMargin;
+                    : site == OwnRows.SiteOf(next.OriginSiteId) ? next.CreatedAtUtc : next.CreatedAtUtc + ClockMargin;
                 last = Later(last, Last(at, start > from ? start : from, end < to ? end : to));
             }
             return last;

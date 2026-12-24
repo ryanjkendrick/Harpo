@@ -106,7 +106,7 @@ public sealed partial class SignInLinkService
             var link = await db.LiveSignInLinks.Where(l => l.Provider == person.Provider && l.Subject == person.Subject)
                 .OrderBy(l => l.LinkedAtUtc).ThenBy(l => l.Id).FirstOrDefaultAsync(ct);
             outcome = link is not null
-                ? new LinkOutcome(link.Username, await IsGoodAsync(db, link, ct) ? LinkRefusal.None : LinkRefusal.Clash)
+                ? new LinkOutcome(link.Username, (await Evidence.LoadAsync(db, [link.Username], [link], ct)).IsGood(link) ? LinkRefusal.None : LinkRefusal.Clash)
                 : await FirstTimeAsync(db, person, ct);
             if (outcome.Refusal != LinkRefusal.None)
             {
@@ -144,7 +144,7 @@ public sealed partial class SignInLinkService
         }
         var username = person.Username.ToLowerInvariant();
         var id = SignInLink.IdFor(person.Provider, person.Subject, username);
-        if (await PointsToSomeoneElseAsync(db, username, null, ct)
+        if ((await Evidence.LoadAsync(db, [username], [], ct)).PointsToSomeoneElse(username, null)
             || await db.SignInLinkStates.AnyAsync(s => s.Id == id, ct)) // removed, and the link itself has yet to arrive
         {
             return new LinkOutcome(username, LinkRefusal.NameInUse);
@@ -155,77 +155,114 @@ public sealed partial class SignInLinkService
             : new LinkOutcome(username, IsNew: true);
     }
 
-    /// <summary>Whether a link still gives its person the username: asked as a session opens, and for as long as it lasts.</summary>
-    internal static async Task<LinkState> StateAsync(HarpoDbContext db, Guid linkId, CancellationToken ct) =>
-        await db.LiveSignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == linkId, ct) is not { } link ? LinkState.Removed
-            : await IsGoodAsync(db, link, ct) ? LinkState.Good
-            : LinkState.Blocked;
-
-    /// <summary>Whether a link that was not removed gives its person the username.</summary>
-    private static async Task<bool> IsGoodAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
-    {
-        // Two people with one name, or one person with two names, from two sites that had not
-        // synced. No side is taken for the right one, not even one a site admin has confirmed:
-        // the other may have stored things under the name since.
-        if (await db.LiveSignInLinks.AnyAsync(l => l.Id != link.Id
-                && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject)), ct)
-            || await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == link.Username, ct))
-        {
-            return false;
-        }
-        var kept = await db.SignInLinkStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == link.Id, ct);
-        return kept is not null
-            ? (await RemovalsAsync(db, link, ct)).All(kept.Settled.Split(' ').Contains)
-            : !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
-    }
-
     /// <summary>
-    /// Every removal of somebody else with the username of <paramref name="link"/>, another link
-    /// or an account: who, and when. A site admin's decision lists those it settles. One that
-    /// is not on the list opens the question again, whatever the times say: the admin did not
-    /// know of that person, or they have had the name again since.
+    /// Whether links still give their people the username: asked as a session opens, and for all
+    /// that are open every 30 seconds, so with a few queries for many of them, not a few for each.
     /// </summary>
-    private static async Task<List<string>> RemovalsAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
+    internal static async Task<Dictionary<Guid, LinkState>> StatesAsync(HarpoDbContext db, IEnumerable<Guid> linkIds, CancellationToken ct)
     {
-        var links = await db.SignInLinkStates.AsNoTracking()
-            .Where(s => s.IsRemoved && s.Id != link.Id && db.SignInLinks.Any(l => l.Id == s.Id && l.Username == link.Username))
-            .Select(s => new { s.Id, At = s.DecidedAtUtc }).ToListAsync(ct);
-        var accounts = await db.Accounts.Where(a => a.IsDeleted && a.Username == link.Username)
-            .Select(a => new { a.Id, At = a.UpdatedAtUtc }).ToListAsync(ct);
-        return links.Concat(accounts).Select(r => Removal(r.Id, r.At)).ToList();
+        var states = new Dictionary<Guid, LinkState>();
+        foreach (var ids in linkIds.Distinct().Chunk(500))
+        {
+            var links = await db.LiveSignInLinks.AsNoTracking().Where(l => ids.Contains(l.Id)).ToDictionaryAsync(l => l.Id, ct);
+            var known = await Evidence.LoadAsync(db, links.Values.Select(l => l.Username), links.Values, ct);
+            foreach (var id in ids)
+            {
+                states[id] = !links.TryGetValue(id, out var link) ? LinkState.Removed : known.IsGood(link) ? LinkState.Good : LinkState.Blocked;
+            }
+        }
+        return states;
     }
 
     private static string Removal(Guid id, DateTime at) => $"{id:N}:{at.Ticks}";
 
-    /// <summary>
-    /// Whether anything shows that the name is, or was, a person other than the one with
-    /// <paramref name="link"/> (null: other than somebody new). A membership somebody only
-    /// typed in does not: that is how people are added in advance.
-    /// </summary>
-    private static async Task<bool> PointsToSomeoneElseAsync(HarpoDbContext db, string username, SignInLink? link, CancellationToken ct)
+    /// <summary>Everything stored that says whose some usernames are, read once, and what follows from it.</summary>
+    private sealed class Evidence
     {
-        var linkId = link?.Id ?? Guid.Empty;
-        var since = link?.LinkedAtUtc ?? DateTime.MaxValue;
-        // Removed links and accounts too: what belonged to that person may still be here.
-        if (await db.SignInLinks.AnyAsync(l => l.Username == username && l.Id != linkId, ct)
-            || await db.Accounts.AnyAsync(a => a.Username == username, ct)
-            // Codes are for passwords: nobody from a provider sets them up.
-            || await db.SecondFactors.AnyAsync(f => !f.IsDeleted && f.EncryptedSecret != "" && f.Username == username, ct))
+        private ILookup<string, SignInLink> _byName = null!;
+        private ILookup<(string, string), SignInLink> _byPerson = null!;
+        private Dictionary<Guid, SignInLinkState> _states = [];
+        private ILookup<string, (Guid Id, bool IsDeleted, DateTime UpdatedAtUtc)> _accounts = null!;
+        private ILookup<string, (DateTime CreatedAtUtc, string AddedBy)> _memberships = null!;
+        private ILookup<string, Guid> _vaults = null!;
+        private HashSet<string> _withCodes = [];
+        private HashSet<string> _withVaultWithoutLink = [];
+        private Dictionary<Guid, List<Guid>> _vaultsOfLink = [];
+
+        /// <param name="of">Links to ask about, whose people may have other usernames, too.</param>
+        public static async Task<Evidence> LoadAsync(HarpoDbContext db, IEnumerable<string> usernames, IReadOnlyCollection<SignInLink> of, CancellationToken ct)
         {
-            return true;
+            var names = usernames.Distinct().ToList();
+            var subjects = of.Select(l => l.Subject).Distinct().ToList();
+            // Removed links and accounts too: what belonged to that person may still be here.
+            var links = await db.SignInLinks.AsNoTracking().Where(l => names.Contains(l.Username) || subjects.Contains(l.Subject)).ToListAsync(ct);
+            var ids = links.Select(l => l.Id).ToList();
+            var vaultsOfLink = await GroupService.VaultIdsOfLinksAsync(db, of.Select(l => l.Id).ToList(), ct);
+            return new Evidence
+            {
+                _byName = links.ToLookup(l => l.Username),
+                _byPerson = links.ToLookup(l => (l.Provider, l.Subject)),
+                _states = await db.SignInLinkStates.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct),
+                _accounts = (await db.Accounts.Where(a => names.Contains(a.Username))
+                    .Select(a => new { a.Username, a.Id, a.IsDeleted, a.UpdatedAtUtc }).ToListAsync(ct)).ToLookup(a => a.Username, a => (a.Id, a.IsDeleted, a.UpdatedAtUtc)),
+                // Codes are for passwords: nobody from a provider sets them up.
+                _withCodes = (await db.SecondFactors.Where(f => !f.IsDeleted && f.EncryptedSecret != "" && names.Contains(f.Username))
+                    .Select(f => f.Username).ToListAsync(ct)).ToHashSet(),
+                _vaultsOfLink = vaultsOfLink,
+                // Whoever has signed in and looked at their passwords has a vault, if only an empty one. The
+                // vault of somebody without a link shows by its id that they were here, even once a site
+                // admin has taken it over, so that it has no owner any more, or it has been purged.
+                _withVaultWithoutLink = await GroupService.NamesWithVaultAsync(db, names, ct),
+                _vaults = (await db.Groups.Where(g => !g.IsPurged && g.OwnerUsername != null && names.Contains(g.OwnerUsername))
+                    .Select(g => new { g.Id, g.OwnerUsername }).ToListAsync(ct)).ToLookup(g => g.OwnerUsername!, g => g.Id),
+                _memberships = (await db.GroupMembers.Where(m => !m.IsDeleted && m.Verified != false && names.Contains(m.Username)
+                        && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged))
+                    .Select(m => new { m.Username, m.CreatedAtUtc, m.AddedBy }).ToListAsync(ct)).ToLookup(m => m.Username, m => (m.CreatedAtUtc, m.AddedBy)),
+            };
         }
-        // Whoever has signed in and looked at their passwords has a vault, if only an empty one. The
-        // vault of somebody without a link shows by its id that they were here, even once a site
-        // admin has taken it over, so that it has no owner any more, or it has been purged.
-        var own = link is null ? [] : await GroupService.VaultIdsOfLinkAsync(db, link.Id, ct);
-        var withoutLink = await GroupService.VaultIdsOfNameAsync(db, username, ct);
-        return withoutLink.Count > 0
-            || await db.Groups.AnyAsync(g => !g.IsPurged && g.OwnerUsername == username && !own.Contains(g.Id), ct)
+
+        private bool IsRemoved(SignInLink link) => _states.TryGetValue(link.Id, out var state) && state.IsRemoved;
+
+        /// <summary>Whether a link that was not removed gives its person the username.</summary>
+        public bool IsGood(SignInLink link)
+        {
+            // Two people with one name, or one person with two names, from two sites that had not
+            // synced. No side is taken for the right one, not even one a site admin has confirmed:
+            // the other may have stored things under the name since.
+            if (_byName[link.Username].Concat(_byPerson[(link.Provider, link.Subject)]).Any(l => l.Id != link.Id && !IsRemoved(l))
+                || _accounts[link.Username].Any(a => !a.IsDeleted))
+            {
+                return false;
+            }
+            return _states.TryGetValue(link.Id, out var kept)
+                ? Removals(link).All(kept.Settled.Split(' ').Contains)
+                : !PointsToSomeoneElse(link.Username, link);
+        }
+
+        /// <summary>
+        /// Every removal of somebody else with the username of <paramref name="link"/>, another link
+        /// or an account: who, and when. A site admin's decision lists those it settles. One that
+        /// is not on the list opens the question again, whatever the times say: the admin did not
+        /// know of that person, or they have had the name again since.
+        /// </summary>
+        public IEnumerable<string> Removals(SignInLink link) =>
+            _byName[link.Username].Where(l => l.Id != link.Id && IsRemoved(l)).Select(l => Removal(l.Id, _states[l.Id].DecidedAtUtc))
+                .Concat(_accounts[link.Username].Where(a => a.IsDeleted).Select(a => Removal(a.Id, a.UpdatedAtUtc)));
+
+        /// <summary>
+        /// Whether anything shows that the name is, or was, a person other than the one with
+        /// <paramref name="link"/> (null: other than somebody new). A membership somebody only
+        /// typed in does not: that is how people are added in advance.
+        /// </summary>
+        public bool PointsToSomeoneElse(string username, SignInLink? link) =>
+            _byName[username].Any(l => l.Id != link?.Id)
+            || _accounts[username].Any()
+            || _withCodes.Contains(username)
+            || _withVaultWithoutLink.Contains(username)
+            || _vaults[username].Any(id => link is null || !_vaultsOfLink[link.Id].Contains(id))
             // Checked before there was a link, so it was somebody else who was checked. Not what the person
             // made: with a clock that is behind at the second site they use, it seems older than their link.
-            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username
-                && (link == null || (m.CreatedAtUtc < since && m.AddedBy != username))
-                && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged), ct);
+            || _memberships[username].Any(m => link is null || (m.CreatedAtUtc < link.LinkedAtUtc && m.AddedBy != username));
     }
 
     /// <summary>Writes only if it changed: every write goes to every site.</summary>
@@ -261,7 +298,7 @@ public sealed partial class SignInLinkService
             others = await db.LiveSignInLinks.Where(l => l.Id != link.Id
                 && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject))).ToListAsync(ct);
             var now = Now;
-            var settled = (await RemovalsAsync(db, link, ct))
+            var settled = (await Evidence.LoadAsync(db, [link.Username], [link], ct)).Removals(link)
                 .Concat(others.Where(l => l.Username == link.Username).Select(l => Removal(l.Id, now)));
             await DecideAsync(db, others, removed: true, admin.Username, now, ct);
             await DecideAsync(db, [link], removed: false, admin.Username, now, ct, string.Join(' ', settled));
