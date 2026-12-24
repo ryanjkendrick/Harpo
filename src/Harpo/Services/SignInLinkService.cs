@@ -23,7 +23,7 @@ public enum LinkRefusal
     /// <summary>It is their first time here, and the name belongs to somebody.</summary>
     NameInUse,
 
-    /// <summary>They are linked, but someone else has the same username: another link, or a local account.</summary>
+    /// <summary>They are linked, but the name may be somebody else's, or they have two. A site admin has to settle it.</summary>
     Clash,
 
     /// <summary>It is their first time here, and a site Harpo syncs with could not take the link yet.</summary>
@@ -38,6 +38,12 @@ public sealed record LinkOutcome(string Username, LinkRefusal Refusal = LinkRefu
 /// Who is who for people from an OpenID Connect provider: a link joins their permanent
 /// id there to a username here. Their name counts only the first time, and only if it
 /// belongs to nobody. See docs/oidc-design.md.
+/// <para>
+/// This site may not have heard yet that the name belongs to somebody. So that is asked
+/// again at every sign-in, not only at the first: a link is good while nothing here
+/// points to another person, or once a site admin has said whose the name is
+/// (<see cref="KeepAsync"/>).
+/// </para>
 /// </summary>
 public sealed partial class SignInLinkService
 {
@@ -83,44 +89,48 @@ public sealed partial class SignInLinkService
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
-            var link = await db.SignInLinks.SingleOrDefaultAsync(l => l.Id == SignInLink.IdFor(person.Provider, person.Subject), ct);
-            outcome = link is { IsDeleted: false }
-                ? new LinkOutcome(link.Username, await IsSharedAsync(db, link, ct) ? LinkRefusal.Clash : LinkRefusal.None)
-                : await FirstTimeAsync(db, person.Username, ct);
+            var link = await db.LiveSignInLinks.Where(l => l.Provider == person.Provider && l.Subject == person.Subject)
+                .OrderBy(l => l.LinkedAtUtc).ThenBy(l => l.Id).FirstOrDefaultAsync(ct);
+            outcome = link is not null
+                ? new LinkOutcome(link.Username, await IsGoodAsync(db, link, ct) ? LinkRefusal.None : LinkRefusal.Clash)
+                : await FirstTimeAsync(db, person, ct);
             if (outcome.Refusal != LinkRefusal.None)
             {
                 return outcome;
             }
-            if (outcome.IsNew)
+            if (link is null)
             {
-                if (link is null)
+                db.SignInLinks.Add(link = new SignInLink
                 {
-                    db.SignInLinks.Add(link = new SignInLink { Id = SignInLink.IdFor(person.Provider, person.Subject) });
-                }
-                (link.Provider, link.Subject, link.Username) = (person.Provider, person.Subject, outcome.Username);
-                (link.LinkedBy, link.LinkedAtUtc, link.IsDeleted) = ("", _time.GetUtcNow().UtcDateTime, false);
+                    Id = SignInLink.IdFor(person.Provider, person.Subject, outcome.Username),
+                    Provider = person.Provider, Subject = person.Subject, Username = outcome.Username, LinkedAtUtc = Now,
+                });
             }
-            await SetDisplayNameAsync(db, link!.Id, displayName, ct);
+            await SetDisplayNameAsync(db, link.Id, displayName, ct);
             await db.SaveChangesAsync(ct);
         }
         if (outcome.IsNew)
         {
             await _audit.RecordAsync(
                 new UserContext(outcome.Username, displayName.Length > 0 ? displayName : outcome.Username, false),
-                AuditActions.SignInLinkMake, outcome.Username, $"at their first sign-in through {person.Provider}");
+                AuditActions.SignInLinkMake, outcome.Username, $"at a sign-in through {person.Provider}");
         }
         return outcome;
     }
 
-    private async Task<LinkOutcome> FirstTimeAsync(HarpoDbContext db, string name, CancellationToken ct)
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    private async Task<LinkOutcome> FirstTimeAsync(HarpoDbContext db, ProviderPerson person, CancellationToken ct)
     {
         // Before it is made lower-case, which turns some unusual letters into plain ones.
-        if (!ValidUsername().IsMatch(name))
+        if (!ValidUsername().IsMatch(person.Username))
         {
-            return new LinkOutcome(name, LinkRefusal.BadName);
+            return new LinkOutcome(person.Username, LinkRefusal.BadName);
         }
-        var username = name.ToLowerInvariant();
-        if (await BelongsToSomeoneAsync(db, username, ct))
+        var username = person.Username.ToLowerInvariant();
+        var id = SignInLink.IdFor(person.Provider, person.Subject, username);
+        if (await PointsToSomeoneElseAsync(db, username, null, ct)
+            || await db.SignInLinkStates.AnyAsync(s => s.Id == id, ct)) // removed, and the link itself has yet to arrive
         {
             return new LinkOutcome(username, LinkRefusal.NameInUse);
         }
@@ -130,24 +140,47 @@ public sealed partial class SignInLinkService
             : new LinkOutcome(username, IsNew: true);
     }
 
-    /// <summary>
-    /// Whether anything shows that the name is a person already. A membership somebody
-    /// only typed in does not: that is how people are added in advance.
-    /// </summary>
-    private static async Task<bool> BelongsToSomeoneAsync(HarpoDbContext db, string username, CancellationToken ct) =>
-        await db.SignInLinks.AnyAsync(l => !l.IsDeleted && l.Username == username, ct)
-        // Removed ones too: what belonged to that person may still be here.
-        || await db.Accounts.AnyAsync(a => a.Username == username, ct)
-        // Whoever has signed in and looked at their passwords has a vault, if only an empty one.
-        || await db.Groups.AnyAsync(g => !g.IsPurged && g.OwnerUsername == username, ct)
-        || await db.SecondFactors.AnyAsync(f => !f.IsDeleted && f.EncryptedSecret != "" && f.Username == username, ct)
-        || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username
-            && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged), ct);
+    /// <summary>Whether a link that was not removed gives its person the username.</summary>
+    private static async Task<bool> IsGoodAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
+    {
+        // Two people with one name, or one person with two names, from two sites that had not
+        // synced. No side is taken for the right one, not even one a site admin has confirmed:
+        // the other may have stored things under the name since.
+        if (await db.LiveSignInLinks.AnyAsync(l => l.Id != link.Id
+                && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject)), ct)
+            || await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == link.Username, ct))
+        {
+            return false;
+        }
+        return await db.SignInLinkStates.AnyAsync(s => s.Id == link.Id, ct) || !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
+    }
 
-    /// <summary>Two people with one name, linked at two sites before those synced. Neither is taken for the right one.</summary>
-    private static async Task<bool> IsSharedAsync(HarpoDbContext db, SignInLink link, CancellationToken ct) =>
-        await db.SignInLinks.AnyAsync(l => !l.IsDeleted && l.Id != link.Id && l.Username == link.Username, ct)
-        || await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == link.Username, ct);
+    /// <summary>
+    /// Whether anything shows that the name is, or was, a person other than the one with
+    /// <paramref name="link"/> (null: other than somebody new). A membership somebody only
+    /// typed in does not: that is how people are added in advance.
+    /// </summary>
+    private static async Task<bool> PointsToSomeoneElseAsync(HarpoDbContext db, string username, SignInLink? link, CancellationToken ct)
+    {
+        var linkId = link?.Id ?? Guid.Empty;
+        var since = link?.LinkedAtUtc ?? DateTime.MaxValue;
+        // Removed links and accounts too: what belonged to that person may still be here.
+        if (await db.SignInLinks.AnyAsync(l => l.Username == username && l.Id != linkId, ct)
+            || await db.Accounts.AnyAsync(a => a.Username == username, ct)
+            // Codes are for passwords: nobody from a provider sets them up.
+            || await db.SecondFactors.AnyAsync(f => !f.IsDeleted && f.EncryptedSecret != "" && f.Username == username, ct))
+        {
+            return true;
+        }
+        // Whoever has signed in and looked at their passwords has a vault, if only an empty one.
+        var own = link is null ? [] : await GroupService.VaultIdsOfLinkAsync(db, link.Id, ct);
+        return await db.Groups.AnyAsync(g => !g.IsPurged && g.OwnerUsername == username && !own.Contains(g.Id), ct)
+            // Checked before there was a link, so it was somebody else who was checked. Not what the
+            // person made: a link made again at a second site before the two synced has the later time.
+            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username
+                && (link == null || (m.CreatedAtUtc < since && m.AddedBy != username))
+                && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged), ct);
+    }
 
     /// <summary>Writes only if it changed: every write goes to every site.</summary>
     private static async Task SetDisplayNameAsync(HarpoDbContext db, Guid linkId, string displayName, CancellationToken ct)
@@ -161,44 +194,91 @@ public sealed partial class SignInLinkService
     }
 
     /// <summary>
+    /// Settles that a username belongs to this person, with everything there is under it:
+    /// where a link clashes, and to give a removed one back. Other links to the name go,
+    /// and so do other names of the same person.
+    /// </summary>
+    public async Task KeepAsync(UserContext admin, Guid linkId, CancellationToken ct = default)
+    {
+        await RequireAdminAsync(admin, ct);
+        SignInLink link;
+        List<SignInLink> others;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            using var gate = await db.BeginExclusiveWriteAsync(ct);
+            link = await db.SignInLinks.SingleOrDefaultAsync(l => l.Id == linkId, ct)
+                ?? throw new VaultNotFoundException("That link no longer exists.");
+            if (await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == link.Username, ct))
+            {
+                throw new VaultValidationException($"There is also a local account named '{link.Username}'. Remove one of the two first.");
+            }
+            others = await db.LiveSignInLinks.Where(l => l.Id != link.Id
+                && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject))).ToListAsync(ct);
+            await DecideAsync(db, others, removed: true, admin.Username, Now, ct);
+            await DecideAsync(db, [link], removed: false, admin.Username, Now, ct);
+            await db.SaveChangesAsync(ct);
+        }
+        foreach (var username in others.Select(l => l.Username).Append(link.Username).Distinct())
+        {
+            await _sessions.EndAllForUserAsync(username, ct);
+        }
+        await _audit.RecordAsync(admin, AuditActions.SignInLinkKeep, link.Username, $"for {About(link)}"
+            + string.Concat(others.Select(l => $"; removed '{l.Username}' for {About(l)}")));
+    }
+
+    /// <summary>
     /// Takes the username away from someone from the provider. What belongs to the name
-    /// stays with it. If nothing does, they get it again at their next sign-in.
+    /// stays with it, and nobody from the provider gets the name by signing in, that
+    /// person included: a site admin has to give it to them (<see cref="KeepAsync"/>).
     /// </summary>
     public async Task RemoveAsync(UserContext admin, Guid linkId, CancellationToken ct = default)
+    {
+        await RequireAdminAsync(admin, ct);
+        SignInLink link;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            using var gate = await db.BeginExclusiveWriteAsync(ct);
+            link = await db.LiveSignInLinks.SingleOrDefaultAsync(l => l.Id == linkId, ct)
+                ?? throw new VaultNotFoundException("That link no longer exists.");
+            await DecideAsync(db, [link], removed: true, admin.Username, Now, ct);
+            await db.SaveChangesAsync(ct);
+        }
+        await _sessions.EndAllForUserAsync(link.Username, ct);
+        await _audit.RecordAsync(admin, AuditActions.SignInLinkRemove, link.Username, $"from {About(link)}");
+    }
+
+    /// <summary>Which person, for the audit trail: with a clash, the username is just what does not say.</summary>
+    private static string About(SignInLink link) =>
+        $"{link.Subject} at {link.Provider}, first signed in on {link.LinkedAtUtc:yyyy-MM-dd HH:mm} UTC";
+
+    private async Task RequireAdminAsync(UserContext admin, CancellationToken ct)
     {
         if (!admin.IsSiteAdmin)
         {
             throw new VaultAccessDeniedException("Only site administrators can manage accounts.");
         }
         await _sessions.RequireLiveAsync(admin, ct);
-        SignInLink link;
-        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
-        {
-            using var gate = await db.BeginExclusiveWriteAsync(ct);
-            link = await db.SignInLinks.SingleOrDefaultAsync(l => l.Id == linkId && !l.IsDeleted, ct)
-                ?? throw new VaultNotFoundException("That link no longer exists.");
-            await MarkRemovedAsync(db, [link], ct);
-            await db.SaveChangesAsync(ct);
-        }
-        await _sessions.EndAllForUserAsync(link.Username, ct);
-        await _audit.RecordAsync(admin, AuditActions.SignInLinkRemove, link.Username, $"to {link.Provider}, made on {link.LinkedAtUtc:yyyy-MM-dd HH:mm} UTC");
     }
 
     /// <summary>Removes every link to a username; the caller saves. Returns how many there were.</summary>
-    internal static async Task<int> RemoveAllAsync(HarpoDbContext db, string username, CancellationToken ct)
+    internal static async Task<int> RemoveAllAsync(HarpoDbContext db, string username, string by, DateTime now, CancellationToken ct)
     {
-        var links = await db.SignInLinks.Where(l => !l.IsDeleted && l.Username == username).ToListAsync(ct);
-        await MarkRemovedAsync(db, links, ct);
+        var links = await db.LiveSignInLinks.Where(l => l.Username == username).ToListAsync(ct);
+        await DecideAsync(db, links, removed: true, by, now, ct);
         return links.Count;
     }
 
-    private static async Task MarkRemovedAsync(HarpoDbContext db, List<SignInLink> links, CancellationToken ct)
+    private static async Task DecideAsync(
+        HarpoDbContext db, List<SignInLink> links, bool removed, string by, DateTime now, CancellationToken ct)
     {
-        var ids = links.Select(l => l.Id).ToList();
-        links.ForEach(l => l.IsDeleted = true);
-        foreach (var profile in await db.SignInProfiles.Where(p => ids.Contains(p.Id)).ToListAsync(ct))
+        foreach (var link in links)
         {
-            (profile.DisplayName, profile.IsDeleted) = ("", true);
+            var state = await db.SignInLinkStates.SingleOrDefaultAsync(s => s.Id == link.Id, ct);
+            if (state is null)
+            {
+                db.SignInLinkStates.Add(state = new SignInLinkState { Id = link.Id });
+            }
+            (state.IsRemoved, state.DecidedBy, state.DecidedAtUtc) = (removed, by, now);
         }
     }
 }

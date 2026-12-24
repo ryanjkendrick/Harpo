@@ -22,7 +22,12 @@ public sealed class PeerSyncStatus
 /// <summary>What this site last heard from another one, whichever of the two asked.</summary>
 public sealed record SeenSite(string SiteId, bool KnowsAccounts, DateTime SeenAtUtc, bool KnowsLinks = false)
 {
-    public bool Knows(PeerFeature feature) => feature == PeerFeature.Accounts ? KnowsAccounts : KnowsLinks;
+    public bool Knows(PeerFeature feature) => feature switch
+    {
+        PeerFeature.Accounts => KnowsAccounts,
+        PeerFeature.Links => KnowsLinks,
+        _ => throw new ArgumentOutOfRangeException(nameof(feature)),
+    };
 }
 
 /// <summary>In-memory sync health per configured peer, shown on the admin page.</summary>
@@ -38,6 +43,10 @@ public class ReplicationStatusTracker
     /// and are not configured as peers.
     /// </summary>
     public IReadOnlyList<SeenSite> Sites => _sites.Values.OrderBy(s => s.SiteId, StringComparer.Ordinal).ToList();
+
+    /// <summary>What a site's own request says about its version.</summary>
+    public void NoteCaller(PullRequest request) =>
+        NoteSite(request.SiteId, request.AccountVector is not null, request.Streams.ContainsKey(ReplicatedTables.Links));
 
     public void NoteSite(string siteId, bool knowsAccounts, bool knowsLinks = false)
     {

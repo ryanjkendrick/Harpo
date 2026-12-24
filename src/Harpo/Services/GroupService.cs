@@ -475,6 +475,12 @@ public class GroupService
     /// A vault that was taken over (see <see cref="TakeOverPersonalVaultAsync"/>)
     /// has become an ordinary group under that id, so the next one takes the
     /// next derived id.
+    /// <para>
+    /// For someone from an OpenID Connect provider the id is derived from their link
+    /// instead. Another person may have had the same username at a site this one had not
+    /// heard from; their two vaults must not become one, and must be told apart (see
+    /// <see cref="SignInLinkService"/>).
+    /// </para>
     /// </summary>
     public async Task<Group> EnsurePersonalVaultAsync(UserContext user, CancellationToken ct = default)
     {
@@ -523,15 +529,30 @@ public class GroupService
 
     private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string username, CancellationToken ct)
     {
-        for (var generation = 1; ; generation++)
+        var links = await db.LiveSignInLinks.Where(l => l.Username == username).Select(l => l.Id).ToListAsync(ct);
+        return (await PersonalVaultIdsAsync(db, links.Count == 0 ? username : SeedOf(links.Min()), ct)).Next;
+    }
+
+    /// <summary>The ids of the vaults that were made for someone from a provider, those taken over included.</summary>
+    internal static async Task<List<Guid>> VaultIdsOfLinkAsync(HarpoDbContext db, Guid linkId, CancellationToken ct) =>
+        (await PersonalVaultIdsAsync(db, SeedOf(linkId), ct)).Used;
+
+    // Not to be taken for a username: longer than a directory's can be, and with a space no other can have.
+    private static string SeedOf(Guid linkId) => $"link {linkId:N}";
+
+    private static async Task<(List<Guid> Used, Guid Next)> PersonalVaultIdsAsync(HarpoDbContext db, string seed, CancellationToken ct)
+    {
+        var used = new List<Guid>();
+        while (true)
         {
-            var id = generation == 1
-                ? DeterministicGuid.For("personal", username)
-                : DeterministicGuid.For("personal", username, generation.ToString());
+            var id = used.Count == 0
+                ? DeterministicGuid.For("personal", seed)
+                : DeterministicGuid.For("personal", seed, (used.Count + 1).ToString());
             if (!await db.Groups.AnyAsync(g => g.Id == id, ct))
             {
-                return id;
+                return (used, id);
             }
+            used.Add(id);
         }
     }
 

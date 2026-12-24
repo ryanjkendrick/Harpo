@@ -3,10 +3,15 @@ namespace Harpo.Data;
 // People who sign in through an OpenID Connect provider. See docs/oidc-design.md.
 
 /// <summary>
-/// Joins someone at a provider to a Harpo username. <see cref="Id"/> is derived from
-/// the provider and their permanent id there, so the same person signing in for the
-/// first time at two sites gets one row. Two people linked to one name at two sites
-/// keep a row each: the clash can be seen, and blocks both until it is settled.
+/// Joins someone at a provider to a Harpo username. Made at their own first sign-in,
+/// and never changed after that. <see cref="Id"/> is derived from the provider, their
+/// permanent id there and the username, so whatever sites do before they sync stays
+/// visible: the same person getting the same name at two sites is one row, but two
+/// people with one name, or one person with two names, are two rows, and a clash.
+/// <para>
+/// A removed link stays: its name goes to nobody else by itself, as what belonged to
+/// that person may still be here. See <see cref="SignInLinkState"/>.
+/// </para>
 /// </summary>
 public class SignInLink : IReplicatedRow
 {
@@ -17,8 +22,6 @@ public class SignInLink : IReplicatedRow
     public string Subject { get; set; } = "";
     /// <summary>Normalized (lower-case), as in <see cref="GroupMember.Username"/>.</summary>
     public string Username { get; set; } = "";
-    /// <summary>The site admin who linked them, or empty: made at their own sign-in.</summary>
-    public string LinkedBy { get; set; } = "";
     public DateTime LinkedAtUtc { get; set; }
 
     public string OriginSiteId { get; set; } = "";
@@ -26,13 +29,33 @@ public class SignInLink : IReplicatedRow
     public DateTime UpdatedAtUtc { get; set; }
     public bool IsDeleted { get; set; }
 
-    public static Guid IdFor(string provider, string subject) => DeterministicGuid.For("sign-in-link", provider, subject);
+    public static Guid IdFor(string provider, string subject, string username) =>
+        DeterministicGuid.For("sign-in-link", provider, subject, username);
+}
+
+/// <summary>
+/// What a site admin decided about a link; <see cref="Id"/> is the link's. No row means
+/// that nobody has: the link is as good as the name is free (see
+/// <see cref="Services.SignInLinkService"/>). A row of its own, so that someone signing in
+/// at a site that has not heard of the decision cannot undo it.
+/// </summary>
+public class SignInLinkState : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    /// <summary>True: the person no longer has the username. False: it is theirs, with all that belongs to it.</summary>
+    public bool IsRemoved { get; set; }
+    public string DecidedBy { get; set; } = "";
+    public DateTime DecidedAtUtc { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
 }
 
 /// <summary>
 /// What the provider called someone at their last sign-in. <see cref="Id"/> is the
-/// link's. A row of its own, as it changes by itself: a new name arriving at one site
-/// must not bring back a link that was removed at another shortly before.
+/// link's. A row of its own, as it changes by itself.
 /// </summary>
 public class SignInProfile : IReplicatedRow
 {

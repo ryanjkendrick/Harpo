@@ -73,7 +73,8 @@ internal sealed class ReplicatedTable<T>(Func<HarpoDbContext, DbSet<T>> table, F
 /// of tables keeps marks of its own, and is only sent to a site that asks for it.
 /// <para>
 /// To add tables after a release: a new stream, never one of these. A site that knows a
-/// stream counts all of its rows as received.
+/// stream counts all of its rows as received. Columns encrypted with the master key need
+/// more than this: see where the engine re-encrypts what arrives, and <see cref="KeyRotation"/>.
 /// </para>
 /// </summary>
 internal static class ReplicatedTables
@@ -137,13 +138,13 @@ internal static class ReplicatedTables
     {
         [Links] =
         [
-            new ReplicatedTable<SignInLink>(db => db.SignInLinks, r => r.SignInLinks, (from, to) =>
+            // Two versions of one link differ in nothing else: the rest is what its id is made of.
+            new ReplicatedTable<SignInLink>(db => db.SignInLinks, r => r.SignInLinks, (from, to) => to.LinkedAtUtc = from.LinkedAtUtc),
+            new ReplicatedTable<SignInLinkState>(db => db.SignInLinkStates, r => r.SignInLinkStates, (from, to) =>
             {
-                to.Provider = from.Provider;
-                to.Subject = from.Subject;
-                to.Username = from.Username;
-                to.LinkedBy = from.LinkedBy;
-                to.LinkedAtUtc = from.LinkedAtUtc;
+                to.IsRemoved = from.IsRemoved;
+                to.DecidedBy = from.DecidedBy;
+                to.DecidedAtUtc = from.DecidedAtUtc;
             }),
             new ReplicatedTable<SignInProfile>(db => db.SignInProfiles, r => r.SignInProfiles, (from, to) => to.DisplayName = from.DisplayName),
         ],

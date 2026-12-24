@@ -51,8 +51,12 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
     public DbSet<SignInLink> SignInLinks => Set<SignInLink>();
+    public DbSet<SignInLinkState> SignInLinkStates => Set<SignInLinkState>();
     public DbSet<SignInProfile> SignInProfiles => Set<SignInProfile>();
     public DbSet<StreamCursor> StreamCursors => Set<StreamCursor>();
+
+    /// <summary>The links that no site admin has removed.</summary>
+    public IQueryable<SignInLink> LiveSignInLinks => SignInLinks.Where(l => !SignInLinkStates.Any(s => s.Id == l.Id && s.IsRemoved));
 
     /// <summary>
     /// Set by the replication engine while applying rows received from a peer, so
@@ -199,9 +203,12 @@ public class HarpoDbContext : DbContext
 
         modelBuilder.Entity<SignInLink>(b =>
         {
-            b.HasIndex(x => x.Username); // not unique: see SignInLink on clashes
+            b.HasIndex(x => x.Username); // neither is unique: see SignInLink on clashes
+            b.HasIndex(x => new { x.Provider, x.Subject });
             b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
         });
+
+        modelBuilder.Entity<SignInLinkState>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 
         modelBuilder.Entity<SignInProfile>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 

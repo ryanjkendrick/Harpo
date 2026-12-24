@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224045349_AddSignInLinks";
+    public override string LastMigrationId => "20261224060418_AddSignInLinks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -693,10 +693,6 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("LinkedAtUtc")
                     .HasColumnType("TEXT");
 
-                b.Property<string>("LinkedBy")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
                 b.Property<long>("OriginSeq")
                     .HasColumnType("INTEGER");
 
@@ -725,7 +721,45 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
+                b.HasIndex("Provider", "Subject");
+
                 b.ToTable("SignInLinks");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SignInLinkState", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("DecidedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DecidedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsRemoved")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("SignInLinkStates");
             });
 
         modelBuilder.Entity("Harpo.Data.SignInProfile", b =>

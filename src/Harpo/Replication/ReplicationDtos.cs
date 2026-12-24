@@ -42,6 +42,7 @@ public sealed class PullResponse
     public List<CodeRemoval> CodeRemovals { get; set; } = new();
     public List<AccountNotice> AccountNotices { get; set; } = new();
     public List<SignInLink> SignInLinks { get; set; } = new();
+    public List<SignInLinkState> SignInLinkStates { get; set; } = new();
     public List<SignInProfile> SignInProfiles { get; set; } = new();
     /// <summary>False from a site on a version without accounts, which does not send the field.</summary>
     public bool KnowsAccounts { get; set; }

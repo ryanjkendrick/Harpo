@@ -510,7 +510,7 @@ public sealed class AccountService
                 await MarkRemovedAsync(db, other, ct);
             }
             removed = accounts.Count - 1;
-            unlinked = await SignInLinkService.RemoveAllAsync(db, username, ct); // it would go on blocking the account
+            unlinked = await SignInLinkService.RemoveAllAsync(db, username, username, Now, ct); // it would go on blocking the account
             var kept = accounts[0].Account;
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
@@ -566,7 +566,7 @@ public sealed class AccountService
         {
             throw new VaultValidationException($"There is already an account named '{username}'.", "username");
         }
-        if (await db.SignInLinks.AnyAsync(l => !l.IsDeleted && l.Username == username, ct))
+        if (await db.LiveSignInLinks.AnyAsync(l => l.Username == username, ct))
         {
             throw new VaultValidationException($"'{username}' is someone who signs in with single sign-on. Choose another username.", "username");
         }

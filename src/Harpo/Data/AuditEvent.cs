@@ -77,6 +77,8 @@ public static class AuditActions
     public const string SecondFactor = "account.codes";
     /// <summary>Someone from an OpenID Connect provider got a username here; the detail says how.</summary>
     public const string SignInLinkMake = "sso.link";
+    /// <summary>A site admin settled that a username belongs to someone from a provider, with all there is under it.</summary>
+    public const string SignInLinkKeep = "sso.keep";
     public const string SignInLinkRemove = "sso.unlink";
     /// <summary>A whole vault was downloaded as a plain-text file (a bulk decrypt).</summary>
     public const string VaultExport = "vault.export";

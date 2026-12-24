@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261224045349_AddSignInLinks")]
+[Migration("20261224060418_AddSignInLinks")]
 partial class AddSignInLinks
 {
     /// <inheritdoc />
@@ -691,10 +691,6 @@ partial class AddSignInLinks
                 b.Property<DateTime>("LinkedAtUtc")
                     .HasColumnType("TEXT");
 
-                b.Property<string>("LinkedBy")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
                 b.Property<long>("OriginSeq")
                     .HasColumnType("INTEGER");
 
@@ -723,7 +719,45 @@ partial class AddSignInLinks
 
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
+                b.HasIndex("Provider", "Subject");
+
                 b.ToTable("SignInLinks");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SignInLinkState", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("DecidedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DecidedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsRemoved")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("SignInLinkStates");
             });
 
         modelBuilder.Entity("Harpo.Data.SignInProfile", b =>

@@ -11,8 +11,9 @@ namespace Harpo.Security;
 public sealed record LocalAccount(Account Account, AccountState? State, AccountPassword? Password, bool Clashes)
 {
     /// <summary>
-    /// Blocked while two accounts share the name. They may be two people, made on
-    /// two sites before those synced, so neither is taken for the right one.
+    /// Blocked while two accounts share the name, or an account and someone from an
+    /// OpenID Connect provider. They may be two people, made on two sites before those
+    /// synced, so neither is taken for the right one.
     /// </summary>
     public bool CanSignIn => !Clashes && State?.IsDisabled != true && !string.IsNullOrEmpty(Password?.EncryptedHash);
 
@@ -56,7 +57,7 @@ public sealed partial class LocalAuthenticator : IAuthenticator, IAccountStatus,
         var names = accounts.CountBy(a => a.Username).ToDictionary();
         var held = names.Keys.ToList();
         var linked = held.Count == 0 ? []
-            : await db.SignInLinks.Where(l => !l.IsDeleted && held.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct);
+            : await db.LiveSignInLinks.Where(l => held.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct);
         return accounts
             .Select(a => new LocalAccount(a, states.GetValueOrDefault(a.Id), passwords.GetValueOrDefault(a.Id),
                 names[a.Username] > 1 || linked.Contains(a.Username)))

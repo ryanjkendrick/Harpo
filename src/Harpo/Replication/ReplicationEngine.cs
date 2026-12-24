@@ -146,7 +146,12 @@ public class ReplicationEngine
         await db.SaveChangesAsync(ct);
     }
 
-    internal static string PeerSettingPrefix(PeerFeature feature) => feature == PeerFeature.Accounts ? "peer-accounts:" : "peer-links:";
+    internal static string PeerSettingPrefix(PeerFeature feature) => feature switch
+    {
+        PeerFeature.Accounts => "peer-accounts:",
+        PeerFeature.Links => "peer-links:",
+        _ => throw new ArgumentOutOfRangeException(nameof(feature)),
+    };
     internal const string PeerKnows = "yes";
     internal const string PeerIsOlder = "no";
 

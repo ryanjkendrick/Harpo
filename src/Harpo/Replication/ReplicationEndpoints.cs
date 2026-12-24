@@ -23,7 +23,7 @@ public static class ReplicationEndpoints
             {
                 return DenyResult(options.Value);
             }
-            tracker.NoteSite(request.SiteId, request.AccountVector is not null, request.Streams.ContainsKey(ReplicatedTables.Links));
+            tracker.NoteCaller(request);
             var response = await engine.BuildResponseAsync(request, ct);
             return Results.Ok(response);
         });
