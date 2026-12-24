@@ -103,7 +103,8 @@ account is removed as part of it.
 
 **Removing a link** gives the name to nobody. What belonged to that person may still be here,
 so the next one with the same name is refused, and so is that person, until a site admin says
-whose it is. That is a decision of its own (*keep*), and audited.
+whose it is. That is a decision of its own (*keep*), and audited. It covers what the admin could
+know: when somebody else with the name is removed later, the question is open again.
 
 ### Two sites
 
@@ -117,7 +118,7 @@ another person. Otherwise they are blocked until a site admin settles it.
 | The same person signed in at both, with the same name | One link, nothing to settle |
 | Two people were linked to one name | Both are blocked |
 | One person was linked to two names, having been renamed in between | They are blocked, and so is anybody else with one of the names |
-| Somebody was linked to a name that has a vault, one-time codes, a checked membership or an account (even a removed one) at the other site | They are blocked. The account or the AD user keeps what is theirs, but a local account that still exists is blocked too |
+| Somebody was linked to a name that has a vault (even one a site admin has taken over), one-time codes, a checked membership or an account (even a removed one) at the other site | They are blocked. The account or the AD user keeps what is theirs, but a local account that still exists is blocked too |
 
 For this to stay visible, the username is part of what identifies a link, and the personal
 vault of somebody from the provider is identified by their link. So the vaults of two people
@@ -244,6 +245,10 @@ The refresh token joins master key rotation.
   site, that person gets the membership. That is the price of adding people in advance.
 - Once a site admin has said whose a name is, only another link or a local account blocks it
   again. A vault or membership that arrives later from a site that was behind doesn't.
+- A checked membership counts as somebody else's if it is older than the link. If it was added
+  after the link was made, by a site that hadn't heard of the link, or if the sites' clocks
+  differ by more than the time in between, it goes to the person with the link. This needs
+  somebody from the directory who was added to a group but has never opened Harpo.
 - If the provider's address changes, all links stop matching. A setting to carry them over can
   follow if someone needs it.
 - Someone disabled at Google may keep a session for up to `Auth__SessionHours`.
@@ -262,9 +267,12 @@ Each is its own pull request into `develop`:
 1. **Links and replication**, and the rules under *Who is who*. Nothing visible changes.
 2. **Signing in**: the button, startup checks, site admins, and re-checking sessions. A session
    belongs to a link: it ends at every site when the link is removed or blocked, and that is
-   checked again as the session opens.
+   checked again as the session opens. **A name with a link can't be used with a directory or
+   local password at any site**, also where a site is still on AD while another already uses
+   the provider. Otherwise two people would share the vault that belongs to the link.
 3. **People who used Harpo before**, the Administration lists, and adding members. Settling a
-   clash by removing the local account shows what goes with the name first.
+   clash by removing the local account shows what goes with the name first. A checked membership
+   records which link it was meant for.
 4. **With Active Directory.**
 5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
    saying whether the project tested it or not.
