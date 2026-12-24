@@ -650,6 +650,124 @@ public class SignInLinkTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_decision_covers_only_the_people_its_site_knew_of_whatever_the_clocks_say(bool account, bool removedBeforeTheDecision)
+    {
+        var ahead = new ManualTime();
+        ahead.Advance(TimeSpan.FromMinutes(3));
+        using var hq = new LinkSite("hq", ahead);
+        await hq.NameAsync("1", "ann");
+        var ada = await _branch.Local.SetUpAsync();
+        var other = Guid.Empty;
+        if (account)
+        {
+            other = await _branch.Local.AddAsync(ada, "ann");
+        }
+        else
+        {
+            await _branch.NameAsync("2", "ann");
+        }
+        await StoreInVaultAsync(_branch, "ann", "of the other");
+        if (removedBeforeTheDecision)
+        {
+            if (account)
+            {
+                await _branch.Local.Accounts.SetDisabledAsync(ada, other, true);
+            }
+            await RemoveOtherAsync();
+        }
+        await hq.Links.KeepAsync(Root, IdOf("1", "ann")); // has heard of nobody else
+        await SyncAsync(hq, _branch);
+        if (!removedBeforeTheDecision)
+        {
+            Assert.Equal(LinkRefusal.Clash, await hq.RefusalAsync("1", "ann"));
+            await RemoveOtherAsync(); // earlier than the decision, by this clock
+            await SyncAsync(hq, _branch);
+        }
+
+        Assert.Equal(LinkRefusal.Clash, await hq.RefusalAsync("1", "ann"));
+        Assert.Equal(LinkRefusal.Clash, await _branch.RefusalAsync("1", "ann"));
+        await _branch.Links.KeepAsync(Root, IdOf("1", "ann")); // now somebody has said so
+        await SyncAsync(hq, _branch);
+        Assert.Equal("ann", await hq.NameAsync("1", "ann"));
+        Assert.Equal("ann", await _branch.NameAsync("1", "ann"));
+
+        Task RemoveOtherAsync() => account
+            ? _branch.Local.Accounts.RemoveAsync(ada, other, confirmBelongings: true) : _branch.Links.RemoveAsync(Root, IdOf("2", "ann"));
+    }
+
+    [Fact]
+    public async Task Whoever_got_the_name_back_and_lost_it_again_is_not_covered_by_an_earlier_decision()
+    {
+        using var third = new LinkSite("third", _clock);
+        await _hq.NameAsync("2", "sam");
+        await third.NameAsync("1", "sam");
+        await _hq.Links.RemoveAsync(Root, IdOf("2", "sam"));
+        await SyncAsync(_hq, _branch);
+        await SyncAsync(_hq, third);
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam")); // knows that 2 was removed
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await _branch.Links.KeepAsync(Root, IdOf("2", "sam")); // knows nothing of 1
+        await _branch.NameAsync("2", "sam");
+        await StoreInVaultAsync(_branch, "sam", "of 2");
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await _branch.Links.RemoveAsync(Root, IdOf("2", "sam"));
+
+        await SyncAsync(_hq, _branch);
+
+        Assert.Equal(LinkRefusal.Clash, await _hq.RefusalAsync("1", "sam"));
+        await _hq.Links.KeepAsync(Root, IdOf("1", "sam"));
+        Assert.Equal("sam", await _hq.NameAsync("1", "sam"));
+    }
+
+    [Theory]
+    [InlineData("vault")]
+    [InlineData("group")]
+    public async Task Somebody_new_is_not_blocked_at_the_next_site_because_its_clock_is_behind(string makes)
+    {
+        var ahead = new ManualTime();
+        ahead.Advance(TimeSpan.FromMinutes(3));
+        using var hq = new LinkSite("hq", ahead);
+        await hq.NameAsync("1", "bob");
+        await SyncAsync(hq, _branch);
+        Assert.Equal("bob", await _branch.NameAsync("1", "bob"));
+        if (makes == "vault")
+        {
+            await _branch.Site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+        }
+        else
+        {
+            await _branch.Site.Groups.CreateGroupAsync(TestSite.User("bob"), "his", "");
+        }
+
+        await SyncAsync(hq, _branch);
+
+        Assert.Equal("bob", await hq.NameAsync("1", "bob"));
+        Assert.Equal("bob", await _branch.NameAsync("1", "bob"));
+    }
+
+    [Fact]
+    public async Task A_vault_that_was_purged_still_shows_that_somebody_was_here()
+    {
+        await _branch.NameAsync("1", "ann");
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        var ann = TestSite.User("ann"); // from the directory at hq, which has not heard of the link
+        var vault = await _hq.Site.Groups.EnsurePersonalVaultAsync(ann);
+        var group = await _hq.Site.Groups.CreateGroupAsync(ann, "hers", "");
+        await _hq.Site.Vault.CreateEntryAsync(ann, group.Id, "bank", "", "", "", "", "pw");
+        await _hq.Site.Groups.TakeOverPersonalVaultAsync(Root, vault.Id, "Ann's old vault");
+        await _hq.Site.Groups.DeleteGroupAsync(Root, vault.Id);
+        await _hq.Site.Purge.PurgeGroupAsync(Root, vault.Id);
+
+        await SyncAsync(_hq, _branch);
+
+        Assert.Equal(LinkRefusal.Clash, await _branch.RefusalAsync("1", "ann"));
+    }
+
     [Fact]
     public async Task Keeping_one_of_two_names_of_a_person_ends_the_sessions_under_the_other()
     {
@@ -718,7 +836,7 @@ public class SignInLinkTests : IDisposable
         Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
         await using var db = _hq.Site.Db.CreateDbContext();
         var state = await db.SignInLinkStates.SingleAsync();
-        Assert.Equal(("ada", _clock.GetUtcNow().UtcDateTime.AddTicks(1)), (state.DecidedBy, state.DecidedAtUtc)); // just after what it settles
+        Assert.Equal(("ada", _clock.GetUtcNow().UtcDateTime), (state.DecidedBy, state.DecidedAtUtc));
     }
 
     [Fact]
@@ -745,13 +863,15 @@ public class SignInLinkTests : IDisposable
         Assert.Equal(await _hq.DumpAsync(), await _branch.DumpAsync());
     }
 
-    public static TheoryData<int> Seeds() =>
-        [.. Enumerable.Range(int.Parse(Environment.GetEnvironmentVariable("HARPO_SEED") ?? "1"), int.Parse(Environment.GetEnvironmentVariable("HARPO_SEEDS") ?? "8"))];
+    // By default those that notice when one of the rules is taken out.
+    public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("HARPO_SEEDS") is { } count
+        ? [.. Enumerable.Range(int.Parse(Environment.GetEnvironmentVariable("HARPO_SEED") ?? "1"), int.Parse(count))]
+        : [4, 6, 7, 10, 20, 32, 41, 43];
 
     /// <summary>
     /// Everything that may happen, in any order, at three sites that sync now and then. Every
     /// password carries the name of who stored it, and nobody may ever see one of another
-    /// person, unless a site admin has given them the username since it was stored.
+    /// person, unless a site admin has given them the username at a site that knew of that person.
     /// Set HARPO_SEEDS (and HARPO_SEED, the first) to try many more.
     /// </summary>
     [Theory]
@@ -759,12 +879,13 @@ public class SignInLinkTests : IDisposable
     public async Task Whatever_happens_in_any_order_nobody_sees_the_passwords_of_another_person(int seed)
     {
         var random = new Random(seed);
-        using var third = new LinkSite("third", _clock);
-        var sites = new[] { _hq, _branch, third };
-        string[] names = ["ann", "bob"], people = ["1", "2", "3"];
+        var clocks = new[] { new ManualTime(), new ManualTime(), new ManualTime() }; // up to five minutes apart
+        Array.ForEach(clocks, c => c.Advance(TimeSpan.FromSeconds(random.Next(300))));
+        using LinkSite hq = new("hq", clocks[0]), branch = new("branch", clocks[1]), third = new("third", clocks[2]);
+        var sites = new[] { hq, branch, third };
+        string[] names = ["ann", "ann", "ann", "bob"], people = ["1", "2", "3"];
         var steps = new List<string>();
-        var storedAt = new Dictionary<string, int>(); // password -> how many steps came before
-        var given = new Dictionary<(string Person, string Name), int>(); // by a site admin -> the same
+        var given = new HashSet<(string Person, string Name, string Other)>(); // by a site admin who could know of the other
         var admins = new List<UserContext>();
         foreach (var site in sites)
         {
@@ -776,10 +897,11 @@ public class SignInLinkTests : IDisposable
 
         for (var step = 0; step < 45; step++)
         {
-            _clock.Advance(TimeSpan.FromSeconds(random.Next(1, 100)));
+            var passed = TimeSpan.FromSeconds(random.Next(1, 100));
+            Array.ForEach(clocks, c => c.Advance(passed));
             var i = random.Next(3);
             var site = sites[i];
-            var name = names[random.Next(2)];
+            var name = names[random.Next(names.Length)];
             await using var db = site.Site.Db.CreateDbContext();
             switch (random.Next(20))
             {
@@ -795,9 +917,9 @@ public class SignInLinkTests : IDisposable
                 case 12:
                     try
                     {
-                        await site.Local.AddAsync(admins[i], name);
+                        var id = await site.Local.AddAsync(admins[i], name);
                         steps.Add($"{site.Site.SiteId} makes account {name}");
-                        await StoreAsync(site, name, $"account at {site.Site.SiteId}");
+                        await StoreAsync(site, name, $"{id:N}");
                     }
                     catch (Exception e) when (e is VaultValidationException or NameInUseException)
                     {
@@ -831,7 +953,9 @@ public class SignInLinkTests : IDisposable
                         && !await db.Accounts.AnyAsync(a => a.Username == name && !a.IsDeleted))
                     {
                         await site.Links.KeepAsync(Root, keep.Id);
-                        given[(keep.Subject, name)] = steps.Count;
+                        var others = await db.SignInLinks.Where(l => l.Username == name).Select(l => l.Subject).ToListAsync();
+                        others.AddRange((await db.Accounts.Where(a => a.Username == name).Select(a => a.Id).ToListAsync()).Select(id => $"{id:N}"));
+                        given.UnionWith(others.Append("directory").Select(other => (keep.Subject, name, other)));
                         steps.Add($"{site.Site.SiteId} gives {name} to {keep.Subject}");
                     }
                     break;
@@ -840,17 +964,17 @@ public class SignInLinkTests : IDisposable
             {
                 for (var round = 0; round < 2; round++)
                 {
-                    await SyncAsync(_hq, _branch);
-                    await SyncAsync(_branch, third);
-                    await SyncAsync(_hq, third);
+                    await SyncAsync(hq, branch);
+                    await SyncAsync(branch, third);
+                    await SyncAsync(hq, third);
                 }
                 steps.Add("all sync");
-                Assert.True((await _hq.DumpAsync()).SequenceEqual(await _branch.DumpAsync()) && (await _hq.DumpAsync()).SequenceEqual(await third.DumpAsync()), Log());
+                Assert.True((await hq.DumpAsync()).SequenceEqual(await branch.DumpAsync()) && (await hq.DumpAsync()).SequenceEqual(await third.DumpAsync()), Log());
                 foreach (var visited in sites)
                 {
                     foreach (var visitor in people)
                     {
-                        await VisitAsync(visited, visitor, names[random.Next(2)], store: false);
+                        await VisitAsync(visited, visitor, names[random.Next(names.Length)], store: false);
                     }
                 }
             }
@@ -865,7 +989,7 @@ public class SignInLinkTests : IDisposable
                 steps.Add($"{who} in at {at.Site.SiteId} as {outcome.Username}");
                 foreach (var secret in await SeesAsync(at, outcome.Username))
                 {
-                    Assert.True(secret.StartsWith($"{who} ") || given.GetValueOrDefault((who, outcome.Username), -1) > storedAt[secret], $"{who} sees '{secret}': {Log()}");
+                    Assert.True(secret.StartsWith($"{who} ") || given.Contains((who, outcome.Username, secret.Split(' ')[0])), $"{who} sees '{secret}': {Log()}");
                 }
                 if (store)
                 {
@@ -879,7 +1003,6 @@ public class SignInLinkTests : IDisposable
         async Task StoreAsync(LinkSite at, string username, string who)
         {
             var secret = $"{who} {steps.Count}";
-            storedAt[secret] = steps.Count;
             await StoreInVaultAsync(at, username, secret);
             steps.Add($"stored '{secret}' as {username} at {at.Site.SiteId}");
         }

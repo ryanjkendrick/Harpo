@@ -45,6 +45,8 @@ public class SignInLinkState : IReplicatedRow
     public Guid Id { get; set; }
     /// <summary>True: the person no longer has the username. False: it is theirs, with all that belongs to it.</summary>
     public bool IsRemoved { get; set; }
+    /// <summary>For a link that is kept, the removals of others with the name that the admin's site knew of.</summary>
+    public string Settled { get; set; } = "";
     public string DecidedBy { get; set; } = "";
     public DateTime DecidedAtUtc { get; set; }
 

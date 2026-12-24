@@ -152,22 +152,29 @@ public sealed partial class SignInLinkService
         {
             return false;
         }
-        // What a site admin has said about the name counts until somebody else with it is removed:
-        // the admin may not have known of that person, or of what they stored under it.
-        var keptAt = await db.SignInLinkStates.Where(s => s.Id == link.Id).Select(s => (DateTime?)s.DecidedAtUtc).SingleOrDefaultAsync(ct);
-        return keptAt > await LastRemovalAsync(db, link, ct) || !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
+        var kept = await db.SignInLinkStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == link.Id, ct);
+        return kept is not null
+            ? (await RemovalsAsync(db, link, ct)).All(kept.Settled.Split(' ').Contains)
+            : !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
     }
 
-    /// <summary>When somebody else with the username of <paramref name="link"/> was last removed, another link or an account.</summary>
-    private static async Task<DateTime> LastRemovalAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
+    /// <summary>
+    /// Every removal of somebody else with the username of <paramref name="link"/>, another link
+    /// or an account: who, and when. A site admin's decision lists those it settles. One that
+    /// is not on the list opens the question again, whatever the times say: the admin did not
+    /// know of that person, or they have had the name again since.
+    /// </summary>
+    private static async Task<List<string>> RemovalsAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
     {
-        var removedLink = await db.SignInLinkStates
+        var links = await db.SignInLinkStates.AsNoTracking()
             .Where(s => s.IsRemoved && s.Id != link.Id && db.SignInLinks.Any(l => l.Id == s.Id && l.Username == link.Username))
-            .MaxAsync(s => (DateTime?)s.DecidedAtUtc, ct) ?? DateTime.MinValue;
-        var removedAccount = await db.Accounts.Where(a => a.IsDeleted && a.Username == link.Username)
-            .MaxAsync(a => (DateTime?)a.UpdatedAtUtc, ct) ?? DateTime.MinValue;
-        return removedLink > removedAccount ? removedLink : removedAccount;
+            .Select(s => new { s.Id, At = s.DecidedAtUtc }).ToListAsync(ct);
+        var accounts = await db.Accounts.Where(a => a.IsDeleted && a.Username == link.Username)
+            .Select(a => new { a.Id, At = a.UpdatedAtUtc }).ToListAsync(ct);
+        return links.Concat(accounts).Select(r => Removal(r.Id, r.At)).ToList();
     }
+
+    private static string Removal(Guid id, DateTime at) => $"{id:N}:{at.Ticks}";
 
     /// <summary>
     /// Whether anything shows that the name is, or was, a person other than the one with
@@ -188,12 +195,15 @@ public sealed partial class SignInLinkService
         }
         // Whoever has signed in and looked at their passwords has a vault, if only an empty one. The
         // vault of somebody without a link shows by its id that they were here, even once a site
-        // admin has taken it over and it has no owner any more.
+        // admin has taken it over, so that it has no owner any more, or it has been purged.
         var own = link is null ? [] : await GroupService.VaultIdsOfLinkAsync(db, link.Id, ct);
         var withoutLink = await GroupService.VaultIdsOfNameAsync(db, username, ct);
-        return await db.Groups.AnyAsync(g => !g.IsPurged && ((g.OwnerUsername == username && !own.Contains(g.Id)) || withoutLink.Contains(g.Id)), ct)
-            // Checked before there was a link, so it was somebody else who was checked.
-            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username && m.CreatedAtUtc < since
+        return withoutLink.Count > 0
+            || await db.Groups.AnyAsync(g => !g.IsPurged && g.OwnerUsername == username && !own.Contains(g.Id), ct)
+            // Checked before there was a link, so it was somebody else who was checked. Not what the person
+            // made: with a clock that is behind at the second site they use, it seems older than their link.
+            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username
+                && (link == null || (m.CreatedAtUtc < since && m.AddedBy != username))
                 && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged), ct);
     }
 
@@ -229,11 +239,11 @@ public sealed partial class SignInLinkService
             }
             others = await db.LiveSignInLinks.Where(l => l.Id != link.Id
                 && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject))).ToListAsync(ct);
-            // Later than every removal it settles, also one from a site whose clock is ahead.
-            var last = await LastRemovalAsync(db, link, ct);
-            var now = last > Now ? last : Now;
+            var now = Now;
+            var settled = (await RemovalsAsync(db, link, ct))
+                .Concat(others.Where(l => l.Username == link.Username).Select(l => Removal(l.Id, now)));
             await DecideAsync(db, others, removed: true, admin.Username, now, ct);
-            await DecideAsync(db, [link], removed: false, admin.Username, now.AddTicks(1), ct);
+            await DecideAsync(db, [link], removed: false, admin.Username, now, ct, string.Join(' ', settled));
             await db.SaveChangesAsync(ct);
         }
         foreach (var username in others.Select(l => l.Username).Append(link.Username).Distinct())
@@ -287,7 +297,7 @@ public sealed partial class SignInLinkService
     }
 
     private static async Task DecideAsync(
-        HarpoDbContext db, List<SignInLink> links, bool removed, string by, DateTime now, CancellationToken ct)
+        HarpoDbContext db, List<SignInLink> links, bool removed, string by, DateTime now, CancellationToken ct, string settled = "")
     {
         foreach (var link in links)
         {
@@ -296,7 +306,7 @@ public sealed partial class SignInLinkService
             {
                 db.SignInLinkStates.Add(state = new SignInLinkState { Id = link.Id });
             }
-            (state.IsRemoved, state.DecidedBy, state.DecidedAtUtc) = (removed, by, now);
+            (state.IsRemoved, state.DecidedBy, state.DecidedAtUtc, state.Settled) = (removed, by, now, settled);
         }
     }
 }
