@@ -42,13 +42,21 @@ public sealed class FakeProvider : HttpMessageHandler
     public Dictionary<string, Someone> RefreshTokens { get; } = [];
     public List<string> Revoked { get; } = [];
     public List<string> Scopes { get; } = ["openid", "profile", "email", "offline_access"];
-    public int Asked { get; private set; }
+    public int Requests { get; private set; }
+
+    /// <summary>The error with which it turns down Harpo itself, before anybody has signed in.</summary>
+    public string? Refuses { get; set; }
+    private readonly Dictionary<string, Dictionary<string, string>> _asked = [];
+
+    /// <summary>What the browser was sent with. Harpo tells this provider directly, and the address only says which request it is.</summary>
+    public Dictionary<string, string> Asked(Uri sentTo) => _asked[QueryHelpers.ParseQuery(sentTo.Query)["request_uri"].ToString()];
 
     /// <summary>What every address answers, if set.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? Instead { get; set; }
     public bool SendsRefreshTokens { get; set; } = true;
     public bool SendsNewIdTokens { get; set; } = true;
     public bool Rotates { get; set; } = true;
+    public string TokenPath { get; set; } = "/token";
     public string TokenIssuer { get; set; } = Issuer;
     public string TokenAudience { get; set; } = ClientId;
 
@@ -61,7 +69,7 @@ public sealed class FakeProvider : HttpMessageHandler
     /// <summary>The person signs in there: the address the browser is sent back to.</summary>
     public string Authorize(Uri sentTo, Someone person)
     {
-        var asked = QueryHelpers.ParseQuery(sentTo.Query).ToDictionary(p => p.Key, p => p.Value.ToString());
+        var asked = Asked(sentTo);
         var code = Guid.NewGuid().ToString("N");
         _codes[code] = (person, asked);
         return QueryHelpers.AddQueryString(asked["redirect_uri"], new Dictionary<string, string?> { ["code"] = code, ["state"] = asked["state"] });
@@ -69,7 +77,7 @@ public sealed class FakeProvider : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        Asked++;
+        Requests++;
         _published ??= _key;
         if (Instead?.Invoke(request) is { } other)
         {
@@ -81,12 +89,17 @@ public sealed class FakeProvider : HttpMessageHandler
             case "/.well-known/openid-configuration":
                 return Json(new
                 {
-                    issuer = Issuer, authorization_endpoint = Issuer + "/authorize", token_endpoint = Issuer + "/token", jwks_uri = Issuer + "/keys",
-                    userinfo_endpoint = Issuer + "/me", revocation_endpoint = Issuer + "/revoke", end_session_endpoint = Issuer + "/bye", scopes_supported = Scopes,
+                    issuer = Issuer, authorization_endpoint = Issuer + "/authorize", token_endpoint = Issuer + TokenPath, jwks_uri = Issuer + "/keys",
+                    pushed_authorization_request_endpoint = Issuer + "/ask", userinfo_endpoint = Issuer + "/me", revocation_endpoint = Issuer + "/revoke", end_session_endpoint = Issuer + "/bye", scopes_supported = Scopes,
                 });
             case "/keys":
                 var key = JsonWebKeyConverter.ConvertFromRSASecurityKey(new RsaSecurityKey(_published.Rsa.ExportParameters(false)) { KeyId = _published.KeyId });
                 return Json(new { keys = new[] { new { kty = key.Kty, kid = key.Kid, n = key.N, e = key.E, use = "sig" } } });
+            case "/ask" when Refuses is { } error:
+                return Json(new { error }, HttpStatusCode.BadRequest);
+            case "/ask":
+                _asked["urn:1"] = form;
+                return Json(new { request_uri = "urn:1", expires_in = 60 }, HttpStatusCode.Created);
             case "/me":
                 var token = new JsonWebToken(request.Headers.Authorization!.Parameter);
                 return Json(People[token.GetPayloadValue<string>("person")].More);
@@ -398,11 +411,11 @@ public class ProviderTests
         await using var site = await ProviderSite.StartAsync();
 
         var sentTo = await site.GoAsync("/login/provider?returnUrl=%2Fgroups");
-        var asked = QueryHelpers.ParseQuery(sentTo.Query);
+        var asked = site.Provider.Asked(sentTo);
         Assert.StartsWith("https://sso.example/authorize?", sentTo.ToString());
         Assert.Equal(("code", "http://localhost/signin-oidc", "S256", "openid profile email offline_access"),
-            (asked["response_type"].ToString(), asked["redirect_uri"].ToString(), asked["code_challenge_method"].ToString(), asked["scope"].ToString()));
-        Assert.False(asked.ContainsKey("response_mode") && asked["response_mode"] == "form_post");
+            (asked["response_type"], asked["redirect_uri"], asked["code_challenge_method"], asked["scope"]));
+        Assert.NotEqual("form_post", asked.GetValueOrDefault("response_mode"));
         Assert.Equal("/groups", (await site.GoAsync(site.Provider.Authorize(sentTo, Ann("Harpo.Admin", "Other")))).ToString());
 
         var session = Assert.Single(await site.SessionsAsync());
@@ -574,7 +587,7 @@ public class ProviderTests
     public async Task What_the_provider_says_instead_of_a_code_is_not_shown_as_it_is(string error, ProviderProblem expected)
     {
         await using var site = await ProviderSite.StartAsync();
-        var state = QueryHelpers.ParseQuery((await site.GoAsync("/login/provider")).Query)["state"].ToString();
+        var state = site.Provider.Asked(await site.GoAsync("/login/provider"))["state"];
 
         Assert.Equal($"/login?Problem={expected}",
             (await site.GoAsync($"/signin-oidc?error={error}&error_description=%3Cb%3Ehello%3C%2Fb%3E&state={Uri.EscapeDataString(state)}")).ToString());
@@ -593,22 +606,52 @@ public class ProviderTests
         Assert.Contains("nobody can sign in through it for now", other.Log);
     }
 
+    [Fact]
+    public async Task A_provider_that_does_not_accept_the_settings_is_not_said_to_be_down()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        site.Provider.Refuses = "invalid_client";
+
+        Assert.Equal("/login?Problem=Failed", (await site.GoAsync("/login/provider")).ToString());
+        Assert.Contains("Error Nobody can sign in through the provider: Message contains error: 'invalid_client'", site.Log);
+    }
+
     [Theory]
-    [InlineData("openid groups", "openid groups")]
-    [InlineData("", "openid profile email")]
-    public async Task A_refresh_token_is_asked_for_only_where_the_provider_knows_the_word_and_the_settings_do_not_differ(string set, string expected)
+    [InlineData("", true)]
+    [InlineData("openid offline_access", false)] // then they know
+    public async Task A_provider_that_forbids_what_Harpo_asks_for_by_itself_is_explained(string scopes, bool explained)
+    {
+        var settings = ProviderSite.NewSettings();
+        settings.Scopes = scopes;
+        await using var site = await ProviderSite.StartAsync(settings);
+        var back = site.Provider.Authorize(await site.GoAsync("/login/provider"), Ann());
+        site.Provider.Instead = Answer("/token", HttpStatusCode.BadRequest, """{"error":"not_allowed","error_description":"Offline tokens not allowed for the user or client"}""");
+
+        Assert.Equal("/login?Problem=Failed", (await site.GoAsync(back)).ToString());
+
+        Assert.Equal(explained, site.Log.Contains("set Auth:Oidc:Scopes to 'openid profile email'"));
+    }
+
+    [Theory]
+    [InlineData("openid groups", "", "openid groups")]
+    [InlineData("", "", "openid profile email offline_access")]
+    [InlineData("", "unknown", "openid profile email")]
+    [InlineData("", "Keycloak", "openid profile email")]
+    [InlineData("openid offline_access", "Keycloak", "openid offline_access")]
+    public async Task A_refresh_token_is_asked_for_only_where_that_is_needed_and_the_settings_do_not_differ(string set, string which, string expected)
     {
         var settings = ProviderSite.NewSettings();
         settings.Scopes = set;
         await using var site = await ProviderSite.StartAsync(settings, before: provider =>
         {
-            if (set.Length == 0)
+            if (which == "unknown")
             {
                 provider.Scopes.Remove("offline_access");
             }
+            provider.TokenPath = which == "Keycloak" ? "/realms/x/protocol/openid-connect/token" : provider.TokenPath;
         });
 
-        Assert.Equal(expected, QueryHelpers.ParseQuery((await site.GoAsync("/login/provider")).Query)["scope"]);
+        Assert.Equal(expected, site.Provider.Asked(await site.GoAsync("/login/provider"))["scope"]);
     }
 
     [Theory]
@@ -692,13 +735,20 @@ public class ProviderTests
     [InlineData("invalid_grant with a server error")]
     [InlineData("a proxy's page")]
     [InlineData("forged token")]
+    [InlineData("token of another issuer")]
+    [InlineData("token for another application")]
+    [InlineData("user info of somebody else")]
     [InlineData("no user info")]
     public async Task Trouble_that_is_not_about_the_person_signs_out_nobody_until_the_grace_is_over(string what)
     {
         await using var site = await ProviderSite.StartAsync();
-        await site.SignInAsync(Ann());
+        var ann = Ann();
+        await site.SignInAsync(ann);
         switch (what)
         {
+            case "token of another issuer": site.Provider.TokenIssuer = "https://other.example"; break;
+            case "token for another application": site.Provider.TokenAudience = "another application"; break;
+            case "user info of somebody else": ann.More["sub"] = "2"; break;
             case "no connection": site.Provider.Instead = _ => throw new HttpRequestException("no connection"); break;
             case "secret expired": site.Provider.Instead = Answer("/token", HttpStatusCode.Unauthorized, """{"error":"invalid_client"}"""); break;
             case "server error": site.Provider.Instead = Answer("/token", HttpStatusCode.InternalServerError, "oops"); break;
@@ -711,7 +761,7 @@ public class ProviderTests
         await site.SweepAsync(Due);
         await site.SweepAsync(TimeSpan.FromMinutes(200));
         var session = Assert.Single(await site.SessionsAsync());
-        if (what is "forged token" or "no user info")
+        if (what.Contains("token") || what.Contains("user info"))
         {
             // It was renewed all the same, so what is stored has to be the new one.
             Assert.True(site.Provider.RefreshTokens.ContainsKey(site.Local.Site.Crypto.Decrypt(session.EncryptedRefreshToken)));
@@ -734,10 +784,10 @@ public class ProviderTests
             site.NewBrowser();
         }
         site.Provider.Instead = _ => throw new HttpRequestException("no connection");
-        var before = site.Provider.Asked;
+        var before = site.Provider.Requests;
 
         await site.SweepAsync(Due);
-        Assert.Equal(before + 1, site.Provider.Asked); // not five times ten seconds
+        Assert.Equal(before + 1, site.Provider.Requests); // not five times ten seconds
         Assert.Equal(5, (await site.SessionsAsync()).Count);
         site.Provider.Instead = null;
         await site.SweepAsync(TimeSpan.FromSeconds(30));
@@ -826,6 +876,23 @@ public class ProviderTests
         await site.SweepAsync(TimeSpan.Zero);
 
         Assert.Equal([token], site.Provider.Revoked);
+    }
+
+    [Fact]
+    public async Task Whoever_signs_out_and_in_again_stays_signed_in()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(Ann());
+        await site.Local.Sessions.EndAsync(Assert.Single(await site.SessionsAsync()).Id);
+        site.NewBrowser();
+        await site.SignInAsync(Ann());
+
+        await site.SweepAsync(TimeSpan.Zero);
+
+        Assert.Empty(site.Provider.Revoked); // Keycloak would take it to mean both
+        await site.Local.Sessions.EndAsync(Assert.Single(await site.SessionsAsync()).Id);
+        await site.SweepAsync(TimeSpan.Zero);
+        Assert.Single(site.Provider.Revoked);
     }
 
     // ---- one name, one way in ----

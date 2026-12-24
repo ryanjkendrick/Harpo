@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Harpo.Data;
@@ -5,6 +6,7 @@ using Harpo.Services;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Harpo.Security;
@@ -61,7 +63,7 @@ public sealed class ProviderClient(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning("{Provider} could not be asked whether {User} may stay signed in: {Error}", link.Provider, link.Username, ex.Message);
+            logger.LogWarning("{Provider} could not be asked whether {User} may stay signed in: {Error}", link.Provider, link.Username, Explain(ex));
             return new ProviderAnswer(DirectoryAccountStatus.Unavailable, EncryptedRefreshToken: next, IsDown: IsUnreachable(ex));
         }
     }
@@ -126,7 +128,7 @@ public sealed class ProviderClient(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogInformation("A sign-in that has ended could not be revoked at the provider: {Error}", ex.Message);
+            logger.LogInformation("A sign-in that has ended could not be revoked at the provider: {Error}", Explain(ex));
             return !IsUnreachable(ex);
         }
     }
@@ -182,6 +184,17 @@ public sealed class ProviderClient(
 
     private static string? Text(JsonElement answer, string name) =>
         answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    /// <summary>What went wrong, for the log: the cause, without what the libraries wrap around it. Holds no token or secret.</summary>
+    internal static string Explain(Exception? ex)
+    {
+        while (ex?.InnerException is { } inner)
+        {
+            ex = inner;
+        }
+        return ex?.Data[HttpDocumentRetriever.StatusCode] is { } status ? $"it answered {(int)(HttpStatusCode)status}"
+            : ex?.Message.ReplaceLineEndings(" ") ?? "no reason given";
+    }
 
     /// <summary>No connection, or no answer in time. The library that reads the provider's description wraps it.</summary>
     internal static bool IsUnreachable(Exception? ex) => ex switch

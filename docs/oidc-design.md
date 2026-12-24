@@ -50,7 +50,7 @@ Auth__Oidc__Name: "Contoso"
 | `AdminClaim`, `AdminValue` | none | Who is a site admin |
 | `AdminUsers` | none | Site admins by username, for providers that send no roles, such as Google |
 | `RequiredClaim`, `RequiredValue` | none | Who may sign in at all |
-| `Scopes` | `openid profile email`, and `offline_access` if the provider lists it | What Harpo asks for |
+| `Scopes` | `openid profile email`, and `offline_access` if the provider lists it and isn't Keycloak | What Harpo asks for |
 | `Name` | `single sign-on` | What the button calls the provider |
 
 `PublicUrl` is asked for because the usual way, working it out from the request, breaks when a
@@ -59,8 +59,9 @@ button always leads to this address, because the browser has to come back to the
 
 **Harpo stops at startup**, saying what to fix, if a required setting is missing, if
 `PublicUrl` isn't HTTPS (except on `localhost`), or if the provider is one that anybody can
-have an account with (Google, or Entra ID's `common`, `organizations` and `consumers`
-addresses) and there is no `RequiredClaim`. It only warns if the provider can't be reached
+have an account with (Google) and there is no `RequiredClaim`. Entra ID's `common`,
+`organizations` and `consumers` addresses are refused outright: each of their tokens names a
+tenant of its own as the issuer, so they need checks that a team's own tenant doesn't. It only warns if the provider can't be reached
 just then, or if nobody can be a site admin.
 
 ## Who is who
@@ -171,7 +172,7 @@ asked for, because the provider does that. `Auth__SecondFactor=Required` therefo
 cover these people, and Harpo says so at startup.
 
 **Signing out** ends the Harpo session only. The page that follows offers a link to sign out
-of the provider as well.
+of the provider as well, to the address its description gives (`end_session_endpoint`), if any.
 
 **If something goes wrong** the person sees what to do next, not a protocol error. The log has
 the details, never a token or secret.
@@ -191,6 +192,10 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 - **Only a clear refusal counts.** If the provider can't be reached, the 4 hours of grace
   apply as with AD. The same goes for a client secret that has expired, which happens with
   Entra ID: Harpo logs it as an error instead of signing everybody out at once.
+- A few providers send no new token about the person when Harpo asks. If what they do send
+  doesn't have the claims Harpo goes by, the last row applies.
+- A refresh token is not revoked while the person has another session at the site. Keycloak
+  would end that one, too, if it is in the same browser.
 - **Google** sends a refresh token only the first time somebody agrees to it, so its
   users mostly get the last row. A shorter `Auth__SessionHours` helps.
 
@@ -296,9 +301,17 @@ Each is its own pull request into `develop`:
 - **Entra ID and Google** need a real tenant, which the project doesn't have. Without one, the
   guides will say "not tested by us".
 
-To find out with Keycloak in step 2, since the documentation didn't settle it: whether a
-refresh is refused as soon as somebody is disabled, and whether Harpo's checks keep the
-person's session at the provider open longer than it would have been.
+Found out with Keycloak 26.8 in step 2, since the documentation didn't settle it:
+
+| | Ordinary refresh token | With `offline_access` |
+| --- | --- | --- |
+| Somebody is disabled, or signed out by an admin | Refused at once | Refused at once |
+| The person's session at Keycloak | Harpo's checks keep it open, up to its longest duration | Gone right after signing in, if Harpo was the first application |
+| Signing in to the next application | Nothing is asked | The password is asked for again |
+| Keycloak doesn't allow it for a person | Doesn't arise | They can't sign in at all |
+
+So Harpo doesn't ask Keycloak for `offline_access`. The session that stays open there is in the
+same browser as the Harpo session, and doesn't outlast it by more than Keycloak's own idle time.
 
 ## Decisions
 

@@ -7,7 +7,7 @@ of silence and secrets. The mark is his own emblem: Harpocrates is Horus the
 child, and the **wedjat** — the Eye of Horus — was worn as an amulet of
 protection. Harpo's pupil is a keyhole.
 
-People sign in with **accounts kept in Harpo** or with their **Active Directory**
+People sign in with **accounts kept in Harpo**, with **single sign-on** (OpenID Connect) or with their **Active Directory**
 account. Built with **ASP.NET Core + Blazor** (interactive server rendering),
 shipped as a **Docker** container, with built-in **cross-site replication**.
 
@@ -191,8 +191,9 @@ running with an empty key.
 | --- | --- |
 | `Local` | Kept in Harpo |
 | `Ldap` | From Active Directory, and also ones kept in Harpo if `Auth__LocalAccounts` is `true` |
+| `Oidc` | From an OpenID Connect provider such as Entra ID, Google Workspace, Okta, Keycloak, Authentik or Authelia, and also ones kept in Harpo if `Auth__LocalAccounts` is `true` |
 | `Development` | Made-up ones from the configuration, for trying out only |
-| *(not set)* | `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
+| *(not set)* | `Ldap` if `Auth__Ldap__Server` is set, `Oidc` if only `Auth__Oidc__*` is, otherwise `Local` |
 
 ### Accounts kept in Harpo
 
@@ -227,6 +228,54 @@ running with an empty key.
   one way in, so such an account cannot take a name the directory has. A site that uses
   only the directory refuses anybody whose name is an account of another site, and the
   Administration page says who.
+
+### Single sign-on (OpenID Connect)
+
+The sign-in page gets a button that leads to your provider and back. At the provider, make
+an application (a "client") of the kind that has a secret, and register the address
+`https://<your Harpo>/signin-oidc`. Then:
+
+```yaml
+Auth__Mode: "Oidc"
+Auth__Oidc__Authority: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+Auth__Oidc__ClientId: "..."
+Auth__Oidc__ClientSecret__File: "/run/secrets/harpo_oidc"
+Auth__Oidc__PublicUrl: "https://harpo.example.com"     # where people open Harpo
+Auth__Oidc__UsernameClaim: "preferred_username"
+Auth__Oidc__AdminClaim: "roles"                         # who is a site admin
+Auth__Oidc__AdminValue: "Harpo.Admin"
+Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
+```
+
+- **Who is who.** `Auth__Oidc__UsernameClaim` says what a new person is called in Harpo. After
+  the first sign-in only the provider's permanent id counts: somebody renamed there keeps
+  their name and vaults here, and somebody else who gets the old name there does not get
+  them. Choose a claim that people cannot change themselves, because the first to arrive
+  with a name gets it, along with any group it was added to in advance.
+- **A name that already belongs to somebody in Harpo** is refused at a first sign-in. So for
+  now this is for new installations: a way to carry over people who used Harpo
+  before comes in a later version.
+- **Who may sign in** is everybody the provider lets through to Harpo. To narrow it down, use the
+  provider's own assignment, or `Auth__Oidc__RequiredClaim` and `Auth__Oidc__RequiredValue`.
+  Where anybody can have an account (Google), Harpo insists on the latter: with
+  Google Workspace, `hd` and your domain.
+- **Site admins** are those with the claim above, or those named in
+  `Auth__Oidc__AdminUsers` for a provider that sends no roles.
+- **One-time codes** are the provider's part. Harpo asks nobody for one who signs in this way,
+  even with `Auth__SecondFactor=Required`, so require them there.
+- **Someone leaves.** Every `Auth__RevalidateMinutes` (15) Harpo asks the provider
+  whether each person may stay. If it says no, or they are no longer allowed in or
+  no longer a site admin, the session ends. If it does not answer, sessions carry on for
+  `Auth__RevalidateGraceMinutes`. Harpo needs a refresh token for this. If the provider sends none, which is
+  the rule with Google, a session ends `Auth__SessionHours` after signing in, however busy.
+- **Signing out** ends the session in Harpo, and the page that follows leads on to signing
+  out of the provider.
+- **If the provider is down** nobody new gets in. An account kept in Harpo
+  (`Auth__LocalAccounts=true`), with one-time codes switched on, is the way around it.
+- **Several sites** must all use the same provider, and must all run 0.11 or later before
+  anybody new can sign in. Register the address of each.
+- **A provider with a certificate of your own authority:** mount the authority's certificate
+  and set `SSL_CERT_FILE` to its path.
 
 ### Active Directory settings
 
@@ -1137,8 +1186,8 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__Export__AllGroupsEnabled` | `false` | Allow site admins to download every shared group as one plain-text zip archive (never personal vaults); also needs `Harpo__Export__Enabled` — see "Import and export" |
 | `Harpo__Export__MinSecondsBetweenAllGroupsExports` | `60` | Per-user cooldown between all-groups archives |
 | `Harpo__Connections__MaxPerUser` | `20` | Interactive connections (roughly: open Harpo tabs) one account may hold at once; `0` = no limit |
-| `Auth__Mode` | *(empty)* | `Local` (accounts kept in Harpo), `Ldap` or `Development`. Empty means `Ldap` if `Auth__Ldap__Server` is set, otherwise `Local` |
-| `Auth__LocalAccounts` | `false` | With `Ldap`: also allow accounts kept in Harpo, for example an emergency one for when the directory is down |
+| `Auth__Mode` | *(empty)* | `Local` (accounts kept in Harpo), `Ldap`, `Oidc` or `Development`. Empty means `Ldap` if `Auth__Ldap__Server` is set, `Oidc` if only `Auth__Oidc__*` is, otherwise `Local` |
+| `Auth__LocalAccounts` | `false` | With `Ldap` or `Oidc`: also allow accounts kept in Harpo, for example an emergency one for when the directory is down |
 | `Auth__MinPasswordLength` | `15` | Shortest password accepted for accounts kept in Harpo; not below `8` |
 | `Auth__SecondFactor` | `Optional` | One-time codes when signing in: `Off`, `Optional` or `Required`. See "One-time codes" |
 | `Auth__RecoverAdmin` | *(empty)* | Username of a Harpo account to let back in: at the next start the log has a code for `/recover`, which sets a new password and makes it an enabled site admin. Remove it afterwards |
@@ -1148,6 +1197,16 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Auth__RevalidateMinutes` | `15` | How often each signed-in account is re-checked against the directory (disabled? admin role changed?); `0` = never |
 | `Auth__RevalidateGraceMinutes` | `240` | While the directory cannot be reached, how long past a missed re-check a session survives before it ends |
 | `Auth__Ldap__ServiceUser` / `ServicePassword` | *(empty)* | Optional read-only account that makes LDAP re-checks and verified member selection possible — see "Active Directory settings" |
+| `Auth__Oidc__Authority` | *(empty)* | The provider's address, the part before `/.well-known/openid-configuration`. This and the four after it are required for `Oidc` — see "Single sign-on (OpenID Connect)" |
+| `Auth__Oidc__ClientId` / `ClientSecret` | *(empty)* | What the provider gave Harpo. The secret is sent as `client_secret_post` |
+| `Auth__Oidc__PublicUrl` | *(empty)* | Where people open Harpo, `https` and without a path. The address to register is this plus `/signin-oidc` |
+| `Auth__Oidc__UsernameClaim` | *(empty)* | The claim that names a new person, such as `preferred_username` or `email` |
+| `Auth__Oidc__SubjectClaim` | `sub`, or `oid` for Entra ID | The claim with the permanent id. Changing it makes everybody a new person |
+| `Auth__Oidc__AdminClaim` / `AdminValue` | *(empty)* | Whoever has this value in this claim is a site admin |
+| `Auth__Oidc__AdminUsers` | *(empty)* | Site admins by username, separated by commas |
+| `Auth__Oidc__RequiredClaim` / `RequiredValue` | *(empty)* | Only those with this value in this claim may sign in |
+| `Auth__Oidc__Scopes` | `openid profile email` | What Harpo asks for, separated by spaces. Left empty, it adds `offline_access` where a refresh token has to be asked for |
+| `Auth__Oidc__Name` | `single sign-on` | What the sign-in page calls the provider |
 | `Auth__Lockout__Enabled` | `true` | Brute-force lockout on the sign-in form. One-time codes have a limit of their own that stays on |
 | `Auth__Lockout__MaxFailuresPerAccount` | `5` | Failures against one account before it is blocked |
 | `Auth__Lockout__MaxFailuresPerIp` | `20` | Failures from one address (any accounts) before it is blocked |
@@ -1402,6 +1461,9 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.10 to 0.11:** nothing changes unless you turn single sign-on on.
+  Upgrade every site first: until then nobody new can sign in through the provider. A
+  site on `Oidc` cannot go back to 0.10, unless it also has accounts kept in Harpo.
 - **Upgrading from 0.9 to 0.10: keep your own compose file** and change only the image
   tag in it. The `docker-compose.yml` here now sets up accounts kept in Harpo, with
   Active Directory as a block to uncomment. If it replaces the file of a site on

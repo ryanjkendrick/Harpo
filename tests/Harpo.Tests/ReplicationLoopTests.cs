@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Harpo.Data;
 using Harpo.Replication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -30,6 +31,14 @@ public class ReplicationLoopTests
             if (request.RequestUri.Host != "older")
             {
                 response.Streams.Add("links");
+            }
+            if (request.RequestUri.Host == "news")
+            {
+                response.SignInLinks.Add(new SignInLink
+                {
+                    Id = SignInLink.IdFor("https://sso.example", "1", "bob"), Provider = "https://sso.example", Subject = "1", Username = "bob",
+                    LinkedAtUtc = DateTime.UtcNow, UpdatedAtUtc = DateTime.UtcNow, OriginSiteId = "news", OriginSeq = 1,
+                });
             }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -90,6 +99,29 @@ public class ReplicationLoopTests
         {
             await service.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task Hearing_that_a_name_is_somebody_elses_ends_the_sessions_under_it_at_once()
+    {
+        using var site = new TestSite("alpha");
+        var bob = await site.SignInAsync("bob"); // with a password from the directory
+        var carol = await site.SignInAsync("carol");
+        var replication = new ReplicationOptions { Key = "test-key", IntervalSeconds = 2, Peers = { new ReplicationOptions.Peer { Name = "news", Url = "http://news" } } };
+        using var handler = new StubPeers();
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), new ReplicationStatusTracker(), new StubFactory(handler),
+            site.Sessions, NullLogger<ReplicationBackgroundService>.Instance);
+
+        await service.StartAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await site.Sessions.IsLiveAsync(bob.SessionId) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.False(await site.Sessions.IsLiveAsync(bob.SessionId));
+        Assert.True(await site.Sessions.IsLiveAsync(carol.SessionId));
     }
 
     [Fact]

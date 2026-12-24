@@ -70,9 +70,9 @@ public static class ProviderSignIn
             {
                 context.ProtocolMessage.RedirectUri = provider.PublicUrl + OidcOptions.CallbackPath;
                 if (provider.Scopes.Length == 0
-                    && (await context.Options.ConfigurationManager!.GetConfigurationAsync(context.HttpContext.RequestAborted)).ScopesSupported.Contains("offline_access"))
+                    && NeedsOfflineAccess(await context.Options.ConfigurationManager!.GetConfigurationAsync(context.HttpContext.RequestAborted)))
                 {
-                    context.ProtocolMessage.Scope += " offline_access"; // where a refresh token has to be asked for
+                    context.ProtocolMessage.Scope += " offline_access";
                 }
             },
             OnTokenValidated = context =>
@@ -105,6 +105,7 @@ public static class ProviderSignIn
             },
             OnAccessDenied = context =>
             {
+                Logger(context.HttpContext).LogInformation("The provider did not let somebody in, or they turned back there");
                 context.Response.Redirect(ProblemUrl(ProviderProblem.Refused));
                 context.HandleResponse();
                 return Task.CompletedTask;
@@ -112,8 +113,9 @@ public static class ProviderSignIn
             OnRemoteFailure = context =>
             {
                 var problem = ProblemOf(context.Failure);
+                var reason = ProviderClient.Explain(context.Failure);
                 Logger(context.HttpContext).Log(problem == ProviderProblem.Expired ? LogLevel.Information : LogLevel.Error,
-                    "A sign-in through the provider failed: {Error}", Explain(context.Failure));
+                    "A sign-in through the provider failed: {Error}{Hint}", reason, Hint(provider, reason));
                 context.Response.Redirect(ProblemUrl(problem));
                 context.HandleResponse();
                 return Task.CompletedTask;
@@ -136,10 +138,22 @@ public static class ProviderSignIn
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
             {
-                Logger(http).LogError("Nobody can sign in through the provider: {Error}", Explain(ex));
-                http.Response.Redirect(ProblemUrl(ProviderProblem.Unreachable));
+                var reason = ProviderClient.Explain(ex);
+                Logger(http).LogError("Nobody can sign in through the provider: {Error}{Hint}", reason, Hint(provider, reason));
+                http.Response.Headers.SetCookie = default; // those for the way back, which nobody goes
+                // Some are asked beforehand, and may answer that Harpo's settings are not right.
+                http.Response.Redirect(ProblemUrl(ex is OpenIdConnectProtocolException ? ProviderProblem.Failed : ProviderProblem.Unreachable));
             }
         }).AllowAnonymous();
+
+    /// <summary>
+    /// Whether a refresh token has to be asked for. Keycloak sends one anyway, bound to the person's
+    /// session there. Asked for this scope, it forgets that session at once, so the next application
+    /// wants the password again; and it can forbid the scope, and then nobody gets in.
+    /// </summary>
+    private static bool NeedsOfflineAccess(OpenIdConnectConfiguration configuration) =>
+        configuration.ScopesSupported.Contains("offline_access")
+        && configuration.TokenEndpoint?.Contains("/protocol/openid-connect/", StringComparison.Ordinal) != true;
 
     private static string ProblemUrl(ProviderProblem problem) => $"/login?Problem={problem}";
 
@@ -151,10 +165,10 @@ public static class ProviderSignIn
             ? ProviderProblem.Expired
         : ProviderProblem.Failed;
 
-    /// <summary>The messages, which hold no token or secret, and not the whole exception.</summary>
-    private static string Explain(Exception? ex) => ex is null ? "no reason given"
-        : ex.InnerException is null || ex.Message.Contains(ex.InnerException.Message) ? ex.Message
-        : $"{ex.Message} {Explain(ex.InnerException)}";
+    /// <summary>Harpo asks for this scope by itself, so nobody would know where it comes from.</summary>
+    private static string Hint(OidcOptions provider, string reason) =>
+        provider.Scopes.Length == 0 && (reason.Contains("offline", StringComparison.OrdinalIgnoreCase) || reason.Contains("invalid_scope"))
+            ? " The provider may not allow 'offline_access' for Harpo. Allow it there, or set Auth:Oidc:Scopes to 'openid profile email'." : "";
 
     private static ILogger Logger(HttpContext http) => http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ProviderSignIn));
 }
@@ -186,7 +200,7 @@ public sealed class ProviderStartupCheck(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
-            logger.LogWarning("The provider cannot be reached at {Authority}, so nobody can sign in through it for now: {Error}", provider.Authority, ex.Message);
+            logger.LogWarning("The provider cannot be reached at {Authority}, so nobody can sign in through it for now: {Error}", provider.Authority, ProviderClient.Explain(ex));
         }
     }
 }

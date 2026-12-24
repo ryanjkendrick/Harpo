@@ -114,7 +114,7 @@ public sealed class SessionService
     private readonly IProviderSessions? _provider;
 
     // Refresh tokens of sessions that have ended, for SessionMaintenanceService: nobody signing out waits for the provider.
-    private readonly ConcurrentQueue<string> _toRevoke = new();
+    private readonly ConcurrentQueue<(Guid? LinkId, string Token)> _toRevoke = new();
 
     // For the audit trail. Queued rather than written here: AuditService needs
     // this class to check its readers' sessions, so it cannot be needed back.
@@ -253,27 +253,43 @@ public sealed class SessionService
     private async Task<int> DeleteAsync(IQueryable<UserSession> sessions, CancellationToken ct)
     {
         var tokens = _provider is null ? []
-            : await sessions.Where(s => s.EncryptedRefreshToken != "").Select(s => s.EncryptedRefreshToken).ToListAsync(ct);
+            : await sessions.Where(s => s.EncryptedRefreshToken != "").Select(s => new { s.LinkId, s.EncryptedRefreshToken }).ToListAsync(ct);
         var deleted = await sessions.ExecuteDeleteAsync(ct);
-        tokens.ForEach(_toRevoke.Enqueue);
+        tokens.ForEach(t => Discard(t.EncryptedRefreshToken, t.LinkId));
         return deleted;
     }
 
-    /// <summary>For a refresh token that belongs to no session: somebody who was refused.</summary>
-    public void Discard(string encryptedRefreshToken)
+    /// <summary>For a refresh token that belongs to no session, or no longer.</summary>
+    public void Discard(string encryptedRefreshToken, Guid? linkId = null)
     {
         if (encryptedRefreshToken.Length > 0)
         {
-            _toRevoke.Enqueue(encryptedRefreshToken);
+            _toRevoke.Enqueue((linkId, encryptedRefreshToken));
         }
     }
 
-    /// <summary>Tells the provider about the sessions that have ended. Once each: they are of little use without Harpo's secret.</summary>
+    /// <summary>
+    /// Tells the provider about the sessions that have ended. Once each: nobody has the tokens any
+    /// more, and they are of little use without Harpo's secret. Not while the person has another
+    /// session here: Keycloak ends whatever Harpo has from the same browser, so somebody who
+    /// signs out and in again would be signed out at the next check.
+    /// </summary>
     public async Task RevokeEndedAsync(CancellationToken ct = default)
     {
-        while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryDequeue(out var token)
-            && await _provider.RevokeAsync(token))
+        while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryDequeue(out var ended))
         {
+            if (ended.LinkId is { } link)
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                if (await db.UserSessions.AnyAsync(s => s.LinkId == link && s.EncryptedRefreshToken != "", ct))
+                {
+                    continue;
+                }
+            }
+            if (!await _provider.RevokeAsync(ended.Token))
+            {
+                break;
+            }
         }
     }
 
@@ -559,13 +575,13 @@ public sealed class SessionService
                     set => set.SetProperty(s => s.EncryptedRefreshToken, token).SetProperty(s => s.LastValidatedAtUtc, checkedAt), CancellationToken.None);
                 if (there == 0 || (token.Length == 0 && session.EncryptedRefreshToken.Length > 0))
                 {
-                    Discard(answer.EncryptedRefreshToken ?? session.EncryptedRefreshToken); // signed out meanwhile, or not used any more
+                    Discard(answer.EncryptedRefreshToken ?? session.EncryptedRefreshToken, session.LinkId); // signed out meanwhile, or not used any more
                 }
             }
             else
             {
                 var count = await DeleteAsync(row, CancellationToken.None);
-                Discard(answer.EncryptedRefreshToken ?? "");
+                Discard(answer.EncryptedRefreshToken ?? "", session.LinkId);
                 ended += count;
                 NoteEnded(session.Username, reason, count);
                 _logger.LogWarning("Ended a session of {User}: {Reason}", session.Username, reason);

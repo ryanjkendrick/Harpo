@@ -78,6 +78,17 @@ services:
       # Also allow accounts kept in Harpo, such as one for when the directory is down:
       # Auth__LocalAccounts: "true"
 
+      # --- Single sign-on with OpenID Connect (instead of accounts kept in Harpo) ---
+      # See README → "Single sign-on (OpenID Connect)".
+      # Auth__Mode: "Oidc"
+      # Auth__Oidc__Authority: "https://login.example.com/realms/example"
+      # Auth__Oidc__ClientId: "harpo"
+      # Auth__Oidc__ClientSecret: "${HARPO_OIDC_SECRET:?set HARPO_OIDC_SECRET}"
+      # Auth__Oidc__PublicUrl: "https://harpo.example.com"
+      # Auth__Oidc__UsernameClaim: "preferred_username"
+      # Auth__Oidc__AdminClaim: "roles"
+      # Auth__Oidc__AdminValue: "harpo-admin"
+
       # --- Offline access (PWA) ---
       # Lets signed-in users keep an encrypted, passphrase-protected, READ-ONLY
       # copy of their passwords on their device for offline use. Set Enabled to
