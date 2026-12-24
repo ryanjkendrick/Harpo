@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Harpo.Data;
 using Harpo.Replication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -31,6 +32,14 @@ public class ReplicationLoopTests
             {
                 response.Streams.Add("links");
             }
+            if (request.RequestUri.Host == "news")
+            {
+                response.SignInLinks.Add(new SignInLink
+                {
+                    Id = SignInLink.IdFor("https://sso.example", "1", "bob"), Provider = "https://sso.example", Subject = "1", Username = "bob",
+                    LinkedAtUtc = DateTime.UtcNow, UpdatedAtUtc = DateTime.UtcNow, OriginSiteId = "news", OriginSeq = 1,
+                });
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(response),
@@ -42,6 +51,23 @@ public class ReplicationLoopTests
     {
         // Same timeout as the real "harpo-replication" client.
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+    }
+
+    [Fact]
+    public void Every_kind_of_row_that_can_show_whose_a_name_is_leads_to_a_look_at_the_sessions()
+    {
+        string[] never = ["Entries", "Revisions", "Audits", "Icons"];
+        var kinds = typeof(PullResponse).GetProperties().Where(p => p.PropertyType.IsGenericType && p.Name != nameof(PullResponse.Streams)).ToList();
+        Assert.All(never, name => Assert.Contains(kinds, k => k.Name == name));
+        Assert.All(kinds, kind =>
+        {
+            var response = new PullResponse();
+            var rows = (System.Collections.IList)kind.GetValue(response)!;
+            rows.Add(Activator.CreateInstance(kind.PropertyType.GetGenericArguments()[0]));
+            Assert.Equal(1, response.RowCount);
+            Assert.Equal(!never.Contains(kind.Name), response.MayEndSessions);
+        });
+        Assert.False(new PullResponse().MayEndSessions);
     }
 
     [Fact]
@@ -61,7 +87,7 @@ public class ReplicationLoopTests
         });
         var tracker = new ReplicationStatusTracker();
         using var handler = new StubPeers();
-        using var service = new ReplicationBackgroundService(site.Engine, options, tracker, new StubFactory(handler),
+        using var service = new ReplicationBackgroundService(site.Engine, options, tracker, new StubFactory(handler), site.Sessions,
             NullLogger<ReplicationBackgroundService>.Instance);
 
         await service.StartAsync(CancellationToken.None);
@@ -93,6 +119,29 @@ public class ReplicationLoopTests
     }
 
     [Fact]
+    public async Task Hearing_that_a_name_is_somebody_elses_ends_the_sessions_under_it_at_once()
+    {
+        using var site = new TestSite("alpha");
+        var bob = await site.SignInAsync("bob"); // with a password from the directory
+        var carol = await site.SignInAsync("carol");
+        var replication = new ReplicationOptions { Key = "test-key", IntervalSeconds = 2, Peers = { new ReplicationOptions.Peer { Name = "news", Url = "http://news" } } };
+        using var handler = new StubPeers();
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), new ReplicationStatusTracker(), new StubFactory(handler),
+            site.Sessions, NullLogger<ReplicationBackgroundService>.Instance);
+
+        await service.StartAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await site.Sessions.IsLiveAsync(bob.SessionId) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.False(await site.Sessions.IsLiveAsync(bob.SessionId));
+        Assert.True(await site.Sessions.IsLiveAsync(carol.SessionId));
+    }
+
+    [Fact]
     public async Task What_each_peers_version_has_is_noted_and_remembered()
     {
         using var site = new TestSite("alpha");
@@ -108,7 +157,7 @@ public class ReplicationLoopTests
         };
         var tracker = new ReplicationStatusTracker();
         using var handler = new StubPeers();
-        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler),
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler), site.Sessions,
             NullLogger<ReplicationBackgroundService>.Instance);
 
         await service.StartAsync(CancellationToken.None);

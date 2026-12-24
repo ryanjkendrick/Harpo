@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @inject SignInMethods Methods
+@inject OidcOptions Provider
 @inject GroupService Groups
 @inject RotationService Rotation
 @inject NavigationManager Navigation
@@ -178,7 +179,7 @@
                 {
                     <div class="form-row add-member-row">
                         <div class="field">
-                            <label class="field-label" for="new-member-username">@(Methods.OnlyLocalAccounts ? "Username" : "AD username")</label>
+                            <label class="field-label" for="new-member-username">@(Methods.OnlyLocalAccounts || Methods.Provider ? "Username" : "AD username")</label>
                             <div class="member-picker">
                                 <input id="new-member-username" @ref="_usernameInput" autocomplete="off" spellcheck="false"
                                        @bind="_newMemberUsername" @bind:event="oninput" @bind:after="OnUsernameInputAsync"
@@ -211,7 +212,7 @@
                             <span id="member-suggestion-status" class="visually-hidden" role="status">@_suggestionStatus</span>
                         </div>
                         <label class="field">
-                            <span class="field-label">@(_picked is null ? "Display name (optional)" : (Methods.OnlyLocalAccounts ? "Display name (from the account)" : "Display name (from the directory)"))</span>
+                            <span class="field-label">@(_picked is null ? "Display name (optional)" : (Methods.OnlyLocalAccounts || Methods.Provider ? "Display name (from the account)" : "Display name (from the directory)"))</span>
                             <input @bind="_newMemberDisplayName" readonly="@(_picked is not null)" @onfocus="() => CancelSearch()" />
                         </label>
                         <label class="field">
@@ -224,7 +225,7 @@
                         </label>
                         <button class="btn btn-primary" @onclick="AddMemberAsync">Add member</button>
                     </div>
-                    @if (_directoryUnavailable)
+                    @if (_directoryUnavailable && !Methods.Provider)
                     {
                         <p class="muted form-hint directory-note">
                             Harpo cannot check the directory (no service account is configured, or the directory is
@@ -235,6 +236,14 @@
                         @if (Methods.OnlyLocalAccounts)
                         {
                             <text>The person needs an account first; a site administrator can create one on the Administration page.</text>
+                        }
+                        else if (Methods.Provider)
+                        {
+                            <text>
+                                Use the username the person has in Harpo, which is shown on their account page. Someone who has not
+                                signed in yet can be added in advance, with the username they will get from @Provider.DisplayName.
+                                It is stored as typed.
+                            </text>
                         }
                         else
                         {

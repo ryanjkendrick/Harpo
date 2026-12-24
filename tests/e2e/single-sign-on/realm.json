@@ -1,0 +1,120 @@
+{
+  "realm": "harpo",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "editUsernameAllowed": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "harpo-admin"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "harpo",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "e2e-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "https://hq.harpo.test:*",
+        "https://branch.harpo.test:*"
+      ],
+      "protocolMappers": [
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "ada",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "ada@contoso.test",
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ada",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-harpo",
+        "harpo-admin"
+      ]
+    },
+    {
+      "username": "ben",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "ben@contoso.test",
+      "firstName": "Ben",
+      "lastName": "Baker",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ben",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-harpo"
+      ]
+    },
+    {
+      "username": "cleo",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "cleo@contoso.test",
+      "firstName": "Cleo",
+      "lastName": "Cook",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "cleo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-harpo",
+        "harpo-admin"
+      ]
+    },
+    {
+      "username": "dan",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dan@contoso.test",
+      "firstName": "Dan",
+      "lastName": "Dyer",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "dan",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-harpo"
+      ]
+    }
+  ]
+}

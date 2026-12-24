@@ -309,6 +309,10 @@ public class SignInAuditTests : IDisposable
         }
         Assert.Single(await EventsAsync(), e => e.Detail.Contains("within a day")); // the made-up names' day is used up
 
+        // Nor does it hide whom a provider vouched for and who got no username.
+        await signIns.ProviderRefusedAsync("ann", "refused");
+        Assert.Single(await EventsAsync(), e => e.Action == AuditActions.SignInLinkRefuse && e.Detail == "refused");
+
         // Known accounts still have all of theirs.
         for (var hour = 0; hour < Hours; hour++)
         {
@@ -477,23 +481,26 @@ public class SignInAuditTests : IDisposable
     [Fact]
     public async Task The_background_sweep_records_what_it_ended_with_the_time_it_ended()
     {
-        await _site.SignInAsync("bob");
-        _site.DevDirectory.DevUsers.RemoveAll(u => u.Username == "bob");
-        _site.Time.Advance(TimeSpan.FromMinutes(15));
-        using var service = new SessionMaintenanceService(_site.Sessions, Create(), new FastTimers(),
-            NullLogger<SessionMaintenanceService>.Instance);
+        var directory = new FakeDirectory();
+        using var site = new LocalSite("disk", localAccounts: false, directory: directory, onDisk: true); // two loops, so two connections
+        Assert.NotNull(await site.TrySignInAsync("bob", "bob"));
+        directory.Users.DevUsers.Clear();
+        site.Site.Time.Advance(TimeSpan.FromMinutes(15));
+        using var service = new SessionMaintenanceService(site.Sessions, site.SignInAudit, new FastTimers(), NullLogger<SessionMaintenanceService>.Instance);
 
         await service.StartAsync(default);
-        var events = await EventsAsync();
-        for (var i = 0; i < 200 && events.Count == 0; i++)
+        List<AuditEvent> events = [];
+        for (var i = 0; i < 400 && events.Count == 0; i++)
         {
             await Task.Delay(50);
-            events = await EventsAsync();
+            await using var db = site.Site.Db.CreateDbContext();
+            events = await db.AuditEvents.Where(e => e.Action == AuditActions.SessionEnded).ToListAsync();
         }
         await service.StopAsync(default);
 
         var recorded = Assert.Single(events);
-        Assert.Equal((AuditActions.SessionEnded, "bob", EndedSessions.Disabled), (recorded.Action, recorded.Username, recorded.Target));
+        Assert.Equal(("bob", EndedSessions.Disabled), (recorded.Username, recorded.Target));
+        Assert.Equal(site.Site.Time.GetUtcNow().UtcDateTime, recorded.OccurredAtUtc);
     }
 
     [Fact]
@@ -512,6 +519,49 @@ public class SignInAuditTests : IDisposable
         await service.StopAsync(default);
 
         Assert.Equal(endedAt, Assert.Single(await EventsAsync()).OccurredAtUtc);
+    }
+
+    [Fact]
+    public async Task What_changed_here_ends_sessions_even_while_a_directory_does_not_answer()
+    {
+        using var site = new LocalSite("disk", localAccounts: false, directory: new FakeDirectory(), onDisk: true); // two loops, so two connections
+        var asked = new TaskCompletionSource();
+        var sessions = site.SessionsWith(new HangingDirectory(asked), site.Methods);
+        await OpenAsync("bob", "");
+        site.Site.Time.Advance(TimeSpan.FromMinutes(15)); // his is due
+        using var service = new SessionMaintenanceService(sessions, site.SignInAudit, new FastTimers(), NullLogger<SessionMaintenanceService>.Instance);
+        await service.StartAsync(default);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        await OpenAsync("carol", "hq:1"); // as of a local account, which this site has none of
+
+        List<AuditEvent> events = [];
+        for (var i = 0; i < 400 && events.Count == 0; i++)
+        {
+            await Task.Delay(50);
+            await using var db = site.Site.Db.CreateDbContext();
+            events = await db.AuditEvents.Where(e => e.Action == AuditActions.SessionEnded).ToListAsync();
+        }
+        await service.StopAsync(default);
+        Assert.Equal(("carol", EndedSessions.MethodOff), Assert.Single(events) is var recorded ? (recorded.Username, recorded.Target) : default);
+
+        async Task OpenAsync(string username, string stamp)
+        {
+            var now = site.Site.Time.GetUtcNow().UtcDateTime;
+            await using var db = site.Site.Db.CreateDbContext();
+            db.UserSessions.Add(new UserSession { Id = username, Username = username, CredentialStamp = stamp, CreatedAtUtc = now, LastSeenAtUtc = now, LastValidatedAtUtc = now });
+            await db.SaveChangesAsync();
+        }
+    }
+
+    private sealed class HangingDirectory(TaskCompletionSource asked) : IAccountStatus
+    {
+        public async Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct)
+        {
+            asked.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return RevalidationResult.Unknown;
+        }
     }
 
     /// <summary>Timers that tick every few milliseconds, whatever period was asked for.</summary>

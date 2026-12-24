@@ -122,6 +122,14 @@ jobs:
           HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
         run: mkdir -p "$HARPO_SHOTS" && node accounts.e2e.js
 
+      # Starts and removes Keycloak, a proxy with HTTPS and two sites of its own.
+      - name: Single sign-on (29 checks)
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        working-directory: tests/e2e
+        env:
+          HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
+        run: mkdir -p "$HARPO_SHOTS" && node single-sign-on.e2e.js
+
       # The compose file people download, as it is, with the image built above in
       # place of the released one.
       - name: Quick start

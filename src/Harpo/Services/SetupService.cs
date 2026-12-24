@@ -70,9 +70,9 @@ public sealed class SetupService
     public async Task<bool> LacksAdminAsync(CancellationToken ct = default) =>
         _methods.OnlyLocalAccounts && await _accounts.AnyAsync(ct) && !await _accounts.HasAdminAsync(ct);
 
-    /// <summary>On a site that uses only the directory: how many usernames are refused because a local account has them.</summary>
+    /// <summary>On a site without local accounts: how many usernames are refused because one has them.</summary>
     public Task<int> CountTakenNamesAsync(CancellationToken ct = default) =>
-        _methods.LocalAccounts || !_methods.Directory ? Task.FromResult(0) : _accounts.CountNamesAsync(ct);
+        _methods.LocalAccounts || _methods.Development ? Task.FromResult(0) : _accounts.CountNamesAsync(ct);
 
     /// <summary>Whether the recovery page has anything to offer.</summary>
     public bool CanRecover => _methods.LocalAccounts && RecoverAdmin.Length > 0 && !_recovered;
@@ -167,8 +167,8 @@ public sealed class SetupCodeLogger(SetupService setup, TimeProvider time, ILogg
             if (await setup.CountTakenNamesAsync(stoppingToken) is > 0 and var taken)
             {
                 logger.LogWarning(
-                    "{Count} username(s) belong to accounts kept in Harpo, made on another site or before this one used only the directory. "
-                    + "Anyone in the directory with one of them is refused here. The Administration page lists them; if no site admin can "
+                    "{Count} username(s) belong to accounts kept in Harpo, made on another site or before this one stopped using such accounts. "
+                    + "Anyone else with one of them is refused here. The Administration page lists them; if no site admin can "
                     + "sign in, set Auth:LocalAccounts to true to let those accounts in here as well.", taken);
             }
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2), time);

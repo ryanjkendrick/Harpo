@@ -286,6 +286,7 @@ input:focus, select:focus, textarea:focus {
 .login-hint { text-align: center; color: var(--muted); font-size: .85rem; margin: 0; }
 
 .login-card p { margin: 0; }
+.login-or { text-align: center; color: var(--muted); font-size: .85rem; }
 .field-help { color: var(--muted); font-size: .8rem; }
 
 /* The warning goes once app.js has found the link's secret in the address. */

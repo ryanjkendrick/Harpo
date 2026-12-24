@@ -50,7 +50,7 @@ Auth__Oidc__Name: "Contoso"
 | `AdminClaim`, `AdminValue` | none | Who is a site admin |
 | `AdminUsers` | none | Site admins by username, for providers that send no roles, such as Google |
 | `RequiredClaim`, `RequiredValue` | none | Who may sign in at all |
-| `Scopes` | `openid profile email`, and `offline_access` if the provider lists it | What Harpo asks for |
+| `Scopes` | `openid profile email`, and `offline_access` if the provider lists it and isn't Keycloak | What Harpo asks for |
 | `Name` | `single sign-on` | What the button calls the provider |
 
 `PublicUrl` is asked for because the usual way, working it out from the request, breaks when a
@@ -59,9 +59,13 @@ button always leads to this address, because the browser has to come back to the
 
 **Harpo stops at startup**, saying what to fix, if a required setting is missing, if
 `PublicUrl` isn't HTTPS (except on `localhost`), or if the provider is one that anybody can
-have an account with (Google, or Entra ID's `common`, `organizations` and `consumers`
-addresses) and there is no `RequiredClaim`. It only warns if the provider can't be reached
-just then, or if nobody can be a site admin.
+have an account with (Google) and there is no `RequiredClaim`. Entra ID's `common`,
+`organizations` and `consumers` addresses are refused outright: each of their tokens names a
+tenant of its own as the issuer, so they need checks that a team's own tenant doesn't. The same
+goes for a `SubjectClaim` that isn't permanent, such as an email address: the next person to get
+it would become the first. And a setting under `Auth__Oidc` that Harpo doesn't know stops it too,
+because a misspelt `RequiredClaim` would let everybody in. It only warns if the provider can't be
+reached just then, or if nobody can be a site admin.
 
 ## Who is who
 
@@ -122,6 +126,10 @@ another person. Otherwise they are blocked until a site admin settles it.
 | One person was linked to two names, having been renamed in between | They are blocked, and so is anybody else with one of the names |
 | Somebody was linked to a name that has a vault (even one a site admin has taken over or purged), one-time codes, a checked membership or an account (even a removed one) at the other site | They are blocked. The account or the AD user keeps what is theirs, but a local account that still exists is blocked too |
 
+Whoever is signed in at that moment is signed out as soon as the site has taken in what shows it,
+not only at their next sign-in. Whatever a sync brings but entries, revisions, icons and audit
+events leads to that check.
+
 For this to stay visible, the username is part of what identifies a link, and the personal
 vault of somebody from the provider is identified by their link. So the vaults of two people
 with one name stay two vaults, where those of two local accounts would become one.
@@ -171,7 +179,7 @@ asked for, because the provider does that. `Auth__SecondFactor=Required` therefo
 cover these people, and Harpo says so at startup.
 
 **Signing out** ends the Harpo session only. The page that follows offers a link to sign out
-of the provider as well.
+of the provider as well, to the address its description gives (`end_session_endpoint`), if any.
 
 **If something goes wrong** the person sees what to do next, not a protocol error. The log has
 the details, never a token or secret.
@@ -191,6 +199,14 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 - **Only a clear refusal counts.** If the provider can't be reached, the 4 hours of grace
   apply as with AD. The same goes for a client secret that has expired, which happens with
   Entra ID: Harpo logs it as an error instead of signing everybody out at once.
+- **One person the provider doesn't answer for** doesn't hold up the others. Harpo takes the
+  provider to be down only after three in a row, and starts the next round with the others.
+- A session belongs to the settings that say who may enter and who is a site admin. If those
+  change, it ends at the restart, as not everybody can be asked about.
+- A few providers send no new token about the person when Harpo asks. If what they do send
+  doesn't have the claims Harpo goes by, the last row applies.
+- A refresh token is not revoked while the person has another session at the site. Keycloak
+  would end that one, too, if it is in the same browser.
 - **Google** sends a refresh token only the first time somebody agrees to it, so its
   users mostly get the last row. A shorter `Auth__SessionHours` helps.
 
@@ -258,6 +274,8 @@ The refresh token joins master key rotation.
 - If the provider's address changes, all links stop matching. A setting to carry them over can
   follow if someone needs it.
 - Someone disabled at Google may keep a session for up to `Auth__SessionHours`.
+- Where a refresh token works only once, and the provider's answer with the next one is lost on
+  the way, the session ends at the next check as if the provider had refused.
 - If the provider is down, nobody new gets in. A local account for emergencies
   (`Auth__LocalAccounts=true`) is the way around it, with one-time codes switched on.
 
@@ -278,7 +296,8 @@ Each is its own pull request into `develop`:
    the provider, and sessions already open under it end. Otherwise two people would share the
    vault that belongs to the link.
 3. **People who used Harpo before**, the Administration lists, and adding members. Settling a
-   clash by removing the local account shows what goes with the name first. A checked membership
+   clash by removing the local account shows what goes with the name first. So does removing a
+   link where the site also has another way in: whoever has that name in AD gets it. A checked membership
    records which link it was meant for.
 4. **With Active Directory.**
 5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
@@ -296,9 +315,17 @@ Each is its own pull request into `develop`:
 - **Entra ID and Google** need a real tenant, which the project doesn't have. Without one, the
   guides will say "not tested by us".
 
-To find out with Keycloak in step 2, since the documentation didn't settle it: whether a
-refresh is refused as soon as somebody is disabled, and whether Harpo's checks keep the
-person's session at the provider open longer than it would have been.
+Found out with Keycloak 26.8 in step 2, since the documentation didn't settle it:
+
+| | Ordinary refresh token | With `offline_access` |
+| --- | --- | --- |
+| Somebody is disabled, or signed out by an admin | Refused at once | Refused at once |
+| The person's session at Keycloak | Harpo's checks keep it open, up to its longest duration | Gone right after signing in, if Harpo was the first application |
+| Signing in to the next application | Nothing is asked | The password is asked for again |
+| Keycloak doesn't allow it for a person | Doesn't arise | They can't sign in at all |
+
+So Harpo doesn't ask Keycloak for `offline_access`. The session that stays open there is in the
+same browser as the Harpo session, and doesn't outlast it by more than Keycloak's own idle time.
 
 ## Decisions
 
@@ -328,4 +355,5 @@ Agreed on 2026-12-24:
   (`offline_access` is needed for a refresh token)
 - Authelia: [claims](https://www.authelia.com/integration/openid-connect/openid-connect-1.0-claims/) and
   [clients](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/). Its
-  clients have to be set to `client_secret_post`, the only way the handler sends the secret
+  clients have to be set to `client_secret_post`, the only way the handler sends the secret. A
+  refresh token needs the `offline_access` scope, the `refresh_token` grant and the person's consent

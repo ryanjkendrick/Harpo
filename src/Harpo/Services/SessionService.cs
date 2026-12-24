@@ -38,9 +38,20 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string RoleChanged = "admin role changed";
     /// <summary>The site no longer signs people in the way this session was opened.</summary>
     public const string MethodOff = "sign-in method switched off";
+    /// <summary>Who may enter, or who is a site admin, is decided by other settings than when they signed in.</summary>
+    public const string SettingsChanged = "single sign-on settings changed";
     /// <summary>Someone from the directory whose username is also a local account: two people, one vault.</summary>
     public const string NameTaken = "username belongs to a local account";
     public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
+    /// <summary>The same with someone from an OpenID Connect provider at another site, and a password here.</summary>
+    public const string NameLinked = "username belongs to someone who uses single sign-on";
+    /// <summary>A site admin took the username away from someone from a provider.</summary>
+    public const string LinkRemoved = "single sign-on link removed";
+    /// <summary>Someone from a provider whose username may be somebody else's: a site admin has to settle it.</summary>
+    public const string LinkBlocked = "username may belong to somebody else";
+    /// <summary>The provider refused to renew the sign-in, or no longer lets the person use Harpo.</summary>
+    public const string ProviderRefused = "refused by single sign-on";
+    public const string ProviderUnreachable = "single sign-on unreachable";
     public const string Unreachable = "directory unreachable";
     /// <summary>The grace period ran out, but nothing shows the directory was at fault: Harpo itself may have been stopped.</summary>
     public const string NotRechecked = "not re-checked in time";
@@ -81,6 +92,10 @@ public sealed class SessionRefusedException(string reason) : Exception($"No sess
 ///    directory cannot be asked, and the session runs until it expires;
 ///  - directory unreachable: the session survives RevalidateGraceMinutes (240)
 ///    past its missed check, then ends.
+///
+/// Someone from an OpenID Connect provider is asked about with the refresh token of
+/// their session, so each session by itself. One without a token ends SessionHours
+/// after signing in, busy or not. Their sessions also end with their link.
 /// </summary>
 public sealed class SessionService
 {
@@ -98,6 +113,10 @@ public sealed class SessionService
     private readonly AuthSessionOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<SessionService> _logger;
+    private readonly IProviderSessions? _provider;
+
+    // Refresh tokens of sessions that have ended, for SessionMaintenanceService: nobody signing out waits for the provider.
+    private readonly ConcurrentQueue<(Guid? LinkId, string Token)> _toRevoke = new();
 
     // For the audit trail. Queued rather than written here: AuditService needs
     // this class to check its readers' sessions, so it cannot be needed back.
@@ -105,12 +124,22 @@ public sealed class SessionService
 
     /// <summary>Whether the directory failed to answer when last asked (false until it is first asked).</summary>
     private volatile bool _directoryFailing;
+    private volatile bool _providerFailing;
 
-    private string GraceEndedReason => _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
+    /// <summary>After no answer about this many people in a row, the provider is taken to be down until the next sweep.</summary>
+    internal const int ProviderIsDownAfter = 3;
+
+    // Sessions the provider gave no answer about when last asked, and in which order. Only the one sweep uses these.
+    private readonly Dictionary<string, long> _unanswered = [];
+    private long _unansweredSoFar;
+
+    private string GraceEndedReason(UserSession session) => session.LinkId is not null
+        ? _providerFailing ? EndedSessions.ProviderUnreachable : EndedSessions.NotRechecked
+        : _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
 
     public SessionService(
         IDbContextFactory<HarpoDbContext> dbFactory, IAccountStatus accounts, SignInMethods methods,
-        IOptions<AuthSessionOptions> options, TimeProvider time, ILogger<SessionService> logger)
+        IOptions<AuthSessionOptions> options, TimeProvider time, ILogger<SessionService> logger, IProviderSessions? provider = null)
     {
         _dbFactory = dbFactory;
         _accounts = accounts;
@@ -118,6 +147,7 @@ public sealed class SessionService
         _options = options.Value;
         _time = time;
         _logger = logger;
+        _provider = provider;
     }
 
     public TimeSpan Lifetime => TimeSpan.FromHours(Math.Max(_options.SessionHours, 1.0 / 60));
@@ -144,13 +174,15 @@ public sealed class SessionService
             Username = result.Username.ToLowerInvariant(),
             IsSiteAdmin = result.IsSiteAdmin,
             CredentialStamp = result.CredentialStamp,
+            LinkId = result.LinkId,
+            EncryptedRefreshToken = result.EncryptedRefreshToken,
             CreatedAtUtc = now,
             LastSeenAtUtc = now,
             LastValidatedAtUtc = now,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         using var gate = await db.BeginExclusiveWriteAsync(ct);
-        if (OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault()) is { } reason)
+        if ((await OutdatedReasonsAsync(db, [session], ct))[0] is { } reason)
         {
             throw new SessionRefusedException(reason);
         }
@@ -169,21 +201,44 @@ public sealed class SessionService
         var session = new UserSession
         {
             Username = result.Username.ToLowerInvariant(), IsSiteAdmin = result.IsSiteAdmin, CredentialStamp = result.CredentialStamp,
+            LinkId = result.LinkId,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return OutdatedReason(session, (await LocalAuthenticator.LoadAsync(db, [session.Username], ct)).FirstOrDefault());
+        return (await OutdatedReasonsAsync(db, [session], ct))[0];
     }
 
+    /// <summary>For each of the sessions, why it does not match what this site stores and is set to; null if it does.</summary>
+    private async Task<List<string?>> OutdatedReasonsAsync(HarpoDbContext db, List<UserSession> sessions, CancellationToken ct)
+    {
+        var names = sessions.Select(s => s.Username).Distinct().ToList();
+        var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
+        var linked = (await db.LiveSignInLinks.Where(l => names.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct)).ToHashSet();
+        var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), ct) : [];
+        return sessions.Select(s => s.LinkId is { } link
+            ? !_methods.Provider ? EndedSessions.MethodOff
+                : LinkReason(links[link]) ?? (s.CredentialStamp != (_provider?.SettingsStamp ?? "") ? EndedSessions.SettingsChanged : null)
+            : OutdatedReason(s, accounts[s.Username].FirstOrDefault(), linked.Contains(s.Username))).ToList();
+    }
+
+    private static string? LinkReason(LinkState link) => link switch
+    {
+        LinkState.Good => null,
+        LinkState.Removed => EndedSessions.LinkRemoved,
+        _ => EndedSessions.LinkBlocked,
+    };
+
     /// <summary>
-    /// Why a session does not match what this site stores and is set to; null if it
-    /// does. Every local account's session has a stamp and no other session has.
+    /// For someone who signed in with a password. Every local account's session has a stamp,
+    /// and none of the directory's has. <paramref name="linked"/>: someone from a provider has the
+    /// username. They may be two people, and would share a vault.
     /// </summary>
-    private string? OutdatedReason(UserSession session, LocalAccount? account)
+    private string? OutdatedReason(UserSession session, LocalAccount? account, bool linked)
     {
         if (session.CredentialStamp.Length == 0)
         {
-            return _methods.OnlyLocalAccounts ? EndedSessions.MethodOff
+            return !_methods.Directory && !_methods.Development ? EndedSessions.MethodOff
                 : account is not null ? EndedSessions.NameTaken
+                : linked ? EndedSessions.NameLinked
                 : null;
         }
         return !_methods.LocalAccounts ? EndedSessions.MethodOff
@@ -201,7 +256,51 @@ public sealed class SessionService
             return false;
         }
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.UserSessions.Where(s => s.Id == sessionId).ExecuteDeleteAsync(ct) > 0;
+        return await DeleteAsync(db.UserSessions.Where(s => s.Id == sessionId), ct) > 0;
+    }
+
+    /// <summary>Every session ends through here, so that what could renew it at the provider ends too.</summary>
+    private async Task<int> DeleteAsync(IQueryable<UserSession> sessions, CancellationToken ct)
+    {
+        var tokens = _provider is null ? []
+            : await sessions.Where(s => s.EncryptedRefreshToken != "").Select(s => new { s.LinkId, s.EncryptedRefreshToken }).ToListAsync(ct);
+        var deleted = await sessions.ExecuteDeleteAsync(ct);
+        tokens.ForEach(t => Discard(t.EncryptedRefreshToken, t.LinkId));
+        return deleted;
+    }
+
+    /// <summary>For a refresh token that belongs to no session, or no longer.</summary>
+    public void Discard(string encryptedRefreshToken, Guid? linkId = null)
+    {
+        if (encryptedRefreshToken.Length > 0)
+        {
+            _toRevoke.Enqueue((linkId, encryptedRefreshToken));
+        }
+    }
+
+    /// <summary>
+    /// Tells the provider about the sessions that have ended. Once each: nobody has the tokens any
+    /// more, and they are of little use without Harpo's secret. Not while the person has another
+    /// session here: Keycloak ends whatever Harpo has from the same browser, so somebody who
+    /// signs out and in again would be signed out at the next check.
+    /// </summary>
+    public async Task RevokeEndedAsync(CancellationToken ct = default)
+    {
+        while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryDequeue(out var ended))
+        {
+            if (ended.LinkId is { } link)
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                if (await db.UserSessions.AnyAsync(s => s.LinkId == link && s.EncryptedRefreshToken != "", ct))
+                {
+                    continue;
+                }
+            }
+            if (!await _provider.RevokeAsync(ended.Token))
+            {
+                break;
+            }
+        }
     }
 
     /// <summary>
@@ -232,14 +331,14 @@ public sealed class SessionService
     {
         var normalized = username.Trim().ToLowerInvariant();
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.UserSessions.Where(s => s.Username == normalized).ExecuteDeleteAsync(ct);
+        return await DeleteAsync(db.UserSessions.Where(s => s.Username == normalized), ct);
     }
 
     /// <summary>Ends every session of someone, on this site, but the one they are using.</summary>
     public async Task EndOthersAsync(UserContext user, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        await db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId).ExecuteDeleteAsync(ct);
+        await DeleteAsync(db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId), ct);
     }
 
     /// <summary>
@@ -265,7 +364,7 @@ public sealed class SessionService
         var session = await FindLiveAsync(user.SessionId, touch: true, ct);
         // The claims were issued together with the row, so these match; checked
         // anyway so a mismatch can only ever deny.
-        if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin)
+        if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin || session.LinkId != user.LinkId)
         {
             throw new VaultAccessDeniedException(SessionEndedMessage);
         }
@@ -286,10 +385,10 @@ public sealed class SessionService
         var now = _time.GetUtcNow().UtcDateTime;
         if (IsExpired(session, now))
         {
-            var deleted = await db.UserSessions.Where(s => s.Id == sessionId).ExecuteDeleteAsync(ct);
+            var deleted = await DeleteAsync(db.UserSessions.Where(s => s.Id == sessionId), ct);
             if (!IsPastLifetime(session, now))
             {
-                NoteEnded(session.Username, GraceEndedReason, deleted);
+                NoteEnded(session.Username, GraceEndedReason(session), deleted);
             }
             _logger.LogInformation("Session of {User} expired", session.Username);
             return null;
@@ -306,7 +405,11 @@ public sealed class SessionService
     }
 
     private bool IsPastLifetime(UserSession session, DateTime now) =>
-        now >= (_options.SlidingExpiration ? session.LastSeenAtUtc : session.CreatedAtUtc) + Lifetime;
+        now >= (IsExtended(session) ? session.LastSeenAtUtc : session.CreatedAtUtc) + Lifetime;
+
+    /// <summary>Whether activity extends it. Not if nobody can be asked whether the person is still with the provider.</summary>
+    private bool IsExtended(UserSession session) => _options.SlidingExpiration
+        && (session.LinkId is null || (RevalidationEnabled && session.EncryptedRefreshToken.Length > 0));
 
     private bool IsExpired(UserSession session, DateTime now)
     {
@@ -323,8 +426,8 @@ public sealed class SessionService
     /// Ends the sessions that no longer match what this site stores or how it is set
     /// up: local accounts that were disabled, lost or gained admin rights, or got
     /// another password (on another site, normally: a change made here ends them at
-    /// once), and sign-in methods switched off since. Asks no directory. Returns
-    /// the number ended.
+    /// once), usernames that may be somebody else's, and sign-in methods switched off
+    /// since. Asks no directory. Returns the number ended.
     /// </summary>
     public async Task<int> EndOutdatedAsync(CancellationToken ct = default)
     {
@@ -334,18 +437,15 @@ public sealed class SessionService
         {
             return 0;
         }
-        var names = sessions.Select(s => s.Username).Distinct().ToList();
-        var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
         var ended = 0;
-        foreach (var group in sessions
-            .Select(s => (Session: s, Reason: OutdatedReason(s, accounts[s.Username].FirstOrDefault())))
+        foreach (var group in sessions.Zip(await OutdatedReasonsAsync(db, sessions, ct), (s, reason) => (Session: s, Reason: reason))
             .Where(s => s.Reason is not null)
             .GroupBy(s => (s.Session.Username, s.Session.CredentialStamp, s.Reason)))
         {
             var (username, stamp, reason) = group.Key;
             var ids = group.Select(s => s.Session.Id).ToList();
             // Not one that moved on to a new password after it was read above.
-            var count = await db.UserSessions.Where(s => ids.Contains(s.Id) && s.CredentialStamp == stamp).ExecuteDeleteAsync(ct);
+            var count = await DeleteAsync(db.UserSessions.Where(s => ids.Contains(s.Id) && s.CredentialStamp == stamp), ct);
             ended += count;
             NoteEnded(username, reason!, count);
             _logger.LogInformation("Ended {Count} session(s) of {User}: {Reason}", count, username, reason);
@@ -374,12 +474,12 @@ public sealed class SessionService
         {
             // First, so that a session that simply ran out is not asked about, nor
             // reported below as ended for some other reason.
-            await PastLifetime(db, now).ExecuteDeleteAsync(ct);
+            await DeleteAsync(PastLifetime(db, now), ct);
             due = await db.UserSessions.AsNoTracking().Where(s => s.LastValidatedAtUtc <= dueBefore).ToListAsync(ct);
         }
 
-        var ended = 0;
-        foreach (var account in due.GroupBy(s => s.Username))
+        var ended = await RevalidateWithProviderAsync(due.Where(s => s.LinkId is not null).ToList(), now, ct);
+        foreach (var account in due.Where(s => s.LinkId is null).GroupBy(s => s.Username))
         {
             RevalidationResult result;
             try
@@ -402,7 +502,7 @@ public sealed class SessionService
             switch (result.Status)
             {
                 case DirectoryAccountStatus.Disabled:
-                    var count = await db.UserSessions.Where(s => s.Username == account.Key).ExecuteDeleteAsync(ct);
+                    var count = await DeleteAsync(db.UserSessions.Where(s => s.Username == account.Key), ct);
                     ended += count;
                     NoteEnded(account.Key, EndedSessions.Disabled, count);
                     _logger.LogWarning(
@@ -413,7 +513,7 @@ public sealed class SessionService
                     var roleChanged = account.Where(s => s.IsSiteAdmin != result.IsSiteAdmin).Select(s => s.Id).ToList();
                     if (roleChanged.Count > 0)
                     {
-                        var endedByRole = await db.UserSessions.Where(s => roleChanged.Contains(s.Id)).ExecuteDeleteAsync(ct);
+                        var endedByRole = await DeleteAsync(db.UserSessions.Where(s => roleChanged.Contains(s.Id)), ct);
                         ended += endedByRole;
                         NoteEnded(account.Key, EndedSessions.RoleChanged, endedByRole);
                         _logger.LogWarning(
@@ -435,9 +535,8 @@ public sealed class SessionService
                     // Left due, so every sweep retries. Past the grace period the
                     // session ends (IsExpired says the same to every check meanwhile).
                     var graceEnd = now - RevalidateInterval - Grace;
-                    var expired = await db.UserSessions
-                        .Where(s => ids.Contains(s.Id) && s.LastValidatedAtUtc <= graceEnd)
-                        .ExecuteDeleteAsync(ct);
+                    var expired = await DeleteAsync(
+                        db.UserSessions.Where(s => ids.Contains(s.Id) && s.LastValidatedAtUtc <= graceEnd), ct);
                     if (expired > 0)
                     {
                         NoteEnded(account.Key, EndedSessions.Unreachable, expired);
@@ -452,11 +551,77 @@ public sealed class SessionService
         return ended;
     }
 
+    /// <summary>
+    /// The same for people from an OpenID Connect provider, one session at a time: each has a
+    /// refresh token of its own. Only a clear refusal ends a session at once.
+    /// </summary>
+    private async Task<int> RevalidateWithProviderAsync(List<UserSession> due, DateTime now, CancellationToken ct)
+    {
+        var ended = 0;
+        var unanswered = 0;
+        // Those without a token first: they need no answer, and must not wait for a provider that is down.
+        // Then those that had no answer the longest ago, so that whoever the provider never answers for
+        // does not keep the others from being asked about.
+        var ids = due.Select(s => s.Id).ToHashSet();
+        _unanswered.Keys.Where(id => !ids.Contains(id)).ToList().ForEach(id => _unanswered.Remove(id));
+        foreach (var session in due.OrderBy(s => s.EncryptedRefreshToken.Length > 0).ThenBy(s => _unanswered.GetValueOrDefault(s.Id)))
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var link = await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == session.LinkId, ct);
+            var answer = link is null || _provider is null || session.EncryptedRefreshToken.Length == 0
+                ? new ProviderAnswer(DirectoryAccountStatus.Unknown)
+                : await _provider.RecheckAsync(link, session.EncryptedRefreshToken);
+            if (answer.Status != DirectoryAccountStatus.Unknown)
+            {
+                _providerFailing = answer.Status == DirectoryAccountStatus.Unavailable;
+            }
+            var row = db.UserSessions.Where(s => s.Id == session.Id);
+            var reason = answer.Status == DirectoryAccountStatus.Disabled ? EndedSessions.ProviderRefused
+                : answer.Status == DirectoryAccountStatus.Active && answer.IsSiteAdmin != session.IsSiteAdmin ? EndedSessions.RoleChanged
+                : null;
+
+            // From here to the end whatever happens to the site: the old token may be used up already.
+            if (reason is null)
+            {
+                // Without an answer to go by, the session gets a fixed end, as if there had been no token.
+                var token = answer.Status == DirectoryAccountStatus.Unknown ? "" : answer.EncryptedRefreshToken ?? session.EncryptedRefreshToken;
+                var checkedAt = answer.Status == DirectoryAccountStatus.Unavailable ? session.LastValidatedAtUtc : now;
+                var there = await row.ExecuteUpdateAsync(
+                    set => set.SetProperty(s => s.EncryptedRefreshToken, token).SetProperty(s => s.LastValidatedAtUtc, checkedAt), CancellationToken.None);
+                if (there == 0 || (token.Length == 0 && session.EncryptedRefreshToken.Length > 0))
+                {
+                    Discard(answer.EncryptedRefreshToken ?? session.EncryptedRefreshToken, session.LinkId); // signed out meanwhile, or not used any more
+                }
+            }
+            else
+            {
+                var count = await DeleteAsync(row, CancellationToken.None);
+                Discard(answer.EncryptedRefreshToken ?? "", session.LinkId);
+                ended += count;
+                NoteEnded(session.Username, reason, count);
+                _logger.LogWarning("Ended a session of {User}: {Reason}", session.Username, reason);
+            }
+            if (!answer.IsDown)
+            {
+                unanswered = 0;
+                continue;
+            }
+            _unanswered[session.Id] = ++_unansweredSoFar;
+            if (++unanswered == ProviderIsDownAfter)
+            {
+                break; // the rest stay due; past the grace period PurgeExpiredAsync ends them
+            }
+        }
+        return ended;
+    }
+
+    /// <summary>As <see cref="IsPastLifetime"/>.</summary>
     private IQueryable<UserSession> PastLifetime(HarpoDbContext db, DateTime now)
     {
         var cutoff = now - Lifetime;
+        var canAsk = RevalidationEnabled;
         return _options.SlidingExpiration
-            ? db.UserSessions.Where(s => s.LastSeenAtUtc <= cutoff)
+            ? db.UserSessions.Where(s => s.LinkId == null || (canAsk && s.EncryptedRefreshToken != "") ? s.LastSeenAtUtc <= cutoff : s.CreatedAtUtc <= cutoff)
             : db.UserSessions.Where(s => s.CreatedAtUtc <= cutoff);
     }
 
@@ -465,7 +630,7 @@ public sealed class SessionService
     {
         var now = _time.GetUtcNow().UtcDateTime;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var purged = await PastLifetime(db, now).ExecuteDeleteAsync(ct);
+        var purged = await DeleteAsync(PastLifetime(db, now), ct);
         if (RevalidationEnabled)
         {
             var validatedCutoff = now - RevalidateInterval - Grace;
@@ -474,13 +639,12 @@ public sealed class SessionService
             // pass the end of the grace period before it is done.
             var overdue = await db.UserSessions.AsNoTracking()
                 .Where(s => s.LastValidatedAtUtc <= validatedCutoff)
-                .Select(s => new { s.Id, s.Username })
                 .ToListAsync(ct);
-            foreach (var account in overdue.GroupBy(s => s.Username))
+            foreach (var account in overdue.GroupBy(s => (s.Username, Reason: GraceEndedReason(s))))
             {
                 var ids = account.Select(s => s.Id).ToList();
-                var deleted = await db.UserSessions.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync(ct);
-                NoteEnded(account.Key, GraceEndedReason, deleted);
+                var deleted = await DeleteAsync(db.UserSessions.Where(s => ids.Contains(s.Id)), ct);
+                NoteEnded(account.Key.Username, account.Key.Reason, deleted);
                 purged += deleted;
             }
         }
@@ -509,21 +673,15 @@ public sealed class SessionMaintenanceService : BackgroundService
     {
         try
         {
-            using var timer = new PeriodicTimer(SessionService.SweepInterval, _time);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
-            {
-                try
+            // Two loops: what this site knows by itself must not wait for a directory or provider that is slow to answer.
+            await Task.WhenAll(
+                EverySweepAsync(() => _sessions.EndOutdatedAsync(stoppingToken), stoppingToken),
+                EverySweepAsync(async () =>
                 {
-                    await _sessions.EndOutdatedAsync(stoppingToken);
                     await _sessions.RevalidateDueAsync(stoppingToken);
                     await _sessions.PurgeExpiredAsync(stoppingToken);
-                    await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogError(ex, "Session maintenance sweep failed");
-                }
-            }
+                    await _sessions.RevokeEndedAsync(stoppingToken);
+                }, stoppingToken));
         }
         catch (OperationCanceledException)
         {
@@ -532,6 +690,23 @@ public sealed class SessionMaintenanceService : BackgroundService
         {
             // Whatever a sweep cut short by the shutdown, or an open page, ended since.
             await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
+        }
+    }
+
+    private async Task EverySweepAsync(Func<Task> work, CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(SessionService.SweepInterval, _time);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                await work();
+                await _signIns.SessionsEndedAsync(_sessions.TakeEnded());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Session maintenance sweep failed");
+            }
         }
     }
 }

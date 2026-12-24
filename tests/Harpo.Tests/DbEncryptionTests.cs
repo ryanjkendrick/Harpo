@@ -90,6 +90,13 @@ public class DbEncryptionTests : IDisposable
         await using (var holder = new SqliteConnection(liveCs))
         {
             await holder.OpenAsync();
+            // SQLite opens the file only to read it. Without this, a test running at the same time
+            // that clears the connection pools could make the last close happen before the copies.
+            await using (var read = holder.CreateCommand())
+            {
+                read.CommandText = "SELECT COUNT(*) FROM Groups";
+                await read.ExecuteScalarAsync();
+            }
             await using (var db = CreateContext(liveCs))
             {
                 db.Groups.AddRange(Enumerable.Range(0, 300).Select(i => new Group { Id = Guid.NewGuid(), Name = $"Group {i}" }));

@@ -317,9 +317,14 @@ public sealed class SignInService
     {
         // The password was right, so this does not count towards the limits.
         await _audit.RefusedAsync(result.Username, reason);
-        return SignInOutcome.Refused(reason == EndedSessions.NameTaken
-            ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this."
-            : "Your account was changed just now. Sign in again.");
+        return SignInOutcome.Refused(reason switch
+        {
+            EndedSessions.NameTaken =>
+                "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this.",
+            EndedSessions.NameLinked =>
+                "Your username is also that of somebody who uses single sign-on. If that is you, sign in that way. If not, ask a site administrator to resolve this.",
+            _ => "Your account was changed just now. Sign in again.",
+        });
     }
 
     /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>

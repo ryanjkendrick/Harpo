@@ -479,7 +479,8 @@ public class GroupService
     /// For someone from an OpenID Connect provider the id is derived from their link
     /// instead. Another person may have had the same username at a site this one had not
     /// heard from; their two vaults must not become one, and must be told apart (see
-    /// <see cref="SignInLinkService"/>).
+    /// <see cref="SignInLinkService"/>). It is the link they signed in with, not one that
+    /// has the username now: that one may have just arrived, for somebody else.
     /// </para>
     /// </summary>
     public async Task<Group> EnsurePersonalVaultAsync(UserContext user, CancellationToken ct = default)
@@ -504,7 +505,7 @@ public class GroupService
         var now = _time.GetUtcNow().UtcDateTime;
         var group = new Group
         {
-            Id = await NextPersonalVaultIdAsync(db, user.Username, ct),
+            Id = await NextPersonalVaultIdAsync(db, user.LinkId is { } link ? SeedOf(link) : user.Username, ct),
             Name = PersonalVaultName,
             Description = "",
             CreatedBy = user.Username,
@@ -527,36 +528,45 @@ public class GroupService
         return group;
     }
 
-    private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string username, CancellationToken ct)
+    /// <summary>The ids of the vaults that were made for each link, those taken over included.</summary>
+    internal static async Task<Dictionary<Guid, List<Guid>>> VaultIdsOfLinksAsync(HarpoDbContext db, IReadOnlyCollection<Guid> linkIds, CancellationToken ct)
     {
-        var links = await db.LiveSignInLinks.Where(l => l.Username == username).Select(l => l.Id).ToListAsync(ct);
-        return (await PersonalVaultIdsAsync(db, links.Count == 0 ? username : SeedOf(links.Min()), ct)).Next;
+        var used = linkIds.ToDictionary(id => id, _ => new List<Guid>());
+        for (var asking = linkIds.ToList(); asking.Count > 0;)
+        {
+            var next = asking.ToDictionary(link => link, link => PersonalVaultId(SeedOf(link), used[link].Count));
+            var ids = next.Values.ToList();
+            var there = (await db.Groups.Where(g => ids.Contains(g.Id)).Select(g => g.Id).ToListAsync(ct)).ToHashSet();
+            asking.RemoveAll(link => !there.Contains(next[link]));
+            asking.ForEach(link => used[link].Add(next[link]));
+        }
+        return used;
     }
 
-    /// <summary>The ids of the vaults that were made for someone from a provider, those taken over included.</summary>
-    internal static async Task<List<Guid>> VaultIdsOfLinkAsync(HarpoDbContext db, Guid linkId, CancellationToken ct) =>
-        (await PersonalVaultIdsAsync(db, SeedOf(linkId), ct)).Used;
-
-    /// <summary>The ids of the vaults that were made for somebody with a username and no link, those taken over included.</summary>
-    internal static async Task<List<Guid>> VaultIdsOfNameAsync(HarpoDbContext db, string username, CancellationToken ct) =>
-        (await PersonalVaultIdsAsync(db, username, ct)).Used;
+    /// <summary>Those of the usernames that a vault was made for without a link, whatever became of it.</summary>
+    internal static async Task<HashSet<string>> NamesWithVaultAsync(HarpoDbContext db, IReadOnlyCollection<string> usernames, CancellationToken ct)
+    {
+        var first = usernames.ToDictionary(name => PersonalVaultId(name, 0));
+        return (await db.Groups.Where(g => first.Keys.Contains(g.Id)).Select(g => g.Id).ToListAsync(ct)).Select(id => first[id]).ToHashSet();
+    }
 
     // Not to be taken for a username: longer than a directory's can be, and with a space no other can have.
     private static string SeedOf(Guid linkId) => $"link {linkId:N}";
 
-    private static async Task<(List<Guid> Used, Guid Next)> PersonalVaultIdsAsync(HarpoDbContext db, string seed, CancellationToken ct)
+    /// <param name="before">How many vaults the person has had before this one.</param>
+    private static Guid PersonalVaultId(string seed, int before) => before == 0
+        ? DeterministicGuid.For("personal", seed)
+        : DeterministicGuid.For("personal", seed, (before + 1).ToString());
+
+    private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string seed, CancellationToken ct)
     {
-        var used = new List<Guid>();
-        while (true)
+        for (var before = 0; ; before++)
         {
-            var id = used.Count == 0
-                ? DeterministicGuid.For("personal", seed)
-                : DeterministicGuid.For("personal", seed, (used.Count + 1).ToString());
+            var id = PersonalVaultId(seed, before);
             if (!await db.Groups.AnyAsync(g => g.Id == id, ct))
             {
-                return (used, id);
+                return id;
             }
-            used.Add(id);
         }
     }
 

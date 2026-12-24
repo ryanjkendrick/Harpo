@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using Harpo.Services;
 using Microsoft.Extensions.Options;
 
 namespace Harpo.Replication;
@@ -18,6 +19,7 @@ public class ReplicationBackgroundService : BackgroundService
     private readonly ReplicationOptions _options;
     private readonly ReplicationStatusTracker _tracker;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly SessionService _sessions;
     private readonly ILogger<ReplicationBackgroundService> _logger;
 
     public ReplicationBackgroundService(
@@ -25,12 +27,14 @@ public class ReplicationBackgroundService : BackgroundService
         IOptions<ReplicationOptions> options,
         ReplicationStatusTracker tracker,
         IHttpClientFactory httpClientFactory,
+        SessionService sessions,
         ILogger<ReplicationBackgroundService> logger)
     {
         _engine = engine;
         _options = options.Value;
         _tracker = tracker;
         _httpClientFactory = httpClientFactory;
+        _sessions = sessions;
         _logger = logger;
     }
 
@@ -107,6 +111,11 @@ public class ReplicationBackgroundService : BackgroundService
             if (response.RowCount > 0)
             {
                 await _engine.ApplyAsync(response, peer.Name, ct);
+                if (response.MayEndSessions)
+                {
+                    // Not at the next sweep: until these end, two people may share what belongs to one username.
+                    await _sessions.EndOutdatedAsync(ct);
+                }
                 pulledThisCycle += response.RowCount;
             }
             if (!response.HasMore)

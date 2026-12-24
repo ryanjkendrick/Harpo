@@ -22,6 +22,9 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
     /// <summary>The username as typed when signing in; see <see cref="HarpoClaims.TypedName"/>.</summary>
     public string TypedName { get; init; } = Username;
 
+    /// <summary>For someone from an OpenID Connect provider, their link; see <see cref="Data.UserSession.LinkId"/>.</summary>
+    public Guid? LinkId { get; init; }
+
     public static UserContext FromPrincipal(ClaimsPrincipal principal)
     {
         var username = principal.Identity?.Name
@@ -34,6 +37,7 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
             // existed) gets an id that matches no session: denied, never exempt.
             SessionId = principal.FindFirstValue(HarpoClaims.SessionId) ?? "",
             TypedName = principal.FindFirstValue(HarpoClaims.TypedName) ?? username,
+            LinkId = Guid.TryParse(principal.FindFirstValue(HarpoClaims.LinkId), out var link) ? link : null,
         };
     }
 }

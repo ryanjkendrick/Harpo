@@ -1,7 +1,7 @@
 # Harpo end-to-end tests
 
-Five scripts, all with a real headless Chrome. Four drive the live two-site
-demo; `accounts.e2e.js` starts two sites of its own. Each creates its own throwaway entries (and groups) and deletes them
+Six scripts, all with a real headless Chrome. Four drive the live two-site
+demo; `accounts.e2e.js` and `single-sign-on.e2e.js` start two sites of their own. Each creates its own throwaway entries (and groups) and deletes them
 afterwards.
 
 - **`offline-vault.e2e.js`** — the PWA offline vault. Registers the service
@@ -57,6 +57,15 @@ afterwards.
   or `HARPO_IMAGE`. `HARPO_HQ_PORT` and `HARPO_BRANCH_PORT` change the ports,
   and `HARPO_SHOTS` names a folder for screenshots. About 100 seconds, most of
   it waiting for open pages to notice.
+- **`single-sign-on.e2e.js`** — signing in with OpenID Connect, against a real Keycloak and two
+  sites behind a proxy with HTTPS (`single-sign-on/compose.yml`): the way there and
+  back, a site admin by role, somebody renamed at the provider (who keeps their vault, at both
+  sites) and somebody else who gets the old name (who is refused), signing out, somebody
+  disabled there and somebody who loses the role, and the provider being down. No token or
+  secret may be in a server log. Everything is on one port, 8443 or `SSO_PORT`, under names
+  that only the containers and the browser know, so nothing has to be added to a hosts file.
+  Needs `openssl`, and an image as above. About four minutes, most of it waiting for
+  the next check with the provider.
 - **`quick-start.sh <image>`** (no browser) — the README's quick start, followed with the
   `docker-compose.yml` people download: its command for the master key, the setup code,
   the first account, and then the file's Active Directory and HTTPS blocks,

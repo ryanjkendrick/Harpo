@@ -98,7 +98,7 @@
             <h2>Accounts at other sites</h2>
             <p class="muted">
                 These usernames belong to accounts kept in Harpo itself, made at a site this one syncs with or before this
-                one used only the directory. Anybody in the directory with one of them is refused here, because they would
+                one stopped using such accounts. Anybody else with one of them is refused here, because they would
                 open that account's vault. If they are two people, give one of them another username. If it is the same
                 person, remove the account at a site that uses accounts kept in Harpo (or set
                 <code>Auth__LocalAccounts=true</code> here for as long as that takes): their groups and vault stay with the username.
@@ -963,7 +963,7 @@
     protected override async Task OnInitializedAsync()
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
-        _remindOfCodes = Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
+        _remindOfCodes = _user.LinkId is null && Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
         _groups = await Groups.GetMyGroupsAsync(_user);
         _elsewhere = await Accounts.GetElsewhereAsync(_user);
         _status = await Engine.GetStatusAsync();

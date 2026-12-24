@@ -53,6 +53,12 @@ public sealed class PullResponse
     /// <summary>The responding site's clock, for skew detection (last-writer-wins needs synced clocks).</summary>
     public DateTime UtcNow { get; set; }
 
+    /// <summary>
+    /// Whether anything in here can show that a username is another person's, or change an
+    /// account. That is everything but the four kinds of row that never do, so that a new kind counts.
+    /// </summary>
+    public bool MayEndSessions => RowCount > Entries.Count + Revisions.Count + Audits.Count + Icons.Count;
+
     public int RowCount => Groups.Count + Members.Count + Entries.Count + Revisions.Count + Audits.Count + Icons.Count
         + ReplicatedTables.All.Sum(table => table.Received(this).Count);
 }

@@ -49,10 +49,11 @@ public sealed class SignInAudit
     private readonly TimeProvider _time;
     private readonly ILogger<SignInAudit> _logger;
 
-    // All three under the lock on _hourly.
+    // All four under the lock on _hourly.
     private readonly Dictionary<(string Action, string Account), Budget> _hourly = [];
     private readonly Budget _unnamedToday = new();
     private readonly Budget _namedToday = new();
+    private readonly Budget _refusedToday = new();
     private readonly HashSet<string> _accountsToday = new(StringComparer.Ordinal);
 
     private sealed class Budget
@@ -178,6 +179,19 @@ public sealed class SignInAudit
         }
     }
 
+    /// <summary>
+    /// A provider vouched for somebody who gets no username here, or not now. Under
+    /// <see cref="UnknownAccount"/>, as it is not the person known by <paramref name="username"/>.
+    /// </summary>
+    /// <param name="username">The one they would have; "" if none.</param>
+    public async Task ProviderRefusedAsync(string username, string detail)
+    {
+        if (Enabled)
+        {
+            await RecordCappedAsync(UnknownAccount, AuditActions.SignInLinkRefuse, username.Length > 0 ? username : "single sign-on", detail, null);
+        }
+    }
+
     /// <summary>Sessions Harpo ended by itself, as collected by <see cref="SessionService.TakeEnded"/>.</summary>
     public async Task SessionsEndedAsync(IEnumerable<EndedSessions> ended)
     {
@@ -240,7 +254,8 @@ public sealed class SignInAudit
                 _hourly[(action, account)] = hour = new Budget();
             }
             hour.Renew(now, Hour);
-            var today = named ? _namedToday : _unnamedToday;
+            // Those a provider vouched for apart: anybody can use up the allowance for wrong passwords.
+            var today = named ? _namedToday : action == AuditActions.SignInLinkRefuse ? _refusedToday : _unnamedToday;
             if (today.Renew(now, Day) && named)
             {
                 _accountsToday.Clear();
