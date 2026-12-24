@@ -91,7 +91,7 @@ public class ReplicationBackgroundService : BackgroundService
         var knowsLinks = false;
         for (var round = 0; round < MaxRoundsPerCycle; round++)
         {
-            var request = await _engine.BuildRequestAsync(ct);
+            var request = await _engine.BuildRequestAsync(peer.Name, ct);
             using var httpResponse = await client.PostAsJsonAsync("api/replication/pull", request, ct);
             httpResponse.EnsureSuccessStatusCode();
             var response = await httpResponse.Content.ReadFromJsonAsync<PullResponse>(ct)
@@ -106,7 +106,7 @@ public class ReplicationBackgroundService : BackgroundService
 
             if (response.RowCount > 0)
             {
-                await _engine.ApplyAsync(response, ct);
+                await _engine.ApplyAsync(response, peer.Name, ct);
                 pulledThisCycle += response.RowCount;
             }
             if (!response.HasMore)

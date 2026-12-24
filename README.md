@@ -528,9 +528,15 @@ Operational notes:
   site's clock is rejected wholesale and retried next cycle: a far-future
   timestamp would otherwise win last-writer-wins over every honest edit until
   the clock caught up. A correctly-synced cluster never approaches this.
-- Site ids are forever: don't reuse a site id with an empty database *unless*
-  you first let it fully sync from a peer (it then continues its old sequence
-  automatically; the code handles this recovery case).
+- **After restoring a backup** of a site there is nothing to do. It gets back what the
+  other sites know of its changes since the backup, and what people do there before it has
+  reached them isn't lost either. Only changes no other site had received yet are gone.
+  The log then says that this site numbers its changes under a new name, such as
+  `london~20261224061500`, which appears in the replication data only.
+  The same goes for a site that lost its database and starts empty with its old id.
+  Before 0.11, let a restored site sync with **all** its peers before anyone uses it: what is
+  written earlier may never reach them, and the site may miss some of its own changes.
+- Site ids are forever: never give two running sites the same one.
 - Adding a site later: start it empty with a new id and a peer — done. If it is
   started with the *wrong* `Harpo__MasterKey`, the first sync whose password
   data it cannot decrypt halts replication with a clear error on the

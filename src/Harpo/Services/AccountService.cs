@@ -138,10 +138,10 @@ public sealed class AccountService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var names = await db.Accounts.Where(a => !a.IsDeleted).Select(a => a.Username).Distinct().OrderBy(n => n).ToListAsync(ct);
         var since = Now.AddDays(-30);
-        var here = db.SiteId;
+        var here = await OwnRows.NamesAsync(db, ct);
         var refused = names.Count == 0 ? []
             : await db.AuditEvents
-                .Where(e => e.OriginSiteId == here && e.Action == AuditActions.LoginFailure && e.Detail == EndedSessions.NameTaken && e.OccurredAtUtc > since)
+                .Where(e => here.Contains(e.OriginSiteId) && e.Action == AuditActions.LoginFailure && e.Detail == EndedSessions.NameTaken && e.OccurredAtUtc > since)
                 .Select(e => e.Username).Distinct().ToListAsync(ct);
         return new AccountsElsewhere(names, refused.Where(names.Contains).Order(StringComparer.Ordinal).ToList());
     }
