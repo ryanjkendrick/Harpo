@@ -36,6 +36,7 @@ public partial class AddSignInLinks : Migration
             {
                 Id = table.Column<Guid>(type: "TEXT", nullable: false),
                 IsRemoved = table.Column<bool>(type: "INTEGER", nullable: false),
+                Settled = table.Column<string>(type: "TEXT", nullable: false),
                 DecidedBy = table.Column<string>(type: "TEXT", nullable: false),
                 DecidedAtUtc = table.Column<DateTime>(type: "TEXT", nullable: false),
                 OriginSiteId = table.Column<string>(type: "TEXT", nullable: false),

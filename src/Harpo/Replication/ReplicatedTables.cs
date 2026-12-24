@@ -159,6 +159,7 @@ internal static class ReplicatedTables
             new ReplicatedTable<SignInLinkState>(db => db.SignInLinkStates, r => r.SignInLinkStates, (from, to) =>
             {
                 to.IsRemoved = from.IsRemoved;
+                to.Settled = from.Settled;
                 to.DecidedBy = from.DecidedBy;
                 to.DecidedAtUtc = from.DecidedAtUtc;
             }),

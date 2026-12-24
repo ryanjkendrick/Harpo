@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261224060418_AddSignInLinks")]
+[Migration("20261224065630_AddSignInLinks")]
 partial class AddSignInLinks
 {
     /// <inheritdoc />
@@ -747,6 +747,10 @@ partial class AddSignInLinks
                     .HasColumnType("INTEGER");
 
                 b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Settled")
                     .IsRequired()
                     .HasColumnType("TEXT");
 
