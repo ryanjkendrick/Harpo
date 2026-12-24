@@ -15,8 +15,20 @@ namespace Harpo.Tests;
 /// The background pull loop itself, against stub peers: what one peer's trouble
 /// does to the others.
 /// </summary>
-public class ReplicationLoopTests
+public class ReplicationLoopTests : IDisposable
 {
+    // In a file, as the service asks every peer at the same time, each with a connection of its own.
+    // The one connection to a database in memory cannot be used by two at once.
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"harpo-loop-{Guid.NewGuid():N}.db");
+
+    public void Dispose()
+    {
+        foreach (var file in new[] { _path, _path + "-wal", _path + "-shm" })
+        {
+            File.Delete(file);
+        }
+    }
+
     // A link that drops packets gives no answer and no error: the request just
     // waits until the HTTP timeout. Every other peer answers at once, with nothing new.
     private sealed class StubPeers : HttpMessageHandler
@@ -73,7 +85,7 @@ public class ReplicationLoopTests
     [Fact]
     public async Task A_peer_that_never_answers_does_not_hold_up_the_others()
     {
-        using var site = new TestSite("alpha");
+        using var site = new TestSite("alpha", databasePath: _path);
         var options = Options.Create(new ReplicationOptions
         {
             Key = "test-key",
@@ -121,7 +133,7 @@ public class ReplicationLoopTests
     [Fact]
     public async Task Hearing_that_a_name_is_somebody_elses_ends_the_sessions_under_it_at_once()
     {
-        using var site = new TestSite("alpha");
+        using var site = new TestSite("alpha", databasePath: _path);
         var bob = await site.SignInAsync("bob"); // with a password from the directory
         var carol = await site.SignInAsync("carol");
         var replication = new ReplicationOptions { Key = "test-key", IntervalSeconds = 2, Peers = { new ReplicationOptions.Peer { Name = "news", Url = "http://news" } } };
@@ -144,7 +156,7 @@ public class ReplicationLoopTests
     [Fact]
     public async Task What_each_peers_version_has_is_noted_and_remembered()
     {
-        using var site = new TestSite("alpha");
+        using var site = new TestSite("alpha", databasePath: _path);
         var replication = new ReplicationOptions
         {
             Key = "test-key",
