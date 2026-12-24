@@ -293,7 +293,10 @@ Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
 - **If the provider is down** nobody new gets in. An account kept in Harpo
   (`Auth__LocalAccounts=true`), with one-time codes switched on, is the way around it.
 - **Several sites** must all use the same provider, and must all run 0.11 or later before
-  anybody new can sign in. Register the address of each.
+  anybody new can sign in. Register the address of each. Set this up at every site, with
+  `Auth__LocalAccounts=true` at each that had accounts, before the first person moves: their old password
+  then stops working at all sites, and one that does not have the provider yet would shut them out,
+  its site admins included.
 - **A provider with a certificate of your own authority:** mount the authority's certificate
   and set `SSL_CERT_FILE` to its path.
 

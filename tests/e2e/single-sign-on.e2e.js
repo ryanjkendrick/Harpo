@@ -321,6 +321,10 @@ async function store(page, name) {
         await until("the second question", async () => (await text(ada, ".name-in-use")).includes("This has changed just now."));
         check("and again if something came to it meanwhile", (await text(ada, ".name-in-use")).includes("'emergency' has a personal vault"), await text(ada, ".name-in-use"));
         await shot(ada, "sso-link");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit()); // as with a key that is held down
+        await sleep(1200);
+        check("a second key press does not say yes to what has just appeared", !!(await ada.$(".name-in-use"))
+            && await ada.evaluate(() => document.activeElement.classList.contains("name-in-use")), await text(ada));
         await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
         await until("the link", async () => !(await ada.$(".modal-panel")));
         await signedOut(newt, BRANCH);

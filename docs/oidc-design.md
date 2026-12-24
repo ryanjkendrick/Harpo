@@ -106,8 +106,9 @@ Instead there are two ways:
 2. **A site admin links them**, from the list of people who were refused, or of those who said
    they were new. The page shows
    all that would happen: what goes with the name, which local account is removed, who loses which
-   name, and whether the name makes them a site admin. The admin's yes is to exactly that, down to the accounts
-   and passwords behind the numbers: if anything else would happen by then, they are asked again. An admin could give somebody's vault to themselves this way, just
+   name, whether the name makes them a site admin, and whether it was taken away from them before. The admin's yes is to exactly that, down to the accounts
+   and passwords behind the numbers: if anything else would happen by then, they are asked again. Nobody can give away the
+   name they are signed in with. An admin could give somebody's vault to themselves this way, just
    as with a reset link, so it is audited and that person is told in the same way. If the name went
    to somebody else, its owner can't sign in, and sees the notice once they have the name back:
    it stays on the account page. A name that
@@ -150,7 +151,9 @@ with one name stay two vaults, where those of two local accounts would become on
 What a site admin decides about a link is a row of its own. Somebody signing in at a site that
 hasn't heard of a removal can't undo it.
 
-All sites have to use the same provider. Entra ID gives each registered application a
+All sites have to use the same provider, and all of them before anybody who used Harpo before moves: the
+old password stops working everywhere, so at a site without the provider that person can't sign in, and it
+may lose its only site admin. A site doesn't know how the others sign people in, so it can't stop this. Entra ID gives each registered application a
 different `sub` for the same person, which is why Harpo uses `oid` there.
 
 ## With Active Directory
@@ -270,6 +273,9 @@ The refresh token joins master key rotation.
 - If people can change their own `UsernameClaim` at the provider, one of them can take a name
   that isn't in use yet, including one just added to a group or listed in `AdminUsers`. The
   guides say which claim to choose for each provider.
+- Moving people before every site has the provider shuts them out of the others, see *Two sites*.
+- A site doesn't know who is in the directory of another. If a name with something under it is linked, the
+  page says that whoever uses it with a directory password no longer can, without knowing if there is such a person.
 - `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
   at the site where that is done, not at others.
 - Somebody who has another person's old password, and an account at the provider, can link
