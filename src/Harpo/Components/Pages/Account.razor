@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @inject AccountService Accounts
 @inject SecondFactorService Codes
+@inject OidcOptions Provider
 
 <PageTitle>Your account · Harpo</PageTitle>
 
@@ -15,7 +16,7 @@
         </p>
     </section>
 
-    @if (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removals.Count > 0)
+    @if (_user.LinkId is null && (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removals.Count > 0))
     {
         <section class="panel" id="codes">
             <h2>One-time codes</h2>
@@ -92,7 +93,10 @@
     {
         <section class="panel" id="password">
             <h2>Password</h2>
-            <p class="muted">Your password is not kept in Harpo. Change it where you do for your other work accounts.</p>
+            <p class="muted">
+                @(_user.LinkId is null ? "Your password is not kept in Harpo. Change it where you do for your other work accounts."
+                    : $"You sign in with {Provider.DisplayName}. Your password and any codes are looked after there, not in Harpo.")
+            </p>
         </section>
     }
     else

@@ -61,7 +61,7 @@ public class ReplicationLoopTests
         });
         var tracker = new ReplicationStatusTracker();
         using var handler = new StubPeers();
-        using var service = new ReplicationBackgroundService(site.Engine, options, tracker, new StubFactory(handler),
+        using var service = new ReplicationBackgroundService(site.Engine, options, tracker, new StubFactory(handler), site.Sessions,
             NullLogger<ReplicationBackgroundService>.Instance);
 
         await service.StartAsync(CancellationToken.None);
@@ -108,7 +108,7 @@ public class ReplicationLoopTests
         };
         var tracker = new ReplicationStatusTracker();
         using var handler = new StubPeers();
-        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler),
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler), site.Sessions,
             NullLogger<ReplicationBackgroundService>.Instance);
 
         await service.StartAsync(CancellationToken.None);

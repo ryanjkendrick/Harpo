@@ -3,6 +3,7 @@
 @layout Harpo.Components.Layout.AuthLayout
 @inject SignInService SignIn
 @inject SignInMethods Methods
+@inject OidcOptions Provider
 @inject SetupService Setup
 @inject NavigationManager Navigation
 @using Microsoft.AspNetCore.Authentication
@@ -17,6 +18,30 @@
         <p class="login-tagline">The god of silence keeps your secrets.</p>
     </div>
 
+    @if (_problem is not null)
+    {
+        <div class="alert alert-error" role="alert">@_problem</div>
+    }
+    @if (Methods.Provider)
+    {
+        @if (SignedOut)
+        {
+            <div class="alert alert-quiet signed-out" role="status">
+                You are signed out of Harpo, but may still be signed in to @Provider.DisplayName.
+                @if (_signOutThere is not null)
+                {
+                    <a href="@_signOutThere">Sign out there as well</a>
+                }
+            </div>
+        }
+        <a class="btn btn-primary btn-block provider-sign-in" href="@Provider.StartUrl(ReturnUrl)" data-enhance-nav="false">Sign in with @Provider.DisplayName</a>
+    }
+    @if (Methods is { Provider: true, Passwords: true })
+    {
+        <p class="login-or">or with an account made in Harpo</p>
+    }
+    @if (Methods.Passwords)
+    {
     <EditForm Model="Model" OnValidSubmit="HandleLoginAsync" FormName="login">
         @if (_error is not null)
         {
@@ -24,20 +49,21 @@
         }
         <label class="field">
             <span class="field-label">Username</span>
-            <InputText @bind-Value="Model!.Username" autocomplete="username" autofocus required
-                       placeholder="@(Methods.OnlyLocalAccounts ? "e.g. jsmith" : "AD account, e.g. jsmith")" />
+            <InputText @bind-Value="Model!.Username" autocomplete="username" autofocus="@(!Methods.Provider)" required
+                       placeholder="@(Methods.Directory || Methods.Development ? "AD account, e.g. jsmith" : "e.g. jsmith")" />
         </label>
         <label class="field">
             <span class="field-label">Password</span>
             <InputText type="password" @bind-Value="Model!.Password" autocomplete="current-password" required />
         </label>
-        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+        <button type="submit" class="btn @(Methods.Provider ? "btn-ghost" : "btn-primary") btn-block">Sign in</button>
         <p class="login-hint">
-            @(Methods.OnlyLocalAccounts ? "Forgotten your password? Ask a site administrator for a link to choose another."
+            @(Methods.OnlyLocalAccounts || Methods.Provider ? "Forgotten your password? Ask a site administrator for a link to choose another."
                 : Methods.LocalAccounts ? "Sign in with your Active Directory account, or with one made in Harpo."
                 : "Sign in with your Active Directory account.")
         </p>
     </EditForm>
+    }
 </div>
 
 @code {
@@ -50,7 +76,16 @@
     [SupplyParameterFromQuery]
     private string? ReturnUrl { get; set; }
 
+    /// <summary>Why a sign-in through the provider came to nothing.</summary>
+    [SupplyParameterFromQuery]
+    private string? Problem { get; set; }
+
+    [SupplyParameterFromQuery]
+    private bool SignedOut { get; set; }
+
     private string? _error;
+    private string? _problem;
+    private string? _signOutThere;
 
     protected override async Task OnInitializedAsync()
     {
@@ -64,12 +99,37 @@
         if (await Setup.GetStateAsync() != SetupState.Done)
         {
             Navigation.NavigateTo("/setup"); // nobody can sign in yet
+            return;
+        }
+        if (Methods.Provider)
+        {
+            _problem = Enum.TryParse<ProviderProblem>(Problem, out var problem) ? TextOf(problem) : null;
+            _signOutThere = SignedOut && HttpContext is { } http
+                ? await http.RequestServices.GetRequiredService<ProviderClient>().SignOutAddressAsync() : null;
         }
     }
 
+    private string? TextOf(ProviderProblem problem) => problem switch
+    {
+        ProviderProblem.Refused => $"{Capital(Provider.DisplayName)} did not sign you in.",
+        ProviderProblem.NotAllowed => "Your account is not one of those that may use Harpo. Ask a site administrator.",
+        ProviderProblem.Incomplete => $"{Capital(Provider.DisplayName)} did not send what Harpo needs to sign you in. The server log says what is missing.",
+        ProviderProblem.Unverified => "Your e-mail address is not verified yet. Verify it where you have your account, then sign in again.",
+        ProviderProblem.BadName => "Your username has characters that Harpo does not accept. Ask a site administrator.",
+        ProviderProblem.NameInUse => "This is your first time here with single sign-on, and somebody in Harpo already has your username. Ask a site administrator.",
+        ProviderProblem.Clash => "Your username may also be that of another person. Ask a site administrator to resolve this.",
+        ProviderProblem.OlderSite => "New people cannot sign in just now, as another Harpo site has to be upgraded or reached first. Ask a site administrator.",
+        ProviderProblem.Expired => "That sign-in took too long, or was finished already. Sign in again.",
+        ProviderProblem.Unreachable => $"{Capital(Provider.DisplayName)} cannot be reached at the moment. Try again later.",
+        ProviderProblem.Failed => "Signing in did not work. Try again. If it goes on, the server log has the details.",
+        _ => null,
+    };
+
+    private static string Capital(string name) => char.ToUpperInvariant(name[0]) + name[1..];
+
     private async Task HandleLoginAsync()
     {
-        if (HttpContext is null)
+        if (HttpContext is null || !Methods.Passwords)
         {
             return; // Only reachable during static server-side rendering.
         }

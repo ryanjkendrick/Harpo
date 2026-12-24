@@ -32,7 +32,21 @@ public enum LinkRefusal
 
 /// <param name="Username">Their username, or the one they were refused. As the provider gave it for <see cref="LinkRefusal.BadName"/>.</param>
 /// <param name="Sites">For <see cref="LinkRefusal.OlderSite"/>, which ones.</param>
-public sealed record LinkOutcome(string Username, LinkRefusal Refusal = LinkRefusal.None, bool IsNew = false, IReadOnlyList<BlockingSite>? Sites = null);
+/// <param name="LinkId">The link that gives them the username; empty if they were refused.</param>
+public sealed record LinkOutcome(
+    string Username, LinkRefusal Refusal = LinkRefusal.None, bool IsNew = false, IReadOnlyList<BlockingSite>? Sites = null, Guid LinkId = default);
+
+/// <summary>How a link stands at the moment.</summary>
+public enum LinkState
+{
+    Good,
+
+    /// <summary>A site admin took the username away from the person.</summary>
+    Removed,
+
+    /// <summary>See <see cref="LinkRefusal.Clash"/>.</summary>
+    Blocked,
+}
 
 /// <summary>
 /// Who is who for people from an OpenID Connect provider: a link joins their permanent
@@ -108,6 +122,7 @@ public sealed partial class SignInLinkService
             }
             await SetDisplayNameAsync(db, link.Id, displayName, ct);
             await db.SaveChangesAsync(ct);
+            outcome = outcome with { LinkId = link.Id };
         }
         if (outcome.IsNew)
         {
@@ -139,6 +154,12 @@ public sealed partial class SignInLinkService
             ? new LinkOutcome(username, LinkRefusal.OlderSite, Sites: sites)
             : new LinkOutcome(username, IsNew: true);
     }
+
+    /// <summary>Whether a link still gives its person the username: asked as a session opens, and for as long as it lasts.</summary>
+    internal static async Task<LinkState> StateAsync(HarpoDbContext db, Guid linkId, CancellationToken ct) =>
+        await db.LiveSignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == linkId, ct) is not { } link ? LinkState.Removed
+            : await IsGoodAsync(db, link, ct) ? LinkState.Good
+            : LinkState.Blocked;
 
     /// <summary>Whether a link that was not removed gives its person the username.</summary>
     private static async Task<bool> IsGoodAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)

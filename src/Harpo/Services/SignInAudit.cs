@@ -178,6 +178,19 @@ public sealed class SignInAudit
         }
     }
 
+    /// <summary>
+    /// A provider vouched for somebody who gets no username here, or not now. Under
+    /// <see cref="UnknownAccount"/>, as it is not the person known by <paramref name="username"/>.
+    /// </summary>
+    /// <param name="username">The one they would have; "" if none.</param>
+    public async Task ProviderRefusedAsync(string username, string detail)
+    {
+        if (Enabled)
+        {
+            await RecordCappedAsync(UnknownAccount, AuditActions.SignInLinkRefuse, username.Length > 0 ? username : "single sign-on", detail, null);
+        }
+    }
+
     /// <summary>Sessions Harpo ended by itself, as collected by <see cref="SessionService.TakeEnded"/>.</summary>
     public async Task SessionsEndedAsync(IEnumerable<EndedSessions> ended)
     {

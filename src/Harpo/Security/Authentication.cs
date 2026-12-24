@@ -4,7 +4,10 @@ namespace Harpo.Security;
 
 /// <summary>Result of a successful credential check.</summary>
 /// <param name="CredentialStamp">For a local account, which version of its password was used; see <see cref="Harpo.Data.UserSession.CredentialStamp"/>.</param>
-public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "");
+/// <param name="LinkId">For someone from an OpenID Connect provider, their link; see <see cref="Harpo.Data.UserSession.LinkId"/>.</param>
+/// <param name="EncryptedRefreshToken">For the same, if the provider sent one.</param>
+public sealed record AuthResult(
+    string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "", Guid? LinkId = null, string EncryptedRefreshToken = "");
 
 /// <summary>Thrown when the directory itself is unreachable (as opposed to bad credentials).</summary>
 public sealed class AuthenticationUnavailableException : Exception
@@ -137,6 +140,26 @@ public interface IDirectory
     Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// For a site where everybody comes from an OpenID Connect provider: no password lets anybody
+/// in, and there is no directory to ask. The provider is asked about sessions, not usernames
+/// (see <see cref="IProviderSessions"/>).
+/// </summary>
+public sealed class NoPasswords : IAuthenticator, IAccountStatus, IDirectory
+{
+    public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken) =>
+        Task.FromResult<AuthResult?>(null);
+
+    public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken cancellationToken) =>
+        Task.FromResult(RevalidationResult.Disabled);
+
+    public Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken cancellationToken) =>
+        Task.FromResult(DirectoryLookup.Unavailable);
+
+    public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken cancellationToken) =>
+        Task.FromResult(DirectorySearchResult.Unavailable);
+}
+
 public static class HarpoClaims
 {
     public const string DisplayName = "harpo:displayname";
@@ -155,6 +178,9 @@ public static class HarpoClaims
     /// </summary>
     public const string TypedName = "harpo:typed";
 
+    /// <summary>For someone from an OpenID Connect provider, their link; see <see cref="Harpo.Data.UserSession.LinkId"/>.</summary>
+    public const string LinkId = "harpo:link";
+
     public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId, string typedName = "")
     {
         var claims = new List<Claim>
@@ -168,6 +194,10 @@ public static class HarpoClaims
         if (result.IsSiteAdmin)
         {
             claims.Add(new Claim(ClaimTypes.Role, SiteAdminRole));
+        }
+        if (result.LinkId is { } link)
+        {
+            claims.Add(new Claim(LinkId, link.ToString("N")));
         }
         var identity = new ClaimsIdentity(claims, authenticationType: "Harpo");
         return new ClaimsPrincipal(identity);

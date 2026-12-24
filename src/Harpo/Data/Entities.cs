@@ -223,7 +223,17 @@ public class UserSession
     /// older one ends. Not a time: that would compare the clocks of two sites.
     /// </summary>
     public string CredentialStamp { get; set; } = "";
-    /// <summary>When the directory last vouched for the account (sign-in, or a successful revalidation).</summary>
+    /// <summary>
+    /// For someone from an OpenID Connect provider, their link (<see cref="SignInLink"/>); otherwise
+    /// null. The session is theirs, not that of anybody with the username, and ends with the link.
+    /// </summary>
+    public Guid? LinkId { get; set; }
+    /// <summary>
+    /// What asks the provider whether they may stay, encrypted; empty if it sent none. Then nobody
+    /// can be asked, and the session ends a fixed time after signing in.
+    /// </summary>
+    public string EncryptedRefreshToken { get; set; } = "";
+    /// <summary>When the directory or provider last vouched for the account (sign-in, or a successful revalidation).</summary>
     public DateTime LastValidatedAtUtc { get; set; }
 }
 

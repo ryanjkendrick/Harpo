@@ -21,7 +21,7 @@ public class OneTimeCodeTests : IDisposable
         FakeDirectory? directory = null, bool onDisk = false, bool localAccounts = true, bool lockout = true,
         CommandHook? hook = null)
     {
-        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout, hook is null ? [] : [hook]);
+        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout, interceptors: hook is null ? [] : [hook]);
         _sites.Add(site);
         return site;
     }

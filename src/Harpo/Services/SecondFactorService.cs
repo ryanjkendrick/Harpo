@@ -364,6 +364,11 @@ public sealed class SecondFactorService
         return OnceAsync(user, "set-up", code, async () =>
         {
             RequireOn();
+            if (user.LinkId is not null)
+            {
+                // Nor is that harmless: codes under a name say that somebody with a password has it (see SignInLinkService).
+                throw new VaultValidationException("You sign in with single sign-on, so Harpo asks you for no codes.");
+            }
             replacing = await HasAsync(user.Username, ct);
             // First, or a slip here would have used up a recovery code for nothing.
             if (Matching(SetupSecret(HolderOf(user)), Plain(code)) is null)

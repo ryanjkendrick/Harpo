@@ -64,9 +64,11 @@ public sealed class LocalSite : IDisposable
     public GroupService Groups { get; }
     public SignInService SignIn { get; }
     public SecondFactorService Codes { get; }
+    public SignInAudit SignInAudit { get; }
     public string RecoverAdmin { get; set; } = "";
 
     private readonly string? _path;
+    private readonly IProviderSessions? _asks;
 
     /// <param name="onDisk">
     /// For tests that do two things at once. The in-memory site has one connection
@@ -74,32 +76,34 @@ public sealed class LocalSite : IDisposable
     /// locked"); with a file each caller has its own, as on a real site.
     /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
-        bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, bool lockout = true, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, bool lockout = true,
+        bool provider = false, IProviderSessions? asks = null, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
         Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
-        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts);
+        _asks = asks;
+        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts, Provider: provider);
         Passwords = new LocalPasswords(Site.Crypto, Options.Create(new LocalPasswordOptions()));
         var local = new LocalAuthenticator(Site.Db, Passwords);
         var combined = directory is null ? null : new DirectoryAndLocalAuthenticator<FakeDirectory>(local, directory);
-        IAuthenticator authenticator = directory is null ? local : localAccounts ? combined! : directory;
+        IAuthenticator authenticator = directory is null ? localAccounts ? local : new NoPasswords() : localAccounts ? combined! : directory;
         Throttle = new LoginThrottle(Options.Create(new LoginThrottleOptions { Enabled = lockout, MaxFailuresPerAccount = 3, MaxFailuresPerIp = 6 }),
             Site.Time, NullLogger<LoginThrottle>.Instance);
         Sessions = SessionsWith((IAccountStatus)authenticator, Methods);
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
-        var signInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
+        SignInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
         Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
-        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, signInAudit, Throttle, (IDirectory)authenticator, Tracker,
+        Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, SignInAudit, Throttle, (IDirectory)authenticator, Tracker,
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
-        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, signInAudit, Throttle, authenticator, Site.Time,
+        Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, SignInAudit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
-        SignIn = new SignInService(authenticator, Throttle, Sessions, signInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
+        SignIn = new SignInService(authenticator, Throttle, Sessions, SignInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }
 
     /// <summary>The sessions of this site as seen after a restart with other settings.</summary>
     public SessionService SessionsWith(IAccountStatus accounts, SignInMethods methods) => new(
-        Site.Db, accounts, methods, Options.Create(Site.SessionOptions), Site.Time, NullLogger<SessionService>.Instance);
+        Site.Db, accounts, methods, Options.Create(Site.SessionOptions), Site.Time, NullLogger<SessionService>.Instance, _asks);
 
     /// <summary>As after a restart: codes and "already done" are kept in memory only.</summary>
     public SetupService NewSetup(ILogger<SetupService>? logger = null) => new(

@@ -44,6 +44,15 @@ public class SignInLinkTests : IDisposable
             Links = new SignInLinkService(Site.Db, Local.Sessions, Site.Audit, Local.Tracker, Options.Create(Local.Replication), clock);
         }
 
+        /// <summary>As at a site people sign in to through the provider.</summary>
+        public async Task<UserContext> SignInAsync(string subject, string username)
+        {
+            var link = await ArriveAsync(subject, username);
+            var result = new AuthResult(link.Username, link.Username, false, LinkId: link.LinkId);
+            var sessions = Local.SessionsWith(new NoPasswords(), Local.Methods with { Provider = true });
+            return UserContext.FromPrincipal(HarpoClaims.CreatePrincipal(result, await sessions.CreateAsync(result)));
+        }
+
         public Task<LinkOutcome> ArriveAsync(string subject, string username, string displayName = "", string provider = Provider) =>
             Links.ResolveAsync(new ProviderPerson(provider, subject, username, displayName));
 
@@ -89,9 +98,17 @@ public class SignInLinkTests : IDisposable
         return names.Order().ToList();
     }
 
+    /// <summary>Whoever the site would sign in under the name: the person with the link, if there is one, or else somebody with a password.</summary>
+    private static async Task<UserContext> PersonAsync(LinkSite site, string username)
+    {
+        await using var db = site.Site.Db.CreateDbContext();
+        var links = await db.LiveSignInLinks.Where(l => l.Username == username).Select(l => (Guid?)l.Id).ToListAsync();
+        return TestSite.User(username) with { LinkId = links.Min() };
+    }
+
     private static async Task StoreInVaultAsync(LinkSite site, string username, string name)
     {
-        var user = TestSite.User(username);
+        var user = await PersonAsync(site, username);
         var vault = await site.Site.Groups.EnsurePersonalVaultAsync(user);
         await site.Site.Vault.CreateEntryAsync(user, vault.Id, name, "", "", "", "", "pw");
     }
@@ -109,8 +126,8 @@ public class SignInLinkTests : IDisposable
     {
         var first = await _hq.ArriveAsync("1", "Sam@A.example", "Sam A");
 
-        Assert.Equal(new LinkOutcome("sam@a.example", IsNew: true), first);
-        Assert.Equal(new LinkOutcome("sam@a.example"), await _hq.ArriveAsync("1", "Sam@A.example", "Sam A"));
+        Assert.Equal(new LinkOutcome("sam@a.example", IsNew: true, LinkId: IdOf("1", "sam@a.example")), first);
+        Assert.Equal(new LinkOutcome("sam@a.example", LinkId: IdOf("1", "sam@a.example")), await _hq.ArriveAsync("1", "Sam@A.example", "Sam A"));
         Assert.Equal("sam@b.example", await _hq.NameAsync("2", "sam@b.example")); // another person
         Assert.Equal("sam", await _hq.NameAsync("3", "sam"));
         await using var db = _hq.Site.Db.CreateDbContext();
@@ -213,7 +230,7 @@ public class SignInLinkTests : IDisposable
     public async Task Whoever_was_linked_before_something_belonged_to_them_stays()
     {
         await _hq.NameAsync("1", "ann");
-        await _hq.Site.Groups.EnsurePersonalVaultAsync(TestSite.User("ann"));
+        await _hq.Site.Groups.EnsurePersonalVaultAsync(await PersonAsync(_hq, "ann"));
 
         Assert.Equal("ann", await _hq.NameAsync("1", "ann"));
     }
@@ -222,7 +239,7 @@ public class SignInLinkTests : IDisposable
     public async Task Removing_a_link_ends_the_sessions_and_keeps_the_name_from_everybody()
     {
         await _hq.NameAsync("1", "bob");
-        var bob = await _hq.Site.SignInAsync("bob");
+        var bob = await _hq.SignInAsync("1", "bob");
         await _hq.NameAsync("2", "cat"); // who has nothing here
 
         await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _hq.Links.RemoveAsync(bob, IdOf("1", "bob")));
@@ -442,10 +459,10 @@ public class SignInLinkTests : IDisposable
     [Fact]
     public async Task Keeping_one_of_two_links_removes_the_other_and_ends_the_sessions()
     {
-        await _hq.NameAsync("1", "bob");
+        var someone = await _hq.SignInAsync("1", "bob");
         await _branch.NameAsync("2", "bob");
         await SyncAsync(_hq, _branch);
-        var someone = await _hq.Site.SignInAsync("bob");
+        Assert.True(await _hq.Local.IsLiveAsync(someone)); // nothing has looked yet
 
         await _hq.Links.KeepAsync(Root, IdOf("2", "bob"));
 
@@ -737,7 +754,7 @@ public class SignInLinkTests : IDisposable
         Assert.Equal("bob", await _branch.NameAsync("1", "bob"));
         if (makes == "vault")
         {
-            await _branch.Site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+            await _branch.Site.Groups.EnsurePersonalVaultAsync(await PersonAsync(_branch, "bob"));
         }
         else
         {
@@ -771,10 +788,9 @@ public class SignInLinkTests : IDisposable
     [Fact]
     public async Task Keeping_one_of_two_names_of_a_person_ends_the_sessions_under_the_other()
     {
-        await _hq.NameAsync("1", "bob");
-        await _branch.NameAsync("1", "carol");
+        var other = await _hq.SignInAsync("1", "carol");
+        await _branch.NameAsync("1", "bob");
         await SyncAsync(_hq, _branch);
-        var other = await _hq.Site.SignInAsync("carol");
         Assert.True(await _hq.Local.IsLiveAsync(other));
 
         await _hq.Links.KeepAsync(Root, IdOf("1", "bob"));
@@ -790,7 +806,7 @@ public class SignInLinkTests : IDisposable
         var group = await _hq.Site.Groups.CreateGroupAsync(Root, "Ops", "");
         await _hq.Site.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Member); // checked: the test directory has a bob
         await _hq.Site.Groups.CreateGroupAsync(TestSite.User("bob"), "his", "");
-        var vault = await _hq.Site.Groups.EnsurePersonalVaultAsync(TestSite.User("bob"));
+        var vault = await _hq.Site.Groups.EnsurePersonalVaultAsync(await PersonAsync(_hq, "bob"));
         await _hq.Site.Groups.TakeOverPersonalVaultAsync(Root, vault.Id, "Bob's old vault");
         await StoreInVaultAsync(_hq, "bob", "in his second vault");
 

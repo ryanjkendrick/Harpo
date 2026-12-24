@@ -70,7 +70,7 @@ builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
 
-// ---- Authentication: local accounts, an LDAP bind against Active Directory, both, or dev users for local testing ----
+// ---- Authentication: local accounts, an LDAP bind against Active Directory, an OpenID Connect provider, or dev users for local testing ----
 var signInMethods = SignInMethods.Resolve(builder.Configuration);
 var devAuth = signInMethods.Development;
 builder.Services.AddSingleton(signInMethods);
@@ -89,9 +89,21 @@ else if (signInMethods is { Directory: true, LocalAccounts: true })
     builder.Services.AddSingleton<LdapAuthenticator>();
     AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
 }
+else if (signInMethods is { Provider: true, LocalAccounts: true })
+{
+    // Passwords are for local accounts only, but the names of others are not known to be wrong.
+    AddSignInMethod<LocalAuthenticator>();
+    builder.Services.AddSingleton<NoPasswords>();
+    builder.Services.AddSingleton<DirectoryAndLocalAuthenticator<NoPasswords>>();
+    builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<DirectoryAndLocalAuthenticator<NoPasswords>>());
+}
 else if (signInMethods.LocalAccounts)
 {
     AddSignInMethod<LocalAuthenticator>();
+}
+else if (signInMethods.Provider)
+{
+    AddSignInMethod<NoPasswords>();
 }
 else
 {
@@ -152,6 +164,16 @@ builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDef
         options.ExpireTimeSpan = sessions.Lifetime;
         options.SlidingExpiration = sessions.SlidingExpiration;
     });
+var provider = OidcOptions.Read(builder.Configuration);
+if (signInMethods.Provider)
+{
+    if (provider.Problems() is { Count: > 0 } problems)
+    {
+        throw new InvalidOperationException("Signing in with OpenID Connect is not set up right:\n  " + string.Join("\n  ", problems));
+    }
+    ProviderSignIn.Add(builder.Services, provider);
+}
+builder.Services.AddSingleton(provider);
 builder.Services.AddAuthorization();
 
 // Who may hold an interactive connection open, and how many (see InteractiveConnections).
@@ -188,7 +210,7 @@ if (devAuth)
 {
     app.Logger.LogWarning(
         "AUTH IS IN DEVELOPMENT MODE — users come from Auth:DevUsers in configuration. " +
-        "Never use this outside local testing; set Auth:Mode to Local for accounts kept in Harpo, or to Ldap for Active Directory.");
+        "Never use this outside local testing; set Auth:Mode to Local for accounts kept in Harpo, to Ldap for Active Directory, or to Oidc for single sign-on.");
 }
 
 // Before anything touches the database file, and held until the process ends.
@@ -255,6 +277,10 @@ app.MapRazorComponents<App>()
         options.ContentSecurityFrameAncestorsPolicy = null;
     });
 
+if (signInMethods.Provider)
+{
+    app.MapProviderSignIn(provider);
+}
 app.MapReplicationEndpoints();
 app.MapOfflineEndpoints();
 app.MapExportEndpoints();
@@ -294,7 +320,8 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
         await signIns.SignedOutAsync(username);
     }
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-    return Results.LocalRedirect("/login");
+    // Someone from a provider is still signed in there, so that page offers to end that too.
+    return Results.LocalRedirect(context.User.HasClaim(c => c.Type == HarpoClaims.LinkId) ? "/login?SignedOut=true" : "/login");
 }).AllowAnonymous();
 
 app.Run();

@@ -479,7 +479,8 @@ public class GroupService
     /// For someone from an OpenID Connect provider the id is derived from their link
     /// instead. Another person may have had the same username at a site this one had not
     /// heard from; their two vaults must not become one, and must be told apart (see
-    /// <see cref="SignInLinkService"/>).
+    /// <see cref="SignInLinkService"/>). It is the link they signed in with, not one that
+    /// has the username now: that one may have just arrived, for somebody else.
     /// </para>
     /// </summary>
     public async Task<Group> EnsurePersonalVaultAsync(UserContext user, CancellationToken ct = default)
@@ -504,7 +505,7 @@ public class GroupService
         var now = _time.GetUtcNow().UtcDateTime;
         var group = new Group
         {
-            Id = await NextPersonalVaultIdAsync(db, user.Username, ct),
+            Id = (await PersonalVaultIdsAsync(db, user.LinkId is { } link ? SeedOf(link) : user.Username, ct)).Next,
             Name = PersonalVaultName,
             Description = "",
             CreatedBy = user.Username,
@@ -525,12 +526,6 @@ public class GroupService
         });
         await db.SaveChangesAsync(ct);
         return group;
-    }
-
-    private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string username, CancellationToken ct)
-    {
-        var links = await db.LiveSignInLinks.Where(l => l.Username == username).Select(l => l.Id).ToListAsync(ct);
-        return (await PersonalVaultIdsAsync(db, links.Count == 0 ? username : SeedOf(links.Min()), ct)).Next;
     }
 
     /// <summary>The ids of the vaults that were made for someone from a provider, those taken over included.</summary>

@@ -80,6 +80,8 @@ public static class AuditActions
     /// <summary>A site admin settled that a username belongs to someone from a provider, with all there is under it.</summary>
     public const string SignInLinkKeep = "sso.keep";
     public const string SignInLinkRemove = "sso.unlink";
+    /// <summary>A provider vouched for somebody who gets no username here; the detail says why.</summary>
+    public const string SignInLinkRefuse = "sso.refuse";
     /// <summary>A whole vault was downloaded as a plain-text file (a bulk decrypt).</summary>
     public const string VaultExport = "vault.export";
     /// <summary>Entries were created in a vault from an imported file.</summary>

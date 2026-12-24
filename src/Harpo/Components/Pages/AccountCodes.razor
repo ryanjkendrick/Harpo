@@ -27,7 +27,11 @@
     }
     else if (_mine is null || Move)
     {
-        @if (Codes.Policy == SecondFactorPolicy.Off)
+        @if (_user!.LinkId is not null)
+        {
+            <section class="panel"><p class="muted">Harpo asks for no code of its own when you sign in with single sign-on.</p></section>
+        }
+        else if (Codes.Policy == SecondFactorPolicy.Off)
         {
             <section class="panel"><p class="muted">One-time codes are switched off on this site.</p></section>
         }
@@ -152,7 +156,7 @@
         _recovery = Made ? await Codes.FindFreshAsync(_user) : null;
         _shown = _recovery is not null ? []
             : _mine is not null && !Move ? (Codes.Policy == SecondFactorPolicy.Required ? ["renew"] : ["renew", "turn-off"])
-            : Codes.Policy == SecondFactorPolicy.Off ? [] : ["set-up"];
+            : _user?.LinkId is not null || Codes.Policy == SecondFactorPolicy.Off ? [] : ["set-up"];
     }
 
     private Task SetUpAsync() => TryAsync(async () =>
