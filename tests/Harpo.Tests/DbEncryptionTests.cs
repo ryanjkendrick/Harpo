@@ -1185,7 +1185,7 @@ public class DbEncryptionTests : IDisposable
         Assert.Equal(Expected()["encrypted"], await FactsAsync(DbEncryption.KeyedConnectionString(DbPath, FixtureKey)));
     }
 
-    // ---- raw keys: read by Harpo 0.8 to 0.10 as the engine did then ----
+    // ---- raw keys: read by Harpo 0.8 to 0.10.0 as the engine did then ----
 
     private const string Hex32 = "0123456789abcdef0123456789abcdef";
 
@@ -1203,7 +1203,7 @@ public class DbEncryptionTests : IDisposable
     [InlineData("raw:" + Hex32 + Hex32, "x'0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'")]
     [InlineData("raw:" + Hex32 + Hex32 + Hex32,
         "x'0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'")]
-    // Harpo 0.8 to 0.10 took these for raw keys whatever the last character was.
+    // Harpo 0.8 to 0.10.0 took these for raw keys whatever the last character was.
     [InlineData("x'" + Hex32 + Hex32 + "'", "x'" + Hex32 + Hex32 + "'")]
     [InlineData("x'" + Hex32 + Hex32 + "\"", "x'" + Hex32 + Hex32 + "'")]
     [InlineData("X'" + Hex32 + Hex32 + Hex32 + "\n", "X'" + Hex32 + Hex32 + Hex32 + "'")]
@@ -1265,7 +1265,7 @@ public class DbEncryptionTests : IDisposable
     [InlineData("raw:" + Hex32 + Hex32 + "\n")]
     public async Task A_key_ending_in_a_line_break_encrypts_rotates_and_decrypts(string key)
     {
-        // What Harpo 0.10 opened such a file with: the key, through a connection string.
+        // What Harpo 0.10.0 opened such a file with: the key, through a connection string.
         var asBefore = new SqliteConnectionStringBuilder { DataSource = $"file:{DbPath}?{DbEncryption.CipherParameters}", Password = key }.ToString();
         var options = await EncryptedSeedAsync(key);
         Assert.False(await DbEncryption.IsPlaintextAsync(DbPath));
@@ -1274,7 +1274,7 @@ public class DbEncryptionTests : IDisposable
         await DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions("key-2", key, false), NullLogger.Instance);
         Assert.Equal(1, await CountGroupsAsync(DbEncryption.KeyedConnectionString(DbPath, "key-2")));
 
-        // Harpo 0.10 left a file here that it could never open again.
+        // Harpo 0.10.0 left a file here that it could never open again.
         await DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions(key, "key-2", false), NullLogger.Instance);
         Assert.Equal(1, await CountGroupsAsync(DbEncryption.ApplyKey(RawCs, options)));
         Assert.Equal(1, await CountGroupsAsync(asBefore));
@@ -1317,7 +1317,7 @@ public class DbEncryptionTests : IDisposable
             DbEncryption.EnsureEncryptionStateAsync(RawCs, new DbEncryptionOptions(key, previous, false), NullLogger.Instance));
 
         Assert.StartsWith(expected, ex.Message);
-        Assert.Contains("go back to Harpo 0.10", ex.Message);
+        Assert.Contains("go back to Harpo 0.10.0,", ex.Message);
         Assert.DoesNotContain("secret", ex.Message);
         Assert.Equal(before, await File.ReadAllBytesAsync(DbPath));
     }
