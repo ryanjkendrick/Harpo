@@ -534,7 +534,7 @@ Operational notes:
   The log then says that this site numbers its changes under a new name, such as
   `london~20261224061500`, which appears in the replication data only.
   The same goes for a site that lost its database and starts empty with its old id.
-  Before 0.11, let a restored site sync with **all** its peers before anyone uses it: what is
+  In 0.10.1 and earlier, let a restored site sync with **all** its peers before anyone uses it: what is
   written earlier may never reach them, and the site may miss some of its own changes.
 - Site ids are forever: never give two running sites the same one.
 - Adding a site later: start it empty with a new id and a peer — done. If it is
