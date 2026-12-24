@@ -42,6 +42,10 @@ public sealed class ProviderSignInService(
     OidcOptions provider, SignInLinkService links, FirstSignInService firstSignIns, SignInService signIn, SessionService sessions, SignInAudit audit,
     CryptoService crypto, ILogger<ProviderSignInService> logger)
 {
+    /// <summary>For the person, on the sign-in page and at the question.</summary>
+    public const string OlderSiteText = "New people cannot sign in just now, as another Harpo site has to be upgraded or reached first. Ask a site administrator.",
+        ClashText = "Your username may also be that of another person. Ask a site administrator to resolve this.";
+
     public async Task<ProviderSignInOutcome> SignInAsync(string issuer, ProviderClaims claims, string? refreshToken)
     {
         var token = string.IsNullOrEmpty(refreshToken) ? "" : crypto.Encrypt(refreshToken);
@@ -127,9 +131,10 @@ public sealed class ProviderSignInService(
         var detail = $"{reason}; {person.Subject} at {person.Provider}";
         logger.LogWarning("Nobody was signed in{As}: {Detail}", username.Length > 0 ? $" as {username}" : "", detail.ReplaceLineEndings(" "));
         await audit.ProviderRefusedAsync(username, detail);
-        if (problem is ProviderProblem.NameInUse or ProviderProblem.BadName or ProviderProblem.Unverified or ProviderProblem.Clash)
+        if (problem is ProviderProblem.NameInUse or ProviderProblem.BadName or ProviderProblem.Unverified)
         {
             // Not those who may not enter, whom no link would help: there could be any number of them.
+            // Nor a clash: they have a link, and are in the list of people.
             await links.NoteRefusedAsync(person, reason);
         }
         return new(null, problem);

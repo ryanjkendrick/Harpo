@@ -615,7 +615,7 @@ public sealed class AccountService
     }
 
     /// <summary>"3 group memberships and a personal vault with 12 passwords", or "".</summary>
-    internal static async Task<string> WhatBelongsToAsync(HarpoDbContext db, string username, CancellationToken ct)
+    internal static async Task<string> WhatBelongsToAsync(HarpoDbContext db, string username, CancellationToken ct, bool codes = true)
     {
         var groups = await db.GroupMembers.CountAsync(m => !m.IsDeleted && m.Username == username
             // A deleted group can be restored, members and all; a purged one cannot.
@@ -631,7 +631,7 @@ public sealed class AccountService
             var entries = await db.PasswordEntries.CountAsync(e => !e.IsDeleted && vaults.Contains(e.GroupId), ct);
             parts.Add($"a personal vault with {(entries == 1 ? "1 password" : $"{entries} passwords")}");
         }
-        if (await SecondFactorService.FindAsync(db, username, ct) is not null)
+        if (codes && await SecondFactorService.FindAsync(db, username, ct) is not null)
         {
             parts.Add("one-time codes for signing in");
         }

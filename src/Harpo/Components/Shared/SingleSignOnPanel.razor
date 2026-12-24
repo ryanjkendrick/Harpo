@@ -140,17 +140,18 @@
     <form class="form-grid" @onsubmit="LinkAsync">
         <p>
             @(_linking?.From is { } from
-                ? $"They are '{from}' here now. What they stored under that name stays there, and they no longer see it."
+                ? $"They are '{from}' here now, and lose that name. What they stored under it stays there, and they no longer see it."
                 : "They sign in with this username from now on, whatever they are called there.")
         </p>
         <label class="field">
             <span class="field-label">Username in Harpo</span>
-            <input class="link-username" @bind="_username" @bind:after="() => _goes = null" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
+            <input class="link-username" @bind="_username" @bind:after="() => (_goes, _changed) = (null, false)" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="e.g. jsmith" />
         </label>
         @if (_goes is not null)
         {
             <div class="alert alert-warning name-in-use" role="alert">
-                @_goes Only go on if it is the same person. They are told that you did this.
+                @Question(_goes)
+                <p>Only go on if it is the same person. It is audited, and whoever signs in with the name is told.</p>
             </div>
         }
         @if (_error is not null)
@@ -189,7 +190,8 @@
                 <div class="alert alert-warning name-belongings" role="alert">
                     @if (_keep)
                     {
-                        <text>@_goes Only go on if all of it is this person's. They are told that you did this.</text>
+                        @Question(_goes)
+                        <p>Only go on if the name is this person's. It is audited, and whoever signs in with it is told.</p>
                     }
                     else
                     {
@@ -220,7 +222,7 @@
     [Parameter] public EventCallback OnChanged { get; set; }
 
     /// <param name="From">For someone who has a username here, which.</param>
-    private sealed record Linking(string Name, string? From, Func<string, bool, Task> Do);
+    private sealed record Linking(string Name, string? From, Func<string, string?, Task> Do);
 
     private const int PageSize = 25;
     private List<LinkSummary>? _links;
@@ -236,6 +238,22 @@
     private bool _keep;
     /// <summary>What goes with the username, once it is known: then a click means that the admin has read it.</summary>
     private string? _goes;
+    /// <summary>It is not what the admin has just said yes to: something happened meanwhile.</summary>
+    private bool _changed;
+
+    private RenderFragment Question(string goes) =>
+        @<text>
+            @if (_changed)
+            {
+                <p><strong>This has changed just now.</strong></p>
+            }
+            <ul>
+                @foreach (var point in goes.Split('\n'))
+                {
+                    <li>@point</li>
+                }
+            </ul>
+        </text>;
     private string? _error;
     private bool _busy;
 
@@ -277,7 +295,7 @@
 
     private void Close()
     {
-        (_linking, _asked, _goes, _error) = (null, null, null, null);
+        (_linking, _asked, _goes, _error, _changed) = (null, null, null, null, false);
     }
 
     private void OpenLink(RefusedSignIn refused)
@@ -295,7 +313,7 @@
         _linking = new Linking(link.DisplayName, link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed));
     }
 
-    private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _goes is not null));
+    private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _goes));
 
     private async Task AskAsync(LinkSummary link, bool keep)
     {
@@ -314,7 +332,7 @@
         }
     }
 
-    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _goes is not null) : Links.RemoveAsync(User, _asked!.Id));
+    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _goes) : Links.RemoveAsync(User, _asked!.Id));
 
     private async Task RunAsync(Func<Task> change)
     {
@@ -332,7 +350,7 @@
         }
         catch (NameInUseException ex)
         {
-            _goes = ex.Message;
+            (_goes, _changed) = (ex.Message, _goes is not null);
         }
         catch (Exception ex) when (ex is VaultValidationException or VaultNotFoundException or VaultAccessDeniedException)
         {

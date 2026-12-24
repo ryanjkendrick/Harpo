@@ -313,7 +313,13 @@ async function store(page, name) {
             .find((r) => r.querySelector(".mono").textContent === "newt").querySelectorAll("button")].find((b) => b.textContent.includes("Link to")).click(), ".link-username");
         await link(ada, "emergency");
         await until("the warning", () => ada.$(".name-in-use"));
-        check("linking somebody to a name in use says first what goes with it", (await text(ada, ".name-in-use")).includes("a local account, which is removed"), await text(ada, ".name-in-use"));
+        check("linking somebody to a name in use says first what goes with it", /The local account 'emergency' is removed.*They lose the username 'newt'/s.test(await text(ada, ".name-in-use")), await text(ada, ".name-in-use"));
+        await open(jane, `${BRANCH}/login`);
+        await submit(jane, "form", { "Model.Username": "emergency", "Model.Password": PASSWORD }); // while the admin reads
+        await until("their vault", async () => (await username(jane, BRANCH)) === "emergency");
+        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        await until("the second question", async () => (await text(ada, ".name-in-use")).includes("This has changed just now."));
+        check("and again if something came to it meanwhile", (await text(ada, ".name-in-use")).includes("'emergency' has a personal vault"), await text(ada, ".name-in-use"));
         await shot(ada, "sso-link");
         await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
         await until("the link", async () => !(await ada.$(".modal-panel")));

@@ -322,4 +322,82 @@ public class FirstSignInTests
         Assert.NotNull((await ProveAsync(site, await AskedAsync(site, new Someone("8", "ada.l")), "ada")).Problem); // the last one
         Assert.NotNull(await site.Local.TrySignInAsync("ada"));
     }
+
+    [Fact]
+    public async Task What_comes_up_during_the_question_is_said_as_it_is()
+    {
+        var (site, _) = await StartAsync();
+        await using var __ = site;
+        var id = await AskedAsync(site, Jane());
+        site.Local.Replication.Peers.Add(new() { Name = "branch", Url = "http://branch" });
+
+        Assert.Equal(ProviderSignInService.OlderSiteText, (await site.FirstTimes.FindAsync(id))!.Problem);
+        Assert.Equal(ProviderSignInService.OlderSiteText, (await site.FirstTimes.NewAsync(id)).Problem);
+
+        site.Local.Replication.Peers.Clear();
+        Assert.Null((await site.FirstTimes.FindAsync(id))!.Problem); // and goes again
+        await site.Local.Site.Groups.EnsurePersonalVaultAsync(TestSite.User("jane.smith@contoso.example"));
+        Assert.Contains("not free any more", (await site.FirstTimes.NewAsync(id)).Problem);
+    }
+
+    [Theory]
+    [InlineData("ryan@contoso.example", false)]
+    [InlineData("ryan@contoso.example, ryan", true)]
+    [InlineData("ryan", true)]
+    public async Task A_site_admin_by_name_does_not_lose_that_by_proving_another(string admins, bool allowed)
+    {
+        var settings = ProviderSite.NewSettings();
+        (settings.AdminClaim, settings.AdminValue, settings.AdminUsers) = ("", "", admins);
+        var (site, ada) = await StartAsync(settings);
+        await using var _ = site;
+        await site.Local.AddAsync(ada, "ryan");
+
+        var outcome = await ProveAsync(site, await AskedAsync(site, new Someone("7", "Ryan@contoso.example")), "ryan");
+
+        if (allowed)
+        {
+            Assert.True(UserContext.FromPrincipal(outcome.Principal!).IsSiteAdmin);
+        }
+        else
+        {
+            Assert.Contains("Add 'ryan' to it first", outcome.Problem);
+            Assert.Empty(await LinksAsync(site));
+            Assert.NotNull(await site.Local.TrySignInAsync("ryan"));
+        }
+    }
+
+    [Fact]
+    public async Task Codes_switched_on_while_the_password_is_checked_are_not_passed_over()
+    {
+        var (site, _) = await StartAsync();
+        await using var __ = site;
+        var id = await AskedAsync(site, Jane());
+        await using (var db = site.Local.Site.Db.CreateDbContext())
+        {
+            db.SecondFactors.Add(new SecondFactor
+            {
+                Id = DeterministicGuid.For("second-factor", "jsmith"), Username = "jsmith", EncryptedSecret = site.Local.Site.Crypto.Encrypt("ABCDEFGH"), IsDeleted = true,
+            });
+            await db.SaveChangesAsync();
+        }
+        var (looked, switchedOn) = (false, false);
+        site.Hook.Before(sql => // after the look whether there are codes, before the link is made
+        {
+            var now = looked && sql.Contains("FROM \"Accounts\"");
+            looked |= sql.Contains("FROM \"SecondFactors\"");
+            return now;
+        }, async () =>
+        {
+            await using var db = site.Local.Site.Db.CreateDbContext();
+            await db.SecondFactors.ExecuteUpdateAsync(set => set.SetProperty(f => f.IsDeleted, false)); // does not wait for the write gate, which is taken by now
+            switchedOn = true;
+        });
+
+        var outcome = await ProveAsync(site, id);
+
+        Assert.True(switchedOn);
+        Assert.NotNull(outcome.Problem);
+        Assert.Empty(await LinksAsync(site));
+        Assert.True(await site.Local.Codes.HasAsync("jsmith", default));
+    }
 }

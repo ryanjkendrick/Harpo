@@ -101,14 +101,18 @@ Instead there are two ways:
    from the provider is free, or somebody whose name changed would start again with an empty
    vault. The page says who they are at the provider, so that nobody links their name to
    somebody else's sign-in left open in the browser. The last local site admin can't do this
-   if the provider doesn't make them one.
+   if the provider doesn't make them one. Nor can a site admin by `AdminUsers`, which goes by the
+   name in Harpo, if the old name isn't in it.
 2. **A site admin links them**, from the list of people who were refused, or of those who said
    they were new. The page shows
-   what goes with the name. An admin could give somebody's vault to themselves this way, just
+   all that would happen: what goes with the name, which local account is removed, who loses which
+   name, and whether the name makes them a site admin. The admin's yes is to exactly that text:
+   if anything else would happen by then, they are asked again. An admin could give somebody's vault to themselves this way, just
    as with a reset link, so it is audited and that person is told in the same way. If the name went
    to somebody else, its owner can't sign in, and sees the notice once they have the name back:
    it stays on the account page. A name that
-   is another person's link has to be taken away from them first.
+   is another person's link has to be taken away from them first, also to give it back to
+   somebody it was removed from.
 
 Either way the old password stops working for that name: one name, one way in. A local
 account is removed as part of it, with its one-time codes. Both ways go through the same steps,
@@ -226,7 +230,8 @@ Offline copies on a device keep working until they expire, as today.
 
 - **People from single sign-on:** username, name, when linked and how, last sign-in. Remove a
   link. Paged and searchable like the other lists.
-- **Refused:** who tried, why, and *Link to…*. Kept for 14 days, at most 100, on this site only.
+- **Refused:** who tried, why, and *Link to…*. Kept for 14 days, at most 100, on this site only,
+  and not shown once they have a name, wherever they got it.
   Not those who may not sign in at all, whom a link wouldn't help and of whom there can be many.
 - **Name clashes** are in the first list, before everybody else, and settled there.
 - **Adding group members** suggests the people who have signed in before, who count as checked.

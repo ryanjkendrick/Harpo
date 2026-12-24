@@ -260,13 +260,15 @@ Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
   take the setting out.
 - **A name that already belongs to somebody in Harpo** is refused at a first sign-in. A site
   admin finds that person under *Administration → Single sign-on → Refused*, for 14 days, and can
-  link them to a username. Harpo first shows what goes with the name, such as a personal vault: whoever is
-  linked to it can read that. So it is audited, and whoever signs in with the name is told who did
+  link them to a username. Harpo first shows all that happens: what goes with the name, such as a personal
+  vault, which the person can read from then on, which account or other username goes, and whether the name
+  is a site admin's. If any of that changes before you say yes, you are asked again. It is audited, and whoever signs in with the name is told who did
   it, on every page until they have read it and on their account page after that. If it was the
   wrong person, the owner finds that their password no longer works, and sees the notice
   once the name is theirs again.
 - **The same page lists everybody** who signs in this way. *Link to…* gives somebody another username,
-  such as the one they had before; *Remove…* takes a wrong link away. Usernames that may belong to
+  such as the one they had before; *Remove…* takes a wrong link away. A name that somebody else signs in
+  with has to be taken away from them first. Usernames that may belong to
   two people, from two sites that had not synced, come first: nobody can use them until you
   say whose they are.
 - **Who may sign in** is everybody the provider lets through to Harpo. To narrow it down, use the
@@ -274,7 +276,9 @@ Auth__Oidc__Name: "Contoso"                             # "Sign in with Contoso"
   Where anybody can have an account (Google), Harpo insists on the latter: with
   Google Workspace, `hd` and your domain.
 - **Site admins** are those with the claim above, or those named in
-  `Auth__Oidc__AdminUsers` for a provider that sends no roles.
+  `Auth__Oidc__AdminUsers` for a provider that sends no roles. These are usernames in Harpo: for somebody
+  who keeps the account they had before, the old one. Add that before they sign in this way, as Harpo
+  does not let a site admin move to a name that is not listed.
 - **One-time codes** are the provider's part. Harpo asks nobody for one who signs in this way,
   even with `Auth__SecondFactor=Required`, so require them there.
 - **Someone leaves.** Every `Auth__RevalidateMinutes` (15) Harpo asks the provider

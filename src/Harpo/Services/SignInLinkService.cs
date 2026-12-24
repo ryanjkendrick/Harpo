@@ -78,10 +78,12 @@ public sealed partial class SignInLinkService
     private readonly ReplicationStatusTracker _tracker;
     private readonly ReplicationOptions _replication;
     private readonly TimeProvider _time;
+    private readonly OidcOptions _provider;
 
     public SignInLinkService(
         IDbContextFactory<HarpoDbContext> dbFactory, SessionService sessions, AuditService audit,
-        ReplicationStatusTracker tracker, IOptions<ReplicationOptions> replication, TimeProvider time)
+        ReplicationStatusTracker tracker, IOptions<ReplicationOptions> replication, TimeProvider time,
+        OidcOptions? provider = null)
     {
         _dbFactory = dbFactory;
         _sessions = sessions;
@@ -89,6 +91,7 @@ public sealed partial class SignInLinkService
         _tracker = tracker;
         _replication = replication.Value;
         _time = time;
+        _provider = provider ?? new OidcOptions();
     }
 
     // Plain letters only, so that no name can be made to look like another. As long as an e-mail address can be.
@@ -306,21 +309,25 @@ public sealed partial class SignInLinkService
     /// where a link clashes, and to give a removed one back. Other links to the name go, and
     /// so do other names of the same person and a local account of the name.
     /// </summary>
-    /// <param name="confirmed">The admin has been shown what goes with the name; see <see cref="NameInUseException"/>.</param>
-    public async Task KeepAsync(UserContext admin, Guid linkId, bool confirmed = false, CancellationToken ct = default)
+    /// <param name="confirmed">
+    /// The question the admin has said yes to, word for word: the message of the <see cref="NameInUseException"/>.
+    /// If something else would happen by now, it is thrown again with what that is.
+    /// </param>
+    public async Task KeepAsync(UserContext admin, Guid linkId, string? confirmed = null, CancellationToken ct = default)
     {
         await RequireAdminAsync(admin, ct);
         await GiveAsync(admin, async db =>
         {
             var link = await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == linkId, ct)
                 ?? throw new VaultNotFoundException("That link no longer exists.");
-            return (new ProviderPerson(link.Provider, link.Subject, link.Username, ""), link.Username);
+            var profile = await db.SignInProfiles.AsNoTracking().SingleOrDefaultAsync(p => p.Id == linkId, ct);
+            return (new ProviderPerson(link.Provider, link.Subject, link.Username, profile?.DisplayName ?? ""), link.Username);
         }, keeps: true, confirmed, ct);
     }
 
     /// <summary>Gives a username to someone who was refused here, whatever the provider calls them.</summary>
     /// <param name="refusedId">Of the <see cref="RefusedSignIn"/>.</param>
-    public async Task LinkAsync(UserContext admin, Guid refusedId, string username, bool confirmed = false, CancellationToken ct = default)
+    public async Task LinkAsync(UserContext admin, Guid refusedId, string username, string? confirmed = null, CancellationToken ct = default)
     {
         await RequireAdminAsync(admin, ct);
         await GiveAsync(admin, async db =>
@@ -335,7 +342,7 @@ public sealed partial class SignInLinkService
     /// Gives someone who has a username here another one: they said they were new, and have used Harpo
     /// before. What they stored under the first name stays there.
     /// </summary>
-    public async Task MoveAsync(UserContext admin, Guid linkId, string username, bool confirmed = false, CancellationToken ct = default)
+    public async Task MoveAsync(UserContext admin, Guid linkId, string username, string? confirmed = null, CancellationToken ct = default)
     {
         await RequireAdminAsync(admin, ct);
         await GiveAsync(admin, async db =>
@@ -348,7 +355,7 @@ public sealed partial class SignInLinkService
     }
 
     private async Task GiveAsync(
-        UserContext admin, Func<HarpoDbContext, Task<(ProviderPerson Person, string Username)>> find, bool keeps, bool confirmed, CancellationToken ct)
+        UserContext admin, Func<HarpoDbContext, Task<(ProviderPerson Person, string Username)>> find, bool keeps, string? confirmed, CancellationToken ct)
     {
         ProviderPerson person;
         string username, belongs;
@@ -363,12 +370,16 @@ public sealed partial class SignInLinkService
                 throw new VaultValidationException("Use letters, digits and . - _ @ + for the username, starting with a letter or digit.", "username");
             }
             username = username.ToLowerInvariant();
+            var losing = await OthersAsync(db, person, username, ct);
+            // Only where two people have the name at the moment does a site admin choose between them.
+            if (losing.FirstOrDefault(l => l.Username == username) is { } holder
+                && !(keeps && await db.LiveSignInLinks.AnyAsync(l => l.Username == username && l.Provider == person.Provider && l.Subject == person.Subject, ct)))
+            {
+                throw new VaultValidationException(
+                    $"'{username}' is somebody else who signs in with single sign-on: {await DescribeAsync(db, holder, ct)}. If the name is not theirs, remove that link first.", "username");
+            }
             if (!keeps)
             {
-                if (await db.LiveSignInLinks.AnyAsync(l => l.Username == username && (l.Provider != person.Provider || l.Subject != person.Subject), ct))
-                {
-                    throw new VaultValidationException($"'{username}' is somebody else who signs in with single sign-on. Remove that link first.", "username");
-                }
                 await RequireNoOlderSiteAsync(db, ct);
             }
             var accounts = await LocalAuthenticator.LoadAsync(db, [username], ct);
@@ -377,14 +388,19 @@ public sealed partial class SignInLinkService
                 throw new VaultValidationException(
                     "That is the account you are signed in with. To keep it, sign out, sign in with single sign-on and give your password when Harpo asks for it.", "username");
             }
-            belongs = await AccountService.WhatBelongsToAsync(db, username, ct);
-            var goes = string.Join(" and ", new[] { belongs, accounts.Count > 0 ? "a local account, which is removed" : "" }.Where(t => t.Length > 0));
-            if (goes.Length > 0 && !confirmed)
+            if (admin.LinkId is { } own && losing.FirstOrDefault(l => l.Id == own) is { } mine && IsAdminByName(mine.Username) && !IsAdminByName(username))
             {
-                throw new NameInUseException($"'{username}' has {goes}. All of that goes to {About(person)}.");
+                throw new VaultValidationException(
+                    $"You are a site administrator as '{mine.Username}', by the setting Auth:Oidc:AdminUsers, which does not name '{username}'. Add '{username}' to it first.", "username");
+            }
+            belongs = await AccountService.WhatBelongsToAsync(db, username, ct, codes: false);
+            var question = await QuestionAsync(db, username, belongs, accounts, losing, ct);
+            if (question.Length > 0 && question != confirmed)
+            {
+                throw new NameInUseException(question);
             }
             given = await WriteAsync(db, person, username, accounts, admin.Username, signedInAt: null, ct);
-            if (goes.Length > 0)
+            if (question.Length > 0)
             {
                 db.LinkNotices.Add(new LinkNotice { Id = Guid.NewGuid(), Username = username, Person = About(person), LinkedBy = admin.Username, LinkedAtUtc = Now });
             }
@@ -398,12 +414,64 @@ public sealed partial class SignInLinkService
     }
 
     /// <summary>
+    /// All that happens when the name is given to the person, for a site admin to say yes to; "" if
+    /// nobody loses anything and nothing comes with it. One point to a line; "they" are the person,
+    /// whom the dialog names. What it leaves out would happen unasked.
+    /// </summary>
+    private async Task<string> QuestionAsync(
+        HarpoDbContext db, string username, string belongs, List<LocalAccount> accounts, List<SignInLink> losing, CancellationToken ct)
+    {
+        var says = new List<string>();
+        if (belongs.Length > 0)
+        {
+            says.Add($"'{username}' has {belongs}. All of that is theirs from then on.");
+        }
+        foreach (var account in accounts)
+        {
+            var isLast = account.Account.IsSiteAdmin && account.CanSignIn && !(await LocalAuthenticator.LoadAsync(db, null, ct))
+                .Any(a => a.Account.Username != username && a.Account.IsSiteAdmin && a.CanSignIn);
+            says.Add($"The local account '{username}' is removed, and its password stops working."
+                + (isLast ? " It is the only local site administrator." : account.Account.IsSiteAdmin ? " It is a site administrator." : ""));
+        }
+        foreach (var link in losing)
+        {
+            var own = link.Username == username ? "" : await AccountService.WhatBelongsToAsync(db, link.Username, ct, codes: false);
+            says.Add(link.Username == username ? $"{await DescribeAsync(db, link, ct)} has the username now, and loses it."
+                : $"They lose the username '{link.Username}'" + (own.Length > 0 ? $", which has {own}." : "."));
+            if (link.Username != username && IsAdminByName(link.Username) && !IsAdminByName(username))
+            {
+                says.Add($"As '{link.Username}' they are a site administrator, by the setting Auth:Oidc:AdminUsers, which does not name '{username}'.");
+            }
+        }
+        if (IsAdminByName(username) && !losing.Any(l => l.Username != username && IsAdminByName(l.Username)))
+        {
+            says.Add($"Whoever signs in as '{username}' is a site administrator, by the setting Auth:Oidc:AdminUsers.");
+        }
+        return string.Join('\n', says);
+    }
+
+    private bool IsAdminByName(string username) => _provider.AdminList.Contains(username);
+
+    /// <summary>The links that go when the person gets the name: other people's to it, and theirs to other names.</summary>
+    private static Task<List<SignInLink>> OthersAsync(HarpoDbContext db, ProviderPerson person, string username, CancellationToken ct) =>
+        db.LiveSignInLinks.Where(l => l.Username == username ? l.Provider != person.Provider || l.Subject != person.Subject
+            : l.Provider == person.Provider && l.Subject == person.Subject).OrderBy(l => l.Username).ThenBy(l => l.Id).ToListAsync(ct);
+
+    private static async Task<string> DescribeAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
+    {
+        var name = await db.SignInProfiles.Where(p => p.Id == link.Id).Select(p => p.DisplayName).SingleOrDefaultAsync(ct);
+        return About(new ProviderPerson(link.Provider, link.Subject, link.Username, name ?? ""));
+    }
+
+    /// <summary>
     /// Links someone to the username whose password they have just given, which is then of no more use.
     /// The caller has checked it, and any one-time code.
     /// </summary>
     /// <param name="proven">What the password check gave.</param>
     /// <param name="staysAdmin">Whether they are a site admin by what the provider says of them.</param>
-    public async Task<LinkOutcome> ProveAsync(ProviderPerson person, AuthResult proven, bool staysAdmin, CancellationToken ct = default)
+    /// <param name="withoutCode">They were asked for no one-time code, as they had none: then there may be none now either.</param>
+    public async Task<LinkOutcome> ProveAsync(
+        ProviderPerson person, AuthResult proven, bool staysAdmin, bool withoutCode = false, CancellationToken ct = default)
     {
         var username = proven.Username;
         Given given;
@@ -412,7 +480,8 @@ public sealed partial class SignInLinkService
             using var gate = await db.BeginExclusiveWriteAsync(ct);
             var accounts = await LocalAuthenticator.LoadAsync(db, [username], ct);
             // Asked again, under the write gate: it may have been disabled, removed or linked while they typed the code.
-            if (proven.CredentialStamp.Length > 0 ? accounts is not [{ CanSignIn: true } account] || account.Stamp != proven.CredentialStamp : accounts.Count > 0)
+            if ((proven.CredentialStamp.Length > 0 ? accounts is not [{ CanSignIn: true } account] || account.Stamp != proven.CredentialStamp : accounts.Count > 0)
+                || (withoutCode && await SecondFactorService.FindAsync(db, username, ct) is not null))
             {
                 throw new VaultValidationException("That account was changed just now. Sign in again.");
             }
@@ -461,12 +530,13 @@ public sealed partial class SignInLinkService
         {
             await AccountService.MarkRemovedAsync(db, account, ct);
         }
-        if (accounts.Count > 0)
+        // They go with the password of the account, also one that was removed before. Not those of
+        // somebody from a directory, who would sign in without them if the link is ever removed.
+        if (await db.Accounts.AnyAsync(a => a.Username == username, ct))
         {
-            await SecondFactorService.ClearAsync(db, username, "", now, ct); // they went with its password
+            await SecondFactorService.ClearAsync(db, username, "", now, ct);
         }
-        var others = await db.LiveSignInLinks.Where(l => l.Id != id
-            && (l.Username == username || (l.Provider == person.Provider && l.Subject == person.Subject))).ToListAsync(ct);
+        var others = await OthersAsync(db, person, username, ct);
         await DecideAsync(db, others, removed: true, by, now, ct);
         await ForgetRefusalAsync(db, person.Provider, person.Subject, ct);
         await db.SaveChangesAsync(ct);
@@ -557,7 +627,10 @@ public sealed partial class SignInLinkService
     public Task<List<RefusedSignIn>> GetRefusedAsync(UserContext admin, CancellationToken ct = default) => WithAdminAsync(admin, db =>
     {
         var since = Now - RefusalsKept;
-        return db.RefusedSignIns.AsNoTracking().Where(r => r.LastAtUtc > since).OrderByDescending(r => r.LastAtUtc).ToListAsync(ct);
+        // Whoever has a username by now, maybe from another site, is in the list of people.
+        return db.RefusedSignIns.AsNoTracking()
+            .Where(r => r.LastAtUtc > since && !db.LiveSignInLinks.Any(l => l.Provider == r.Provider && l.Subject == r.Subject))
+            .OrderByDescending(r => r.LastAtUtc).ToListAsync(ct);
     }, ct);
 
     private async Task<T> WithAdminAsync<T>(UserContext admin, Func<HarpoDbContext, Task<T>> read, CancellationToken ct)

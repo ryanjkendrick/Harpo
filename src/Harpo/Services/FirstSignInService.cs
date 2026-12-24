@@ -12,7 +12,8 @@ namespace Harpo.Services;
 /// <param name="NewUsername">The username they get if they are new; null if it is not free.</param>
 /// <param name="Taken">The username the provider gives them, if somebody has it already.</param>
 /// <param name="Proven">The username whose password they have given, and which now wants a one-time code.</param>
-public sealed record FirstSignIn(string Name, string? NewUsername, string? Taken, string? Proven);
+/// <param name="Problem">Why it is no use asking any more, if something has come up since.</param>
+public sealed record FirstSignIn(string Name, string? NewUsername, string? Taken, string? Proven, string? Problem = null);
 
 /// <param name="Problem">For the person to read; null if they are in, or if there is another step.</param>
 public sealed record FirstSignInOutcome(ClaimsPrincipal? Principal, string? Problem = null);
@@ -90,14 +91,22 @@ public sealed class FirstSignInService(
             return null;
         }
         var fresh = await links.ResolveAsync(step.Person, make: false);
-        if (!fresh.IsNew && fresh.Refusal is not (LinkRefusal.NameInUse or LinkRefusal.BadName))
+        if (!fresh.IsNew && fresh.Refusal == LinkRefusal.None)
         {
-            return null; // settled meanwhile, in another tab or by a site admin: signing in again says how
+            return null; // settled meanwhile, in another tab or by a site admin
         }
         return new FirstSignIn(
             step.Person.DisplayName.Length > 0 ? step.Person.DisplayName : step.Person.Username.Length > 0 ? step.Person.Username : step.Person.Subject,
-            fresh.IsNew ? fresh.Username : null, fresh.Refusal == LinkRefusal.NameInUse ? fresh.Username : null, step.Proven?.Username);
+            fresh.IsNew ? fresh.Username : null, fresh.Refusal == LinkRefusal.NameInUse ? fresh.Username : null, step.Proven?.Username,
+            fresh.Refusal is LinkRefusal.OlderSite or LinkRefusal.Clash ? WhyNot(fresh.Refusal) : null);
     }
+
+    private static string WhyNot(LinkRefusal refusal) => refusal switch
+    {
+        LinkRefusal.OlderSite => ProviderSignInService.OlderSiteText,
+        LinkRefusal.Clash => ProviderSignInService.ClashText,
+        _ => "That username is not free any more. Ask a site administrator.",
+    };
 
     private Step? Find(string? id)
     {
@@ -112,7 +121,7 @@ public sealed class FirstSignInService(
     {
         var link = await links.ResolveAsync(step.Person);
         return link.Refusal == LinkRefusal.None ? await EnterAsync(step, link)
-            : new FirstSignInOutcome(null, "That username is not free any more. Ask a site administrator.");
+            : new FirstSignInOutcome(null, WhyNot(link.Refusal));
     });
 
     /// <summary>
@@ -132,19 +141,25 @@ public sealed class FirstSignInService(
             {
                 return new FirstSignInOutcome(null, "That username may be another person's. Ask a site administrator to link you.");
             }
+            var asThere = step.Person.Username.Trim().ToLowerInvariant();
+            if (provider.IsSiteAdmin(step.Claims, asThere) && !provider.IsSiteAdmin(step.Claims, result.Username))
+            {
+                return new FirstSignInOutcome(null,
+                    $"As '{asThere}' you are a site administrator, by the setting Auth:Oidc:AdminUsers, and as '{result.Username}' you would not be. Add '{result.Username}' to it first.");
+            }
             if (codes.Policy != SecondFactorPolicy.Off && await codes.HasAsync(result.Username, CancellationToken.None))
             {
                 step.Proven = result;
                 return new FirstSignInOutcome(null);
             }
-            return await LinkAsync(step, result, username);
+            return await LinkAsync(step, result, username, withoutCode: codes.Policy != SecondFactorPolicy.Off);
         });
 
     /// <summary>The code of the person whose password was right.</summary>
     public Task<FirstSignInOutcome> CodeAsync(string? id, string code, IPAddress? address, CancellationToken requestAborted) =>
         InTurnAsync(id, code, async step => step.Proven is not { } proven ? new FirstSignInOutcome(null, "Give your old username and password first.")
             : await signIn.CheckCodeAsync(proven.Username, code, address, requestAborted) is { } problem ? new FirstSignInOutcome(null, problem)
-            : await LinkAsync(step, proven, proven.Username));
+            : await LinkAsync(step, proven, proven.Username, withoutCode: false));
 
     /// <summary>Back to the username and password.</summary>
     public void Restart(string? id)
@@ -155,13 +170,13 @@ public sealed class FirstSignInService(
         }
     }
 
-    private async Task<FirstSignInOutcome> LinkAsync(Step step, AuthResult proven, string typed)
+    private async Task<FirstSignInOutcome> LinkAsync(Step step, AuthResult proven, string typed, bool withoutCode)
     {
         LinkOutcome link;
         try
         {
             // Not stopped by a closed connection from here on, as at the sign-in page.
-            link = await links.ProveAsync(step.Person, proven, provider.IsSiteAdmin(step.Claims, proven.Username), CancellationToken.None);
+            link = await links.ProveAsync(step.Person, proven, provider.IsSiteAdmin(step.Claims, proven.Username), withoutCode, CancellationToken.None);
         }
         catch (VaultValidationException ex)
         {
@@ -182,7 +197,7 @@ public sealed class FirstSignInService(
         }
         catch (SessionRefusedException)
         {
-            return new FirstSignInOutcome(null, "Your username may also be that of another person. Ask a site administrator to resolve this.");
+            return new FirstSignInOutcome(null, ProviderSignInService.ClashText);
         }
     }
 

@@ -235,6 +235,8 @@ input:focus, select:focus, textarea:focus {
 .alert-warning { background: #fdf1d7; color: #7a4d00; }
 .alert-ok { background: var(--ok-soft); color: var(--ok); }
 .alert-quiet { background: var(--bg); color: var(--muted); }
+.name-in-use ul, .name-belongings ul { margin: .35rem 0; padding-left: 1.1rem; }
+.name-in-use p, .name-belongings p { margin: 0; }
 .reset-history, .codes-removed-history { margin-bottom: 1rem; }
 .reset-history ul, .codes-removed-history ul { margin: .4rem 0 0; }
 

@@ -198,12 +198,15 @@ public sealed class ProviderSite : IAsyncDisposable
 
     public FirstSignInService FirstTimes { get; }
 
+    /// <summary>To have something happen just before a command to the database.</summary>
+    public CommandHook Hook { get; } = new();
+
     private ProviderSite(OidcOptions settings, bool localAccounts, ManualTime? time)
     {
         Settings = settings;
         var later = new Later();
-        Local = new LocalSite("hq", time, localAccounts: localAccounts, provider: true, asks: later);
-        Links = new SignInLinkService(Local.Site.Db, Local.Sessions, Local.Site.Audit, Local.Tracker, Options.Create(Local.Replication), Local.Site.Time);
+        Local = new LocalSite("hq", time, localAccounts: localAccounts, provider: true, asks: later, interceptors: Hook);
+        Links = new SignInLinkService(Local.Site.Db, Local.Sessions, Local.Site.Audit, Local.Tracker, Options.Create(Local.Replication), Local.Site.Time, settings);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");

@@ -23,11 +23,11 @@
     {
         <div class="alert alert-error" role="alert">@_error</div>
     }
-    @if (_first is null)
+    @if (_first is null or { Problem: not null })
     {
         @if (_error is null)
         {
-            <div class="alert alert-error" role="alert">That took too long, or is already done. Sign in again.</div>
+            <div class="alert alert-error" role="alert">@(_first?.Problem ?? "That took too long, or is already done. Sign in again.")</div>
         }
         <a class="btn btn-primary btn-block" href="/login">Back to sign-in</a>
         @* Never shown: a form sent too late needs one of its name here, or the answer is a bare error page. *@
