@@ -12,6 +12,6 @@
     "test:all": "node offline-vault.e2e.js && node ui.e2e.js && node session.e2e.js && node accounts.e2e.js"
   },
   "dependencies": {
-    "puppeteer": "^25.9.0"
+    "puppeteer": "^26.3.0"
   }
 }
