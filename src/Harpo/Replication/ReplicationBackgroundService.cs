@@ -88,6 +88,7 @@ public class ReplicationBackgroundService : BackgroundService
 
         var pulledThisCycle = 0;
         var knowsAccounts = false;
+        var knowsLinks = false;
         for (var round = 0; round < MaxRoundsPerCycle; round++)
         {
             var request = await _engine.BuildRequestAsync(ct);
@@ -96,8 +97,8 @@ public class ReplicationBackgroundService : BackgroundService
             var response = await httpResponse.Content.ReadFromJsonAsync<PullResponse>(ct)
                 ?? throw new InvalidOperationException("Peer returned an empty response.");
 
-            _tracker.NoteSite(response.SiteId, response.KnowsAccounts);
-            knowsAccounts = response.KnowsAccounts;
+            (knowsAccounts, knowsLinks) = (response.KnowsAccounts, response.Streams.Contains(ReplicatedTables.Links));
+            _tracker.NoteSite(response.SiteId, knowsAccounts, knowsLinks);
             if (response.UtcNow != default)
             {
                 status.ClockSkew = response.UtcNow - DateTime.UtcNow;
@@ -114,13 +115,14 @@ public class ReplicationBackgroundService : BackgroundService
             }
         }
 
-        if (status.LastSuccessUtc is null || status.KnowsAccounts != knowsAccounts)
+        if (status.LastSuccessUtc is null || status.KnowsAccounts != knowsAccounts || status.KnowsLinks != knowsLinks)
         {
-            await _engine.RememberPeerAsync(peer.Name, knowsAccounts, ct);
+            await _engine.RememberPeerAsync(peer.Name, knowsAccounts, knowsLinks, ct);
         }
         // Only now, with everything merged: setup takes the two together to mean
         // that this peer's accounts, if it has any, are here.
         status.KnowsAccounts = knowsAccounts;
+        status.KnowsLinks = knowsLinks;
         status.LastSuccessUtc = DateTime.UtcNow;
         status.LastError = null;
         status.LastPulledRows = pulledThisCycle;

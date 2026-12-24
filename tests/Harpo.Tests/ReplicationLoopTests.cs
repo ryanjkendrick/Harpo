@@ -22,9 +22,14 @@ public class ReplicationLoopTests
             {
                 await Task.Delay(Timeout.Infinite, ct);
             }
+            var response = new PullResponse { SiteId = request.RequestUri.Host, UtcNow = DateTime.UtcNow, KnowsAccounts = true };
+            if (request.RequestUri.Host != "older")
+            {
+                response.Streams.Add("links");
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = JsonContent.Create(new PullResponse { SiteId = request.RequestUri.Host, UtcNow = DateTime.UtcNow }),
+                Content = JsonContent.Create(response),
             };
         }
     }
@@ -81,5 +86,41 @@ public class ReplicationLoopTests
         {
             await service.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task What_each_peers_version_has_is_noted_and_remembered()
+    {
+        using var site = new TestSite("alpha");
+        var replication = new ReplicationOptions
+        {
+            Key = "test-key",
+            IntervalSeconds = 2,
+            Peers =
+            {
+                new ReplicationOptions.Peer { Name = "Older", Url = "http://older" },
+                new ReplicationOptions.Peer { Name = "Beta", Url = "http://beta" },
+            },
+        };
+        var tracker = new ReplicationStatusTracker();
+        using var handler = new StubPeers();
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler),
+            NullLogger<ReplicationBackgroundService>.Instance);
+
+        await service.StartAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (tracker.All.Count(p => p.LastSuccessUtc is not null) < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        await using var db = site.Db.CreateDbContext();
+        Assert.Equal([new BlockingSite("older", IsOlder: true)],
+            await BlockingSites.FindAsync(db, tracker, replication, PeerFeature.Links, default));
+        Assert.Empty(await BlockingSites.FindAsync(db, tracker, replication, PeerFeature.Accounts, default));
+        // After a restart neither has been heard from.
+        Assert.Equal([new BlockingSite("Older", IsOlder: true)],
+            await BlockingSites.FindAsync(db, new ReplicationStatusTracker(), replication, PeerFeature.Links, default));
     }
 }

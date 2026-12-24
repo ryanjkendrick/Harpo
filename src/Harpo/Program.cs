@@ -76,6 +76,7 @@ var devAuth = signInMethods.Development;
 builder.Services.AddSingleton(signInMethods);
 builder.Services.AddSingleton<LocalPasswords>();
 builder.Services.AddSingleton<AccountService>();
+builder.Services.AddSingleton<SignInLinkService>();
 builder.Services.AddSingleton<SetupService>();
 builder.Services.AddHostedService<SetupCodeLogger>();
 if (devAuth)

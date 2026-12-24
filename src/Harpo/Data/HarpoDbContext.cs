@@ -50,6 +50,9 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountNotice> AccountNotices => Set<AccountNotice>();
     public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
+    public DbSet<SignInLink> SignInLinks => Set<SignInLink>();
+    public DbSet<SignInProfile> SignInProfiles => Set<SignInProfile>();
+    public DbSet<StreamCursor> StreamCursors => Set<StreamCursor>();
 
     /// <summary>
     /// Set by the replication engine while applying rows received from a peer, so
@@ -193,6 +196,16 @@ public class HarpoDbContext : DbContext
         modelBuilder.Entity<AccountLink>(b => b.HasIndex(x => x.AccountId));
 
         modelBuilder.Entity<AccountCursor>(b => b.HasKey(x => x.OriginSiteId));
+
+        modelBuilder.Entity<SignInLink>(b =>
+        {
+            b.HasIndex(x => x.Username); // not unique: see SignInLink on clashes
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<SignInProfile>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<StreamCursor>(b => b.HasKey(x => new { x.Stream, x.OriginSiteId }));
     }
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

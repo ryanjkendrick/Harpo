@@ -32,9 +32,6 @@ public sealed record MyAccount(string Username, DateTime PasswordSetAtUtc, strin
     public IEnumerable<AccountNotice> Unread => Notices.Where(n => !n.Seen);
 }
 
-/// <summary>A site that keeps accounts from being added: one on an older version, or one that was never heard from.</summary>
-public sealed record BlockingSite(string Name, bool IsOlder);
-
 /// <summary>For a site without local accounts: those of the sites it syncs with, and who was refused here for having one's name.</summary>
 public sealed record AccountsElsewhere(IReadOnlyList<string> Usernames, IReadOnlyList<string> RefusedHere);
 
@@ -119,27 +116,11 @@ public sealed class AccountService
             .ToList();
     }
 
-    /// <summary>
-    /// The sites that must be upgraded, or heard from for the first time, before an
-    /// account can be added. A configured peer that is down counts as it was last seen.
-    /// </summary>
+    /// <summary>The sites that keep an account from being added.</summary>
     public async Task<IReadOnlyList<BlockingSite>> GetBlockingSitesAsync(CancellationToken ct = default)
     {
-        var sites = _tracker.Sites.Where(s => !s.KnowsAccounts).Select(s => new BlockingSite(s.SiteId, IsOlder: true)).ToList();
-        var silent = !_replication.Enabled ? []
-            : _replication.Peers.Select(p => p.Name)
-                .Where(name => !_tracker.All.Any(p => p.Name == name && p.LastSuccessUtc is not null)).ToList();
-        if (silent.Count > 0)
-        {
-            await using var db = await _dbFactory.CreateDbContextAsync(ct);
-            var remembered = await db.SiteSettings
-                .Where(s => s.Id.StartsWith(ReplicationEngine.PeerSettingPrefix)).ToDictionaryAsync(s => s.Id, s => s.Value, ct);
-            sites.AddRange(silent
-                .Select(name => (Name: name, Seen: remembered.GetValueOrDefault(ReplicationEngine.PeerSettingPrefix + name)))
-                .Where(p => p.Seen != ReplicationEngine.PeerKnowsAccounts)
-                .Select(p => new BlockingSite(p.Name, IsOlder: p.Seen == ReplicationEngine.PeerIsOlder)));
-        }
-        return sites.DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await BlockingSites.FindAsync(db, _tracker, _replication, PeerFeature.Accounts, ct);
     }
 
     /// <summary>
@@ -515,6 +496,7 @@ public sealed class AccountService
         var stored = _passwords.Protect(password);
         int removed;
         bool hadCodes;
+        int unlinked;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             using var gate = await db.BeginExclusiveWriteAsync(ct);
@@ -528,6 +510,7 @@ public sealed class AccountService
                 await MarkRemovedAsync(db, other, ct);
             }
             removed = accounts.Count - 1;
+            unlinked = await SignInLinkService.RemoveAllAsync(db, username, ct); // it would go on blocking the account
             var kept = accounts[0].Account;
             kept.IsSiteAdmin = true;
             await SetStateAsync(db, kept.Id, disabled: false, "recovery", ct);
@@ -541,6 +524,7 @@ public sealed class AccountService
         await _audit.RecordAsync(new UserContext(username, username, true), AuditActions.AccountRecover, username,
             "new password, enabled, site admin; with the code from the server's log"
             + (removed > 0 ? $"; removed {removed} other account(s) of the same name" : "")
+            + (unlinked > 0 ? "; unlinked from single sign-on" : "")
             + (hadCodes ? "; one-time codes removed" : ""));
     }
 
@@ -581,6 +565,10 @@ public sealed class AccountService
         if (await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == username, ct))
         {
             throw new VaultValidationException($"There is already an account named '{username}'.", "username");
+        }
+        if (await db.SignInLinks.AnyAsync(l => !l.IsDeleted && l.Username == username, ct))
+        {
+            throw new VaultValidationException($"'{username}' is someone who signs in with single sign-on. Choose another username.", "username");
         }
         if (storedPassword is not null && await db.Accounts.AnyAsync(a => !a.IsDeleted, ct))
         {
