@@ -17,6 +17,11 @@ public sealed class PullRequest
     /// accounts: it is sent none, as it could not store them.
     /// </summary>
     public Dictionary<string, long>? AccountVector { get; set; }
+    /// <summary>
+    /// The same for each later stream of tables the caller's version has (see
+    /// <see cref="ReplicatedTables.Streams"/>). It is sent no others.
+    /// </summary>
+    public Dictionary<string, Dictionary<string, long>> Streams { get; set; } = new();
 }
 
 public sealed class PullResponse
@@ -36,18 +41,20 @@ public sealed class PullResponse
     public List<UsedRecoveryCode> UsedRecoveryCodes { get; set; } = new();
     public List<CodeRemoval> CodeRemovals { get; set; } = new();
     public List<AccountNotice> AccountNotices { get; set; } = new();
+    public List<SignInLink> SignInLinks { get; set; } = new();
+    public List<SignInLinkState> SignInLinkStates { get; set; } = new();
+    public List<SignInProfile> SignInProfiles { get; set; } = new();
     /// <summary>False from a site on a version without accounts, which does not send the field.</summary>
     public bool KnowsAccounts { get; set; }
+    /// <summary>The later streams of tables the responding site's version has.</summary>
+    public List<string> Streams { get; set; } = new();
     /// <summary>True when at least one origin was truncated at the batch limit — pull again.</summary>
     public bool HasMore { get; set; }
     /// <summary>The responding site's clock, for skew detection (last-writer-wins needs synced clocks).</summary>
     public DateTime UtcNow { get; set; }
 
     public int RowCount => Groups.Count + Members.Count + Entries.Count + Revisions.Count + Audits.Count + Icons.Count
-        + AccountRowCount;
-
-    private int AccountRowCount => Accounts.Count + AccountStates.Count + AccountPasswords.Count + SecondFactors.Count
-        + RecoveryCodeSets.Count + UsedRecoveryCodes.Count + CodeRemovals.Count + AccountNotices.Count;
+        + ReplicatedTables.All.Sum(table => table.Received(this).Count);
 }
 
 public sealed class ReplicationStatusResponse

@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using Harpo.Replication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -22,9 +26,14 @@ public class ReplicationLoopTests
             {
                 await Task.Delay(Timeout.Infinite, ct);
             }
+            var response = new PullResponse { SiteId = request.RequestUri.Host, UtcNow = DateTime.UtcNow, KnowsAccounts = true };
+            if (request.RequestUri.Host != "older")
+            {
+                response.Streams.Add("links");
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = JsonContent.Create(new PullResponse { SiteId = request.RequestUri.Host, UtcNow = DateTime.UtcNow }),
+                Content = JsonContent.Create(response),
             };
         }
     }
@@ -81,5 +90,70 @@ public class ReplicationLoopTests
         {
             await service.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task What_each_peers_version_has_is_noted_and_remembered()
+    {
+        using var site = new TestSite("alpha");
+        var replication = new ReplicationOptions
+        {
+            Key = "test-key",
+            IntervalSeconds = 2,
+            Peers =
+            {
+                new ReplicationOptions.Peer { Name = "Older", Url = "http://older" },
+                new ReplicationOptions.Peer { Name = "Beta", Url = "http://beta" },
+            },
+        };
+        var tracker = new ReplicationStatusTracker();
+        using var handler = new StubPeers();
+        using var service = new ReplicationBackgroundService(site.Engine, Options.Create(replication), tracker, new StubFactory(handler),
+            NullLogger<ReplicationBackgroundService>.Instance);
+
+        await service.StartAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (tracker.All.Count(p => p.LastSuccessUtc is not null) < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        await using var db = site.Db.CreateDbContext();
+        Assert.Equal([new BlockingSite("older", IsOlder: true)],
+            await BlockingSites.FindAsync(db, tracker, replication, PeerFeature.Links, default));
+        Assert.Empty(await BlockingSites.FindAsync(db, tracker, replication, PeerFeature.Accounts, default));
+        // After a restart neither has been heard from.
+        Assert.Equal([new BlockingSite("Older", IsOlder: true)],
+            await BlockingSites.FindAsync(db, new ReplicationStatusTracker(), replication, PeerFeature.Links, default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_site_that_pulls_here_is_known_by_its_version(bool older)
+    {
+        using var site = new TestSite("alpha");
+        var tracker = new ReplicationStatusTracker();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(site.Engine).AddSingleton(tracker).AddSingleton(Options.Create(new ReplicationOptions { Key = "test-key" }));
+        await using var app = builder.Build();
+        app.MapReplicationEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add(ReplicationEndpoints.KeyHeader, "test-key");
+        using var beta = new TestSite("beta");
+        var request = await beta.Engine.BuildRequestAsync();
+        if (older)
+        {
+            request.Streams.Clear();
+        }
+
+        var response = await client.PostAsJsonAsync("api/replication/pull", request, TestContext.Current.CancellationToken);
+
+        response.EnsureSuccessStatusCode();
+        Assert.True(tracker.Sites.Single() is { SiteId: "beta", KnowsAccounts: true } seen && seen.KnowsLinks == !older);
     }
 }
