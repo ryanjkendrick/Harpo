@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using Harpo.Replication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -122,5 +126,34 @@ public class ReplicationLoopTests
         // After a restart neither has been heard from.
         Assert.Equal([new BlockingSite("Older", IsOlder: true)],
             await BlockingSites.FindAsync(db, new ReplicationStatusTracker(), replication, PeerFeature.Links, default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_site_that_pulls_here_is_known_by_its_version(bool older)
+    {
+        using var site = new TestSite("alpha");
+        var tracker = new ReplicationStatusTracker();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(site.Engine).AddSingleton(tracker).AddSingleton(Options.Create(new ReplicationOptions { Key = "test-key" }));
+        await using var app = builder.Build();
+        app.MapReplicationEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add(ReplicationEndpoints.KeyHeader, "test-key");
+        using var beta = new TestSite("beta");
+        var request = await beta.Engine.BuildRequestAsync();
+        if (older)
+        {
+            request.Streams.Clear();
+        }
+
+        var response = await client.PostAsJsonAsync("api/replication/pull", request, TestContext.Current.CancellationToken);
+
+        response.EnsureSuccessStatusCode();
+        Assert.True(tracker.Sites.Single() is { SiteId: "beta", KnowsAccounts: true } seen && seen.KnowsLinks == !older);
     }
 }
