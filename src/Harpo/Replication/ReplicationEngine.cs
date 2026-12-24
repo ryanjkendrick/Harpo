@@ -848,12 +848,18 @@ public class ReplicationEngine
     private static bool SameVersion(IReplicatedRow incoming, IReplicatedRow local) =>
         incoming.OriginSiteId == local.OriginSiteId && incoming.OriginSeq == local.OriginSeq;
 
-    /// <summary>Last-writer-wins with a total order: timestamp, then origin site, then sequence.</summary>
+    /// <summary>Last-writer-wins with a total order: timestamp, then origin site, then sequence. Of a sign-in link, the first.</summary>
     internal static bool IncomingWins(IReplicatedRow incoming, IReplicatedRow local)
     {
         if (SameVersion(incoming, local))
         {
             return false; // identical version
+        }
+        if (incoming is SignInLink link && local is SignInLink other && link.LinkedAtUtc != other.LinkedAtUtc)
+        {
+            // Not an edit, but the same link made at a second site that had not heard of the
+            // first. What the person did since the first is theirs, so that one counts.
+            return link.LinkedAtUtc < other.LinkedAtUtc;
         }
         var byTime = incoming.UpdatedAtUtc.CompareTo(local.UpdatedAtUtc);
         if (byTime != 0)

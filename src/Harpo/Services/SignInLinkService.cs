@@ -152,7 +152,21 @@ public sealed partial class SignInLinkService
         {
             return false;
         }
-        return await db.SignInLinkStates.AnyAsync(s => s.Id == link.Id, ct) || !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
+        // What a site admin has said about the name counts until somebody else with it is removed:
+        // the admin may not have known of that person, or of what they stored under it.
+        var keptAt = await db.SignInLinkStates.Where(s => s.Id == link.Id).Select(s => (DateTime?)s.DecidedAtUtc).SingleOrDefaultAsync(ct);
+        return keptAt > await LastRemovalAsync(db, link, ct) || !await PointsToSomeoneElseAsync(db, link.Username, link, ct);
+    }
+
+    /// <summary>When somebody else with the username of <paramref name="link"/> was last removed, another link or an account.</summary>
+    private static async Task<DateTime> LastRemovalAsync(HarpoDbContext db, SignInLink link, CancellationToken ct)
+    {
+        var removedLink = await db.SignInLinkStates
+            .Where(s => s.IsRemoved && s.Id != link.Id && db.SignInLinks.Any(l => l.Id == s.Id && l.Username == link.Username))
+            .MaxAsync(s => (DateTime?)s.DecidedAtUtc, ct) ?? DateTime.MinValue;
+        var removedAccount = await db.Accounts.Where(a => a.IsDeleted && a.Username == link.Username)
+            .MaxAsync(a => (DateTime?)a.UpdatedAtUtc, ct) ?? DateTime.MinValue;
+        return removedLink > removedAccount ? removedLink : removedAccount;
     }
 
     /// <summary>
@@ -172,13 +186,14 @@ public sealed partial class SignInLinkService
         {
             return true;
         }
-        // Whoever has signed in and looked at their passwords has a vault, if only an empty one.
+        // Whoever has signed in and looked at their passwords has a vault, if only an empty one. The
+        // vault of somebody without a link shows by its id that they were here, even once a site
+        // admin has taken it over and it has no owner any more.
         var own = link is null ? [] : await GroupService.VaultIdsOfLinkAsync(db, link.Id, ct);
-        return await db.Groups.AnyAsync(g => !g.IsPurged && g.OwnerUsername == username && !own.Contains(g.Id), ct)
-            // Checked before there was a link, so it was somebody else who was checked. Not what the
-            // person made: a link made again at a second site before the two synced has the later time.
-            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username
-                && (link == null || (m.CreatedAtUtc < since && m.AddedBy != username))
+        var withoutLink = await GroupService.VaultIdsOfNameAsync(db, username, ct);
+        return await db.Groups.AnyAsync(g => !g.IsPurged && ((g.OwnerUsername == username && !own.Contains(g.Id)) || withoutLink.Contains(g.Id)), ct)
+            // Checked before there was a link, so it was somebody else who was checked.
+            || await db.GroupMembers.AnyAsync(m => !m.IsDeleted && m.Verified != false && m.Username == username && m.CreatedAtUtc < since
                 && !db.Groups.Any(g => g.Id == m.GroupId && g.IsPurged), ct);
     }
 
@@ -214,8 +229,11 @@ public sealed partial class SignInLinkService
             }
             others = await db.LiveSignInLinks.Where(l => l.Id != link.Id
                 && (l.Username == link.Username || (l.Provider == link.Provider && l.Subject == link.Subject))).ToListAsync(ct);
-            await DecideAsync(db, others, removed: true, admin.Username, Now, ct);
-            await DecideAsync(db, [link], removed: false, admin.Username, Now, ct);
+            // Later than every removal it settles, also one from a site whose clock is ahead.
+            var last = await LastRemovalAsync(db, link, ct);
+            var now = last > Now ? last : Now;
+            await DecideAsync(db, others, removed: true, admin.Username, now, ct);
+            await DecideAsync(db, [link], removed: false, admin.Username, now.AddTicks(1), ct);
             await db.SaveChangesAsync(ct);
         }
         foreach (var username in others.Select(l => l.Username).Append(link.Username).Distinct())

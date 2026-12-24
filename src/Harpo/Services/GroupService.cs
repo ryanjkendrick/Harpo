@@ -537,6 +537,10 @@ public class GroupService
     internal static async Task<List<Guid>> VaultIdsOfLinkAsync(HarpoDbContext db, Guid linkId, CancellationToken ct) =>
         (await PersonalVaultIdsAsync(db, SeedOf(linkId), ct)).Used;
 
+    /// <summary>The ids of the vaults that were made for somebody with a username and no link, those taken over included.</summary>
+    internal static async Task<List<Guid>> VaultIdsOfNameAsync(HarpoDbContext db, string username, CancellationToken ct) =>
+        (await PersonalVaultIdsAsync(db, username, ct)).Used;
+
     // Not to be taken for a username: longer than a directory's can be, and with a space no other can have.
     private static string SeedOf(Guid linkId) => $"link {linkId:N}";
 

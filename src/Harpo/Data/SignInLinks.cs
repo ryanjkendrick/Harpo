@@ -7,7 +7,8 @@ namespace Harpo.Data;
 /// and never changed after that. <see cref="Id"/> is derived from the provider, their
 /// permanent id there and the username, so whatever sites do before they sync stays
 /// visible: the same person getting the same name at two sites is one row, but two
-/// people with one name, or one person with two names, are two rows, and a clash.
+/// people with one name, or one person with two names, are two rows, and a clash. Of two
+/// versions of one row the earlier stays.
 /// <para>
 /// A removed link stays: its name goes to nobody else by itself, as what belonged to
 /// that person may still be here. See <see cref="SignInLinkState"/>.

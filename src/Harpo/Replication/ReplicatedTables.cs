@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Harpo.Replication;
 
 /// <summary>
-/// A table whose rows merge by last-writer-wins and nothing else, with all that
+/// A table whose rows merge by <see cref="ReplicationEngine.IncomingWins"/> and nothing else, with all that
 /// replication does to it. Tables with rules of their own (groups, entries and their
 /// history, the audit trail) are written out in <see cref="ReplicationEngine"/>.
 /// </summary>
