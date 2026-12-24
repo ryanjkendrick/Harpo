@@ -9,6 +9,10 @@ public sealed record DbEncryptionOptions(
     bool RemoveEncryption,
     bool KeyLeftBlank = false)
 {
+    public string? DatabaseKey { get; init; } = AsConnectionsReadIt(DatabaseKey);
+
+    public string? PreviousDatabaseKey { get; init; } = AsConnectionsReadIt(PreviousDatabaseKey);
+
     public static DbEncryptionOptions FromConfiguration(IConfiguration configuration) => new(
         Nullify(configuration["Harpo:DatabaseKey"]),
         Nullify(configuration["Harpo:PreviousDatabaseKey"]),
@@ -27,6 +31,16 @@ public sealed record DbEncryptionOptions(
 
     private static string? Nullify(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;
+
+    /// <summary>
+    /// The key as it comes back out of a connection string, which drops a line break at the
+    /// end of most values. Keys also go into SQL, which keeps it, and a database encrypted
+    /// that way would never open again. Not Trim: connection strings keep other white space,
+    /// so there are databases whose key has it.
+    /// </summary>
+    private static string? AsConnectionsReadIt(string? key) => key is null
+        ? null
+        : new SqliteConnectionStringBuilder(new SqliteConnectionStringBuilder { Password = key }.ToString()).Password;
 
     public bool WantsEncryption => DatabaseKey is not null && !RemoveEncryption;
 }
@@ -140,10 +154,20 @@ public static class DbEncryption
     /// a passphrase, but its versions differ on which values count: from 2.7 it refuses 32
     /// or 48 hexadecimal characters, which Harpo 0.8 to 0.10 used as they stand, as bytes.
     /// SQLCipher's own notation, x'...', means the same to every version and to the
-    /// <c>sqlcipher</c> tool, so raw keys go in as that.
+    /// <c>sqlcipher</c> tool, so raw keys go in as that. Before 2.7 its last character could
+    /// be anything, so a mistyped one is put right here, or its database would not open.
     /// </summary>
     internal static string EngineKey(string key) =>
-        RawKeyBytes(key) is { } raw ? $"x'{Convert.ToHexString(raw)}'" : key;
+        RawKeyBytes(key) is { } raw ? $"x'{Convert.ToHexString(raw)}'"
+        : IsQuotedRawKey(key) ? key[..^1] + "'"
+        : key;
+
+    /// <summary>x'...' around a key, or a key and a salt, whatever the last character is.</summary>
+    private static bool IsQuotedRawKey(string key) =>
+        key.Length is 2 * RawKeyLength + 3 or 2 * (RawKeyLength + RawSaltLength) + 3
+        && key.StartsWith("x'", StringComparison.OrdinalIgnoreCase)
+        && key[2..^1].All(char.IsAsciiHexDigit)
+        && char.IsAscii(key[^1]); // the engine counts bytes
 
     /// <summary>What follows "raw:", as Harpo 0.8 to 0.10 read it: a key, or a key and a salt. Null if it is neither.</summary>
     private static byte[]? RawKeyBytes(string key)
@@ -591,7 +615,7 @@ public static class DbEncryption
     /// Moves everything in the WAL into the main file and empties the WAL, or throws.
     /// Closing the last connection tries this too, but says nothing when it fails.
     /// </summary>
-    private static async Task FoldWalAsync(SqliteConnection connection, string path, string action)
+    internal static async Task FoldWalAsync(SqliteConnection connection, string path, string action)
     {
         await using var checkpoint = connection.CreateCommand();
         checkpoint.CommandText = $"PRAGMA {Source}.wal_checkpoint(TRUNCATE)";
@@ -614,14 +638,14 @@ public static class DbEncryption
     /// <paramref name="connection"/> as <paramref name="schema"/>; returns how many rows there are.
     /// </summary>
     internal static async Task<long> RequireSameRowsAsync(
-        SqliteConnection connection, string tempPath, string? targetKey, string path, string action, string schema = "main")
+        SqliteConnection connection, string tempPath, string? targetKey, string path, string action, string schema)
     {
         var original = await CountTablesAsync(connection, schema);
         Dictionary<string, long> copy;
         await using (var target = new SqliteConnection(KeyedConnectionString(tempPath, targetKey, b => { b.Mode = SqliteOpenMode.ReadWrite; b.Pooling = false; })))
         {
             await target.OpenAsync();
-            copy = await CountTablesAsync(target);
+            copy = await CountTablesAsync(target, "main");
         }
         foreach (var (table, count) in original)
         {
@@ -635,7 +659,7 @@ public static class DbEncryption
         return original.Values.Sum();
     }
 
-    private static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection, string schema = "main")
+    private static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection, string schema)
     {
         var tables = new List<string>();
         await using (var list = connection.CreateCommand())
