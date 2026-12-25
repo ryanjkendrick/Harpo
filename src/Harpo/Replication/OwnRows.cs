@@ -11,9 +11,10 @@ namespace Harpo.Replication;
 /// those it no longer knows of.
 /// <para>
 /// Rows are numbered by the site that wrote them, and a site only asks for higher numbers
-/// than it has. A restored site would go on from the backup's number and use some a
-/// second time. The others believe they have those, and it believes the same of theirs:
-/// the two would differ for good. So every site gets its own rows back once from each peer
+/// than it has. A restored site numbers its changes above all it gave out before (see
+/// <see cref="SiteCounter.Take"/>). But a site that takes those never asks for a lower one it
+/// had missed, and if the clock was set back, numbers may be used a second time, which others
+/// take for rows they have: they would differ for good. So every site gets its own rows back once from each peer
 /// (that is what the marks here count). If there is one it does not know, it was restored.
 /// From then on it writes under a new name, such as <c>hq~20261224061500</c>, whose numbers
 /// nobody has seen, and everything in doubt is sent again under that name. Its old name
@@ -161,7 +162,7 @@ public static partial class OwnRows
     };
 
     /// <summary>Gives rows new numbers under this site's current name, so that every site gets them. Their times stay.</summary>
-    internal static async Task<int> SendAgainAsync(HarpoDbContext db, string stream, string name, long since, CancellationToken ct)
+    internal static async Task<int> SendAgainAsync(HarpoDbContext db, string stream, string name, long since, DateTime now, CancellationToken ct)
     {
         var rows = await WrittenAsync(db, stream, name, since, long.MaxValue, ct);
         if (rows.Count == 0)
@@ -172,7 +173,7 @@ public static partial class OwnRows
         var counter = await db.SiteCounters.SingleAsync(ct);
         foreach (var row in rows)
         {
-            (row.OriginSiteId, row.OriginSeq) = (current, counter.NextSeq++);
+            (row.OriginSiteId, row.OriginSeq) = (current, counter.Take(now));
         }
         return rows.Count;
     }

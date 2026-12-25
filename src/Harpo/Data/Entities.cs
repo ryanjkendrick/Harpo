@@ -255,6 +255,22 @@ public class SiteCounter
 {
     public int Id { get; set; }
     public long NextSeq { get; set; }
+
+    private static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The number for the next change: at least the milliseconds since 2026 began. After a
+    /// restored backup the site so goes on above every number it gave out before, also those
+    /// it no longer knows of. Other sites would take a number used twice for one they have,
+    /// and never ask for the change. If the clock was set back, it counts on from the last
+    /// number, and <see cref="Replication.OwnRows"/> is what notices.
+    /// </summary>
+    public long Take(DateTime utcNow)
+    {
+        var number = Math.Max(NextSeq, (long)(utcNow - Start).TotalMilliseconds);
+        NextSeq = number + 1;
+        return number;
+    }
 }
 
 /// <summary>

@@ -304,7 +304,7 @@ public class HarpoDbContext : DbContext
         foreach (var (row, isEdit) in rows)
         {
             row.OriginSiteId = name;
-            row.OriginSeq = counter.NextSeq++;
+            row.OriginSeq = counter.Take(now);
             // The newest row wins on every site, so an edit must be newer than what
             // it replaces even if that came from a site whose clock is ahead.
             row.UpdatedAtUtc = isEdit && row.UpdatedAtUtc >= now ? row.UpdatedAtUtc.AddTicks(1) : now;
