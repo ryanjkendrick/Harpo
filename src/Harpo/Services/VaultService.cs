@@ -505,7 +505,8 @@ public class VaultService
             {
                 var now = (await ViewsAsync(db, [entry], ct))[0];
                 typed = Merge(typed, seen, now, out var clashes);
-                if ((clearTotp || encryptedTotp is not null) && entry.EncryptedTotpSecret != seen.Entry.EncryptedTotpSecret)
+                if ((encryptedTotp is not null || (clearTotp && entry.EncryptedTotpSecret is not null))
+                    && entry.EncryptedTotpSecret != seen.Entry.EncryptedTotpSecret)
                 {
                     clashes.Add("totp");
                 }
@@ -548,22 +549,24 @@ public class VaultService
     {
         var both = new List<string>();
         var merged = new EntryFields(
-            Field("name", typed.Name, seen.Entry.Name.Trim(), now.Entry.Name),
+            Field("name", typed.Name, seen.Entry.Name, now.Entry.Name),
             Field("icon", typed.Icon, IconOf(seen), IconOf(now)),
-            Field("url", typed.Url, NormalizeUrl(seen.Entry.Url), now.Entry.Url),
-            Field("username", typed.Username, seen.Entry.Username.Trim(), now.Entry.Username),
+            Field("url", typed.Url, seen.Entry.Url, now.Entry.Url),
+            Field("username", typed.Username, seen.Entry.Username, now.Entry.Username),
             // Notes this site cannot read look empty, and so does an untouched field over them.
-            Field("notes", typed.Notes, seen.Notes.Trim(), now.Notes, now.NotesUnreadable && seen.Entry.EncryptedNotes != now.Entry.EncryptedNotes));
+            Field("notes", typed.Notes, seen.Notes, now.Notes, now.NotesUnreadable && seen.Entry.EncryptedNotes != now.Entry.EncryptedNotes));
         clashes = both;
         return merged;
 
         string Field(string field, string mine, string was, string current, bool changedUnseen = false)
         {
-            if (mine == was)
+            // What was typed has been tidied, what is stored may not have been: 0.1.0 kept URLs without a scheme.
+            string Tidy(string stored) => field == "url" ? NormalizeUrl(stored) : stored.Trim();
+            if (mine == Tidy(was))
             {
                 return current;
             }
-            if (changedUnseen || (current.Trim() != was && current.Trim() != mine))
+            if (changedUnseen || (Tidy(current) != Tidy(was) && Tidy(current) != mine))
             {
                 both.Add(field);
             }

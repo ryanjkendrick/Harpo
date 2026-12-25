@@ -1219,19 +1219,24 @@
         _ => "badge-ok",
     };
 
+    private EntryEditModel? _saving;
+
     private async Task SaveEntryAsync()
     {
-        if (_editor is null || SelectedGroupId is null)
+        // A save can take a while, for example during a large import. The dialog may be closed
+        // meanwhile, or opened for another entry, so nothing here looks at the fields again.
+        if (_editor is not { } editor || SelectedGroupId is not { } groupId || ReferenceEquals(_saving, editor))
         {
             return;
         }
+        var (isNew, entryId, seen) = (_editorIsNew, _editorEntryId, _editorSeen);
         _editorError = null;
         _fieldErrors.Clear();
-        if (string.IsNullOrWhiteSpace(_editor.Name))
+        if (string.IsNullOrWhiteSpace(editor.Name))
         {
             _fieldErrors["name"] = "Give this password a name.";
         }
-        if (_editorIsNew && _editor.Password.Length == 0)
+        if (isNew && editor.Password.Length == 0)
         {
             _fieldErrors["password"] = "Enter a password, or generate one.";
         }
@@ -1240,28 +1245,38 @@
             await FocusFirstInvalidAsync();
             return;
         }
+        _saving = editor;
         try
         {
-            if (_editorIsNew)
+            if (isNew)
             {
-                await Passwords.CreateEntryAsync(_user!, SelectedGroupId.Value,
-                    _editor.Name, _editor.Icon, _editor.Url, _editor.Username, _editor.Notes, _editor.Password,
-                    _editor.Totp);
+                await Passwords.CreateEntryAsync(_user!, groupId,
+                    editor.Name, editor.Icon, editor.Url, editor.Username, editor.Notes, editor.Password,
+                    editor.Totp);
                 ShowToast("Password created");
             }
             else
             {
-                await Passwords.UpdateEntryAsync(_user!, _editorEntryId,
-                    _editor.Name, _editor.Icon, _editor.Url, _editor.Username, _editor.Notes,
-                    _editor.Totp, _editor.RemoveTotp, seen: _editorSeen);
-                if (_editor.Password.Length > 0)
+                await Passwords.UpdateEntryAsync(_user!, entryId,
+                    editor.Name, editor.Icon, editor.Url, editor.Username, editor.Notes,
+                    editor.Totp, editor.RemoveTotp, seen: seen);
+                if (editor.Password.Length > 0)
                 {
-                    await Passwords.ChangePasswordAsync(_user!, _editorEntryId, _editor.Password);
+                    await Passwords.ChangePasswordAsync(_user!, entryId, editor.Password);
                 }
                 ShowToast("Saved");
             }
-            _editor = null;
+            if (ReferenceEquals(_editor, editor))
+            {
+                _editor = null;
+            }
             await ReloadAsync();
+        }
+        catch (Exception ex) when (ex is VaultValidationException or EntryChangedException or VaultAccessDeniedException or VaultNotFoundException
+            && !ReferenceEquals(_editor, editor))
+        {
+            // Nothing was saved, and the dialog it would be said in was closed.
+            ShowToast($"“{editor.Name}” was not saved. {ex.Message}", isError: true);
         }
         catch (VaultValidationException ex) when (ex.Field is "name" or "password" or "totp")
         {
@@ -1294,6 +1309,13 @@
         catch (Exception ex) when (ex is VaultAccessDeniedException or VaultNotFoundException)
         {
             _editorError = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_saving, editor))
+            {
+                _saving = null;
+            }
         }
     }
 

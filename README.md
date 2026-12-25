@@ -655,8 +655,8 @@ Operational notes:
   The log then says that this site numbers its changes under a new name, such as
   `london~20261224061500`, which appears in the replication data only.
   The same goes for a site that lost its database and starts empty with its old id.
-  This relies on the site's clock being right: if it was set back as well, let the
-  site sync with its peers before anyone uses it.
+  This relies on the site's clock: if it is behind after the restore, or was ahead
+  before it, let the site sync with its peers before anyone uses it.
   In 0.10.1 and earlier, let a restored site sync with **all** its peers before anyone uses it: what is
   written earlier may never reach them, and the site may miss some of its own changes.
 - Site ids are forever: never give two running sites the same one.

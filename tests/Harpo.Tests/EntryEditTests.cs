@@ -89,6 +89,34 @@ public class EntryEditTests : IDisposable
         Assert.Equal("", (await StoredAsync(seen)).Notes);
     }
 
+    [Theory]
+    [InlineData("https://10.0.0.1")]
+    [InlineData("")]
+    public async Task A_url_stored_without_a_scheme_can_be_changed(string url)
+    {
+        var opened = await OpenAsync();
+        await using (var db = _site.Db.CreateDbContext())
+        {
+            (await db.PasswordEntries.SingleAsync()).Url = "router.local"; // as 0.1.0 stored it
+            await db.SaveChangesAsync();
+        }
+        var seen = await _site.Vault.GetEntryAsync(Alice, opened.Entry.Id);
+
+        await SaveAsync(Alice, seen, name: "Core router");
+        await SaveAsync(Alice, seen, url: url);
+
+        Assert.Equal(url, (await StoredAsync(seen)).Url);
+    }
+
+    [Fact]
+    public async Task Removing_a_two_factor_secret_twice_is_no_clash()
+    {
+        var seen = await OpenAsync(totp: Secret);
+        await SaveAsync(Bob, seen, removeTotp: true);
+        await SaveAsync(Alice, seen, name: "Core router", removeTotp: true);
+        Assert.Equal("Core router", (await StoredAsync(seen)).Name);
+    }
+
     [Fact]
     public async Task A_changed_two_factor_secret_is_not_replaced_or_removed_unseen()
     {
