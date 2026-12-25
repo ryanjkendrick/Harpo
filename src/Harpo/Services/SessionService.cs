@@ -45,6 +45,8 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
     /// <summary>The same with someone from an OpenID Connect provider at another site, and a password here.</summary>
     public const string NameLinked = "username belongs to someone who uses single sign-on";
+    /// <summary>Someone from the directory whose username was another account's there, of somebody who used single sign-on.</summary>
+    public const string NameReused = "username was another account's in the directory";
     /// <summary>A site admin took the username away from someone from a provider.</summary>
     public const string LinkRemoved = "single sign-on link removed";
     /// <summary>Someone from a provider whose username may be somebody else's: a site admin has to settle it.</summary>
@@ -188,7 +190,7 @@ public sealed class SessionService
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         using var gate = await db.BeginExclusiveWriteAsync(ct);
-        if ((await OutdatedReasonsAsync(db, [session], ct))[0] is { } reason)
+        if (await WhyRefusedAsync(db, session, result.DirectoryId, ct) is { } reason)
         {
             throw new SessionRefusedException(reason);
         }
@@ -210,8 +212,17 @@ public sealed class SessionService
             LinkId = result.LinkId,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return (await OutdatedReasonsAsync(db, [session], ct))[0];
+        return await WhyRefusedAsync(db, session, result.DirectoryId, ct);
     }
+
+    private async Task<string?> WhyRefusedAsync(HarpoDbContext db, UserSession session, string directoryId, CancellationToken ct) =>
+        (await OutdatedReasonsAsync(db, [session], ct))[0]
+            ?? (IsByDirectoryPassword(session) && await SignInLinkService.WasAnotherAccountsAsync(db, session.Username, directoryId, null, ct) ? EndedSessions.NameReused : null);
+
+    private bool IsByDirectoryPassword(UserSession session) => _methods.Directory && session is { LinkId: null, CredentialStamp: "" };
+
+    /// <summary>Whether people can sign in through a provider at this site.</summary>
+    public bool HasProvider => _methods.Provider;
 
     /// <summary>For each of the sessions, why it does not match what this site stores and is set to; null if it does.</summary>
     private async Task<List<string?>> OutdatedReasonsAsync(HarpoDbContext db, List<UserSession> sessions, CancellationToken ct)
@@ -530,7 +541,16 @@ public sealed class SessionService
                         var endedByLink = await DeleteAsync(db.UserSessions.Where(s => s.Username == account.Key && s.LinkId != null && others.Contains(s.LinkId.Value)), ct);
                         ended += endedByLink;
                         NoteEnded(account.Key, EndedSessions.LinkUnproven, endedByLink);
-                        _logger.LogWarning("Another account has the username {User} in the directory now: ended {Count} session(s)", account.Key, endedByLink);
+                        _logger.LogWarning("The account that has the username {User} in the directory now is not the one linked: ended {Count} session(s)", account.Key, endedByLink);
+                    }
+                    var byPassword = account.Where(IsByDirectoryPassword).Select(s => s.Id).ToList();
+                    if (byPassword.Count > 0 && await SignInLinkService.WasAnotherAccountsAsync(db, account.Key, result.DirectoryId, null, ct))
+                    {
+                        // They signed in before this site had heard of the one who had the name.
+                        var endedByName = await DeleteAsync(db.UserSessions.Where(s => byPassword.Contains(s.Id)), ct);
+                        ended += endedByName;
+                        NoteEnded(account.Key, EndedSessions.NameReused, endedByName);
+                        _logger.LogWarning("The username {User} was another account's in the directory: ended {Count} session(s)", account.Key, endedByName);
                     }
                     var roleChanged = account.Where(s => s.IsSiteAdmin != result.IsSiteAdmin).Select(s => s.Id).ToList();
                     if (roleChanged.Count > 0)

@@ -119,14 +119,18 @@
                                 <td class="cell-actions">
                                     @if (link.State != LinkState.Good)
                                     {
-                                        <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: true)">It is theirs…</button>
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, Change.Keep)">It is theirs…</button>
+                                    }
+                                    @if (link is { State: LinkState.Removed, HoldsName: true } && !_links.Any(l => l.Username == link.Username && l.State != LinkState.Removed))
+                                    {
+                                        <button class="btn btn-ghost btn-sm" title="@($"Nobody else gets '{link.Username}' in the meantime: it was another account in Active Directory.")" @onclick="() => AskAsync(link, Change.Free)">Free the username…</button>
                                     }
                                     @if (link.State != LinkState.Removed)
                                     {
                                         <button class="btn btn-ghost btn-sm" @onclick="() => OpenLink(link)">Link to…</button>
                                         @if (link.Id != User.LinkId)
                                         {
-                                            <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: false)">Remove…</button>
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, Change.Remove)">Remove…</button>
                                         }
                                     }
                                 </td>
@@ -147,6 +151,7 @@
             <strong>@_linking?.Name</strong> (@_linking?.Who).
             @(_linking?.From is { } from
                 ? $"They are '{from}' here now, and lose that name. What they stored under it stays there, and they no longer see it."
+                    + (_linking.HoldsName ? " Nobody who gets that name in Active Directory later sees it either, unless a site administrator says so." : "")
                 : "They sign in with this username from now on, whatever they are called there.")
         </p>
         <label class="field">
@@ -171,16 +176,31 @@
     </form>
 </Modal>
 
-<Modal Visible="_asked is not null" Title="@(_keep ? $"Is {_asked?.Username} theirs?" : $"Remove {_asked?.Username} from single sign-on?")" OnClose="Close">
+<Modal Visible="_asked is not null" Title="@(_change switch { Change.Keep => $"Is {_asked?.Username} theirs?", Change.Free => $"Free the username {_asked?.Username}?", _ => $"Remove {_asked?.Username} from single sign-on?" })" OnClose="Close">
     @if (_asked is { } link)
     {
         <div class="form-grid">
             <p>
-                @if (_keep)
+                @if (_change == Change.Keep)
                 {
                     <text>
                         <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider) gets the username
                         <span class="mono">@link.Username</span>, and nobody else has it any more.
+                    </text>
+                }
+                else if (_change == Change.Free)
+                {
+                    <text>
+                        <span class="mono">@link.Username</span> was <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider).
+                        Whoever has that username in Active Directory now gets it here, at every site, even if that is another person.
+                    </text>
+                }
+                else if (Methods is { Directory: true, Provider: false })
+                {
+                    <text>
+                        <strong>@link.DisplayName</strong> no longer gets in with single sign-on, at any site, and signs in as
+                        <span class="mono">@link.Username</span> with their Active Directory password again. At a site that has single sign-on, they are asked for it
+                        there, and are linked again.
                     </text>
                 }
                 else
@@ -204,8 +224,10 @@
                     else
                     {
                         <text>
-                            The username has @_goes. That stays with it: whoever has the same username at a site that uses Active Directory, or gets
-                            an account with it, gets that too.
+                            The username has @_goes.
+                            @(_change == Change.Free ? "All of that goes with it."
+                                : link.HoldsName ? "That stays with it, for the Active Directory account that this person has. Another one that gets the username does not get in until you free it."
+                                : "That stays with it: whoever has the same username at a site that uses Active Directory, or gets an account with it, gets that too.")
                         </text>
                     }
                 </div>
@@ -216,8 +238,8 @@
             }
             <div class="modal-footer">
                 <button type="button" class="btn btn-ghost" @onclick="Close">Cancel</button>
-                <button type="button" class="btn @(_keep ? "btn-primary" : "btn-danger") confirm-change" disabled="@_busy" @onclick="ApplyAsync">
-                    @(_keep ? "It is theirs" : "Remove")
+                <button type="button" class="btn @(_change == Change.Keep ? "btn-primary" : "btn-danger") confirm-change" disabled="@_busy" @onclick="ApplyAsync">
+                    @(_change switch { Change.Keep => "It is theirs", Change.Free => "Free it", _ => "Remove" })
                 </button>
             </div>
         </div>
@@ -230,7 +252,9 @@
     [Parameter] public EventCallback OnChanged { get; set; }
 
     /// <param name="From">For someone who has a username here, which.</param>
-    private sealed record Linking(string Name, string Who, string? From, Func<string, string?, Task> Do);
+    private sealed record Linking(string Name, string Who, string? From, Func<string, string?, Task> Do, bool HoldsName = false);
+
+    private enum Change { Keep, Remove, Free }
 
     private const int PageSize = 25;
     private List<LinkSummary>? _links;
@@ -243,8 +267,8 @@
     private Linking? _linking;
     private string _username = "";
     private LinkSummary? _asked;
-    private bool _keep;
-    /// <summary>When a link is removed: what stays with the name.</summary>
+    private Change _change;
+    /// <summary>When a link is removed or a username freed: what stays with the name.</summary>
     private string? _goes;
     /// <summary>What would happen, once it is known: then a click means that the admin has read it.</summary>
     private LinkQuestionException? _question;
@@ -344,16 +368,16 @@
     {
         Close();
         _username = "";
-        _linking = new Linking(link.DisplayName, $"{link.Subject} at {link.Provider}", link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed));
+        _linking = new Linking(link.DisplayName, $"{link.Subject} at {link.Provider}", link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed), link.HoldsName);
     }
 
     private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _question?.Answer));
 
-    private async Task AskAsync(LinkSummary link, bool keep)
+    private async Task AskAsync(LinkSummary link, Change change)
     {
         Close();
-        (_asked, _keep) = (link, keep);
-        if (!keep)
+        (_asked, _change) = (link, change);
+        if (change != Change.Keep)
         {
             try
             {
@@ -366,7 +390,12 @@
         }
     }
 
-    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _question?.Answer) : Links.RemoveAsync(User, _asked!.Id));
+    private Task ApplyAsync() => RunAsync(() => _change switch
+    {
+        Change.Keep => Links.KeepAsync(User, _asked!.Id, _question?.Answer),
+        Change.Free => Links.FreeAsync(User, _asked!.Id),
+        _ => Links.RemoveAsync(User, _asked!.Id),
+    });
 
     private async Task RunAsync(Func<Task> change)
     {

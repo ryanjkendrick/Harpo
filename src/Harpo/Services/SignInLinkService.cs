@@ -77,9 +77,10 @@ public sealed record LinkedPerson(Guid LinkId, string Username, string DisplayNa
 /// <summary>A link as the Administration page lists it.</summary>
 /// <param name="LinkedBy">The site admin or, with their old password, the person who said whose the name is; "" if it was made at a first sign-in.</param>
 /// <param name="LastSignInUtc">Within a day; null if they have yet to sign in.</param>
+/// <param name="HoldsName">It is known which account in the directory is theirs, or was: no other gets the name by itself.</param>
 public sealed record LinkSummary(
     Guid Id, string Username, string DisplayName, string Provider, string Subject, LinkState State,
-    string LinkedBy, DateTime LinkedAtUtc, DateTime? LastSignInUtc);
+    string LinkedBy, DateTime LinkedAtUtc, DateTime? LastSignInUtc, bool HoldsName = false);
 
 /// <summary>
 /// Who is who for people from an OpenID Connect provider: a link joins their permanent
@@ -197,6 +198,25 @@ public sealed partial class SignInLinkService
     /// <summary>For each of the links that is still there, <see cref="SignInLinkState.DirectoryIds"/>.</summary>
     internal static Task<Dictionary<Guid, string>> DirectoryIdsAsync(HarpoDbContext db, IReadOnlyCollection<Guid> linkIds, CancellationToken ct) =>
         db.SignInLinkStates.Where(s => linkIds.Contains(s.Id) && !s.IsRemoved).ToDictionaryAsync(s => s.Id, s => s.DirectoryIds, ct);
+
+    /// <summary>
+    /// Whether somebody had the username through a link that is removed now, as another account in the
+    /// directory than this one. Then what is stored under it may be another person's.
+    /// </summary>
+    /// <param name="linkId">A link to the name that is in order: what was settled with it does not count.</param>
+    internal static async Task<bool> WasAnotherAccountsAsync(HarpoDbContext db, string username, string directoryId, Guid? linkId, CancellationToken ct)
+    {
+        var past = await PastOf(db, username).AsNoTracking().ToListAsync(ct);
+        if (past.All(s => IsAmong(s.PastDirectoryIds, directoryId)))
+        {
+            return false;
+        }
+        var settled = (await db.SignInLinkStates.Where(s => s.Id == linkId && !s.IsRemoved).Select(s => s.Settled).SingleOrDefaultAsync(ct) ?? "").Split(' ');
+        return past.Any(s => !IsAmong(s.PastDirectoryIds, directoryId) && !settled.Contains(Removal(s.Id, s.DecidedAtUtc)));
+    }
+
+    private static IQueryable<SignInLinkState> PastOf(HarpoDbContext db, string username) =>
+        db.SignInLinkStates.Where(s => s.IsRemoved && s.PastDirectoryIds != "" && db.SignInLinks.Any(l => l.Id == s.Id && l.Username == username));
 
     private static string Shorten(string displayName)
     {
@@ -545,6 +565,15 @@ public sealed partial class SignInLinkService
         {
             says.Add($"In Active Directory, '{username}' is {there.DisplayName}{(there.IsSiteAdmin ? ", a site administrator" : "")}. The Active Directory password alone no longer opens Harpo, at any site.");
         }
+        if (there is not null)
+        {
+            var before = await db.SignInLinks.AsNoTracking().Where(l => l.Username == username)
+                .Join(db.SignInLinkStates, l => l.Id, s => s.Id, (l, s) => new { Link = l, Ids = s.DirectoryIds + " " + s.PastDirectoryIds }).ToListAsync(ct);
+            foreach (var other in before.Where(b => b.Ids.Trim().Length > 0 && !IsAmong(b.Ids, there.Id)))
+            {
+                says.Add($"It was another account in Active Directory that '{username}' was for {await DescribeAsync(db, other.Link, ct)}. This one may be another person's.");
+            }
+        }
         var id = SignInLink.IdFor(person.Provider, person.Subject, username);
         var decided = await db.SignInLinkStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id, ct);
         if (decided is { IsRemoved: true })
@@ -691,6 +720,8 @@ public sealed partial class SignInLinkService
             ? $"You already use Harpo as '{other.Username}'. Ask a site administrator to link you to '{username}', or to remove '{other.Username}' from single sign-on, so that you can give this name here."
             : links.Any(l => l.Provider != person.Provider || l.Subject != person.Subject) || await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == username, ct)
                 ? "That username may be another person's. Ask a site administrator to link you."
+            : await WasAnotherAccountsAsync(db, username, proven.DirectoryId, links.SingleOrDefault()?.Id, ct)
+                ? "Another account had that username before, and what is stored under it may be another person's. Ask a site administrator to link you."
                 : null;
     }
 
@@ -765,7 +796,8 @@ public sealed partial class SignInLinkService
     /// <summary>
     /// Takes the username away from someone from the provider. What belongs to the name
     /// stays with it, and nobody from the provider gets the name by signing in, that
-    /// person included: a site admin has to give it to them (<see cref="KeepAsync"/>).
+    /// person included: a site admin has to give it to them (<see cref="KeepAsync"/>). Beside a
+    /// directory, the password of the account they had there does it, too.
     /// </summary>
     public async Task RemoveAsync(UserContext admin, Guid linkId, CancellationToken ct = default)
     {
@@ -788,6 +820,35 @@ public sealed partial class SignInLinkService
         await _audit.RecordAsync(admin, AuditActions.SignInLinkRemove, link.Username, $"from {About(link)}");
     }
 
+    /// <summary>
+    /// Lets whoever has the username in the directory now have it, with all that is stored under it, though
+    /// it was another account's before. Sites where nobody can be linked have no other way to say so.
+    /// </summary>
+    /// <param name="linkId">A link to the username that was removed.</param>
+    public async Task FreeAsync(UserContext admin, Guid linkId, CancellationToken ct = default)
+    {
+        await RequireAdminAsync(admin, ct);
+        SignInLink link;
+        string belongs;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            using var gate = await db.BeginExclusiveWriteAsync(ct);
+            await RequireStillInAsync(db, admin, ct);
+            link = await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == linkId, ct)
+                ?? throw new VaultNotFoundException("That link no longer exists.");
+            var past = await PastOf(db, link.Username).ToListAsync(ct);
+            if (past.Count == 0)
+            {
+                throw new VaultValidationException($"'{link.Username}' is free already.");
+            }
+            past.ForEach(s => s.PastDirectoryIds = ""); // not when it was decided: that would open settled questions again
+            belongs = await AccountService.WhatBelongsToAsync(db, link.Username, ct);
+            await db.SaveChangesAsync(ct);
+        }
+        await _audit.RecordAsync(admin, AuditActions.SignInLinkFree, link.Username,
+            $"for whoever has it in Active Directory{(belongs.Length > 0 ? $", with {belongs}" : "")}; was {About(link)}");
+    }
+
     // ---- lists ----
 
     /// <summary>Everybody with a link, the removed ones too: they can be given back.</summary>
@@ -797,11 +858,12 @@ public sealed partial class SignInLinkService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var links = await db.SignInLinks.AsNoTracking().OrderBy(l => l.Username).ThenBy(l => l.LinkedAtUtc).ThenBy(l => l.Id).ToListAsync(ct);
         var states = await StatesAsync(db, links.Select(l => l.Id), _provider.WithDirectory, ct);
-        var decisions = await db.SignInLinkStates.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.DecidedBy, ct);
+        var decisions = await db.SignInLinkStates.AsNoTracking().ToDictionaryAsync(s => s.Id, ct);
         var profiles = await db.SignInProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
         return links.Select(l => new LinkSummary(
             l.Id, l.Username, profiles.GetValueOrDefault(l.Id) is { DisplayName.Length: > 0 } p ? p.DisplayName : l.Username, l.Provider, l.Subject,
-            states[l.Id], decisions.GetValueOrDefault(l.Id, ""), l.LinkedAtUtc, profiles.GetValueOrDefault(l.Id)?.LastSignInUtc)).ToList();
+            states[l.Id], decisions.GetValueOrDefault(l.Id)?.DecidedBy ?? "", l.LinkedAtUtc, profiles.GetValueOrDefault(l.Id)?.LastSignInUtc,
+            decisions.GetValueOrDefault(l.Id) is { } d && (d.IsRemoved ? d.PastDirectoryIds : d.DirectoryIds).Length > 0)).ToList();
     }
 
     /// <summary>How many people cannot sign in here, as they have a link and this site has no provider (any more).</summary>
@@ -972,8 +1034,15 @@ public sealed partial class SignInLinkService
             {
                 db.SignInLinkStates.Add(state = new SignInLinkState { Id = link.Id });
             }
-            state.DirectoryIds = removed ? "" // what a site without a directory settles leaves them as they are
-                : directoryId.Length == 0 || IsAmong(state.DirectoryIds, directoryId) ? state.DirectoryIds : $"{state.DirectoryIds} {directoryId}".Trim();
+            if (removed)
+            {
+                state.PastDirectoryIds = string.Join(' ', $"{state.PastDirectoryIds} {state.DirectoryIds}".Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct());
+                state.DirectoryIds = "";
+            }
+            else if (directoryId.Length > 0 && !IsAmong(state.DirectoryIds, directoryId)) // what a site without a directory settles leaves them as they are
+            {
+                state.DirectoryIds = $"{state.DirectoryIds} {directoryId}".Trim();
+            }
             (state.IsRemoved, state.DecidedBy, state.DecidedAtUtc, state.Settled) = (removed, by, now, settled);
         }
     }

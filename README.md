@@ -308,7 +308,8 @@ account (`Auth__Ldap__ServiceUser`).
 
 - **Everybody gives their Active Directory username and password once**, at their first sign-in through
   the provider. They keep their vault and groups. From then on their password alone no longer opens Harpo,
-  at any site, so set up every site first. Sites with different directories each ask once.
+  at any site, so set up every site first. Sites with different directories each ask, and the username has to be
+  the same in all of them: somebody has one username in Harpo.
 - **Somebody without such a password**, who only ever uses a smart card or a passkey, is linked by a site
   admin under *Administration → Single sign-on → Not linked yet*. Harpo shows who has the
   username in Active Directory before you say yes.
@@ -321,9 +322,15 @@ account (`Auth__Ldap__ServiceUser`).
   start. The passwords still work for that one question. Do this last, once a site admin has signed in through the provider.
 - **Somebody renamed in Active Directory** (a new `sAMAccountName`) is refused until a site admin links them to the
   new name. What they stored stays with the old one, as it does without a provider. Harpo remembers the account
-  itself (its `objectGUID`), so if the old name goes to somebody else, neither of the two gets in as the other.
-- **Going back to passwords alone:** first remove everybody's link under *Administration → Single sign-on*, with your own last by another
-  site admin, or keep a site admin with an account kept in Harpo. Only then take the `Auth__Oidc__*` settings out. A linked
+  itself (its `objectGUID`). If the old name goes to somebody else, they don't get what is stored under it until a
+  site admin links them or chooses *Free the username…* in the list of people. The same goes for the username of somebody
+  who has left, also after you remove their link, and for an account that was deleted and made again after that. Harpo can only
+  tell for people who were linked: if somebody is renamed before their first sign-in through the provider, whoever gets the
+  old name gets their vault and groups, as at a site without a provider. Remove them from their groups first.
+- **Going back to passwords alone:** first set `Auth__Ldap__PasswordSignIn` back to `true` or leave it out, as Harpo doesn't start with
+  `false` and no provider. Then remove everybody's link under *Administration → Single sign-on*, with your own last by another
+  site admin, or keep a site admin with an account kept in Harpo. If your sites have different directories, also choose *Free the
+  username…* for each. Only then take the `Auth__Oidc__*` settings out. A linked
   person's password is refused also without them, and the log says at the start how many that shuts out. Putting
   the settings back undoes it.
 - **If the provider or Active Directory is down**, nobody gets in through the provider. An account kept in Harpo

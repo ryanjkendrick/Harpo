@@ -286,6 +286,41 @@ async function store(page, name) {
             check("whoever loses their name in the directory does not become the one who gets it", at(grace) === "/login/first"
                 && (await text(grace, ".known-name")).includes("another account has that name in Active Directory now"), grace.url() + await text(grace));
             await shot(grace, "sso-directory-renamed");
+
+            // A site admin gives her the new name, and what she leaves under the old one is not for the next.
+            const change = async (label, shows) => {
+                await open(lace, `${OFFICE}/admin`);
+                await until("the people", () => lace.$(".links-table"));
+                await until(shows, async () => {
+                    await lace.evaluate((l) => document.querySelector(".modal-panel") || [...document.querySelectorAll(".links-table tbody tr")]
+                        .filter((r) => r.querySelector(".mono").textContent === "grace").flatMap((r) => [...r.querySelectorAll("button")])
+                        .find((b) => b.textContent.startsWith(l))?.click(), label);
+                    await sleep(400);
+                    return lace.$(shows);
+                });
+            };
+            await change("Link to", ".link-username");
+            await setValue(lace, ".link-username", "grace.h");
+            await lace.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+            await until("the question", () => lace.$(".name-in-use"));
+            await sleep(1200);
+            await lace.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+            await until("the answer", async () => !(await lace.$(".modal-panel")));
+            check("until a site admin links her to the new name", await signIn(grace, OFFICE, "g.hopper", "g") && await username(grace, OFFICE) === "grace.h", grace.url() + await text(grace));
+
+            await admin("POST", "/users", { username: "gracia", enabled: true, firstName: "Gracia", lastName: "Newman", email: "gracia@contoso.test", emailVerified: true,
+                credentials: [{ type: "password", value: "gracia", temporary: false }] });
+            const gracia = await newBrowser();
+            await signIn(gracia, OFFICE, "gracia", "gracia");
+            await submit(gracia, "form", { "Before.Username": "grace", "Before.Password": AD });
+            check("whoever has the old name now does not get what is under it", at(gracia) === "/login/first"
+                && (await text(gracia, ".alert-error")).includes("Another account had that username before"), gracia.url() + await text(gracia));
+            await change("Free the username", ".confirm-change");
+            await shot(lace, "sso-directory-free");
+            await press(lace, () => document.querySelector(".confirm-change")?.click(), ".links-table");
+            await until("the username to be free", async () => !(await lace.$(".modal-panel")));
+            await submit(gracia, "form", { "Before.Username": "grace", "Before.Password": AD });
+            check("unless a site admin frees it", await username(gracia, OFFICE) === "grace" && !!(await gracia.$('.side-link[href="/admin"]')), gracia.url() + await text(gracia));
         })().catch((e) => check("the part with Active Directory ran to its end", false, e.message));
 
         // ---- one person, whatever they are called ----

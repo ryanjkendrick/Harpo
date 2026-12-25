@@ -30,9 +30,9 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
     private bool Ask(string username)
     {
         Asked.Add(username);
-        foreach (var user in Users.DevUsers.Where(u => u.Id.Length == 0))
+        foreach (var user in Users.DevUsers.Where(u => HidesIds || u.Id.Length == 0))
         {
-            user.Id = Guid.NewGuid().ToString("N"); // stays with it, whatever it is called later
+            user.Id = HidesIds ? "" : Guid.NewGuid().ToString("N"); // stays with it, whatever it is called later
         }
         return !Down;
     }
@@ -46,12 +46,17 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
 
     /// <summary>What happens there right after somebody was looked up.</summary>
     public Action? AfterLookup { get; set; }
+    /// <summary>What it says of everybody, if not what is so.</summary>
+    public DirectoryLookup? Answer { get; set; }
+    /// <summary>As if it did not say which account is which.</summary>
+    public bool HidesIds { get; set; }
 
     public async Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct)
     {
-        var found = Ask(username) ? await _inner.LookupAccountAsync(username, ct) : DirectoryLookup.Unavailable;
+        // Active Directory takes one letter for another when it compares.
+        var found = Ask(username) ? await _inner.LookupAccountAsync(username.Replace('ö', 'o'), ct) : DirectoryLookup.Unavailable;
         AfterLookup?.Invoke();
-        return found;
+        return Answer ?? found;
     }
 
     public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken ct) =>

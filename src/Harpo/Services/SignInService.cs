@@ -346,6 +346,10 @@ public sealed class SignInService
         {
             EndedSessions.NameTaken =>
                 "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this.",
+            EndedSessions.NameReused =>
+                "Another account had your username before, and what is stored under it may be another person's. Ask a site administrator to resolve this.",
+            EndedSessions.NameLinked when !_sessions.HasProvider =>
+                "Your username is that of somebody who uses single sign-on, which this site does not have. Ask a site administrator to resolve this.",
             EndedSessions.NameLinked =>
                 "Your username is also that of somebody who uses single sign-on. If that is you, sign in that way. If not, ask a site administrator to resolve this.",
             _ => "Your account was changed just now. Sign in again.",

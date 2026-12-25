@@ -10,8 +10,9 @@ namespace Harpo.Data;
 /// people with one name, or one person with two names, are two rows, and a clash. Of two
 /// versions of one row the earlier stays.
 /// <para>
-/// A removed link stays: its name goes to nobody else by itself, as what belonged to
-/// that person may still be here. See <see cref="SignInLinkState"/>.
+/// A removed link stays: its name goes to nobody else from the provider by itself, as what
+/// belonged to that person may still be here. Beside a directory it goes to whoever proves to be
+/// the account they had there. See <see cref="SignInLinkState"/>.
 /// </para>
 /// </summary>
 public class SignInLink : IReplicatedRow
@@ -56,6 +57,12 @@ public class SignInLinkState : IReplicatedRow
     /// username can go to somebody else. More than one if sites have different directories.
     /// </summary>
     public string DirectoryIds { get; set; } = "";
+    /// <summary>
+    /// The same, from before the link was removed. They give the person nothing, but no other account gets the
+    /// name with its vault and groups until a site admin says so. Apart from the others, or a site without a
+    /// directory could give the name back to somebody whom the link was a mistake for.
+    /// </summary>
+    public string PastDirectoryIds { get; set; } = "";
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

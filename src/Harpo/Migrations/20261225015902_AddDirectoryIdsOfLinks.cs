@@ -16,6 +16,13 @@ public partial class AddDirectoryIdsOfLinks : Migration
             type: "TEXT",
             nullable: false,
             defaultValue: "");
+
+        migrationBuilder.AddColumn<string>(
+            name: "PastDirectoryIds",
+            table: "SignInLinkStates",
+            type: "TEXT",
+            nullable: false,
+            defaultValue: "");
     }
 
     /// <inheritdoc />
@@ -23,6 +30,10 @@ public partial class AddDirectoryIdsOfLinks : Migration
     {
         migrationBuilder.DropColumn(
             name: "DirectoryIds",
+            table: "SignInLinkStates");
+
+        migrationBuilder.DropColumn(
+            name: "PastDirectoryIds",
             table: "SignInLinkStates");
     }
 }

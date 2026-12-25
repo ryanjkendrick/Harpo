@@ -163,6 +163,7 @@ internal static class ReplicatedTables
                 to.DecidedBy = from.DecidedBy;
                 to.DecidedAtUtc = from.DecidedAtUtc;
                 to.DirectoryIds = from.DirectoryIds;
+                to.PastDirectoryIds = from.PastDirectoryIds;
             }),
             new ReplicatedTable<SignInProfile>(db => db.SignInProfiles, r => r.SignInProfiles, (from, to) =>
             {

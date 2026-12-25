@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261225005737_AddDirectoryIdsOfLinks")]
+[Migration("20261225015902_AddDirectoryIdsOfLinks")]
 partial class AddDirectoryIdsOfLinks
 {
     /// <inheritdoc />
@@ -836,6 +836,10 @@ partial class AddDirectoryIdsOfLinks
                     .HasColumnType("INTEGER");
 
                 b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("PastDirectoryIds")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

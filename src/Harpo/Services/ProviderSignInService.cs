@@ -90,6 +90,11 @@ public sealed class ProviderSignInService(
             {
                 return new(null, ProviderProblem.DirectoryUnreachable);
             }
+            if (there.DirectoryId.Length == 0)
+            {
+                logger.LogError("Active Directory does not say which account {User} is: Auth:Ldap:ServiceUser cannot read objectGUID. Nobody can sign in through the provider like this.", link.Username);
+                return new(null, ProviderProblem.DirectoryUnreachable);
+            }
             if (link.IsAccount(there.DirectoryId))
             {
                 await links.SeenAsync(person, link.LinkId);

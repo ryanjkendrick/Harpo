@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225005737_AddDirectoryIdsOfLinks";
+    public override string LastMigrationId => "20261225015902_AddDirectoryIdsOfLinks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -838,6 +838,10 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("INTEGER");
 
                 b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("PastDirectoryIds")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

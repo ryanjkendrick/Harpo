@@ -324,12 +324,13 @@ public class GroupService
         {
             await RequireGroupAdminAsync(db, user, groupId, ct);
         }
+        var lookup = await _directory.LookupAccountAsync(username, ct);
+        username = lookup.Account?.Username ?? username; // a directory may take one letter for another
         LinkedPerson? person;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             person = await SignInLinkService.FindAsync(db, username, _withDirectory, ct);
         }
-        var lookup = await _directory.LookupAccountAsync(username, ct);
         bool verified;
         switch (lookup.Status)
         {
@@ -360,7 +361,7 @@ public class GroupService
                     }
                 }
                 displayName = person.DisplayName;
-                verified = true;
+                verified = !_withDirectory || lookup.Status == DirectoryLookupStatus.Found; // or somebody else may have the name by now
                 break;
             case DirectoryLookupStatus.Found:
                 var account = lookup.Account!;
@@ -368,7 +369,6 @@ public class GroupService
                 {
                     throw new VaultValidationException($"'{account.Username}' is disabled.");
                 }
-                username = account.Username;
                 displayName = account.DisplayName;
                 verified = true;
                 break;
