@@ -275,7 +275,7 @@ public class GroupService
             linked = await SignInLinkService.SearchAsync(db, term, AccountSuggestionLimit, ct);
         }
         return linked.Count == 0 ? fromDirectory : new DirectorySearchResult(true,
-            linked.Concat(fromDirectory.Accounts).DistinctBy(a => a.Username).OrderBy(a => a.Username, StringComparer.Ordinal).Take(AccountSuggestionLimit).ToList());
+            fromDirectory.Accounts.Concat(linked).DistinctBy(a => a.Username).OrderBy(a => a.Username, StringComparer.Ordinal).Take(AccountSuggestionLimit).ToList());
     }
 
     /// <summary>
@@ -316,7 +316,7 @@ public class GroupService
         {
             person = await SignInLinkService.FindAsync(db, username, ct);
         }
-        var lookup = person is null ? await _directory.LookupAccountAsync(username, ct) : DirectoryLookup.Unavailable;
+        var lookup = await _directory.LookupAccountAsync(username, ct);
         bool verified;
         switch (lookup.Status)
         {
@@ -325,6 +325,10 @@ public class GroupService
                 if (person.State != LinkState.Good)
                 {
                     throw new VaultValidationException($"'{username}' may be more than one person. A site administrator has to settle that first.");
+                }
+                if (lookup.Account is { Disabled: true })
+                {
+                    throw new VaultValidationException($"'{username}' is disabled.");
                 }
                 displayName = person.DisplayName;
                 verified = true;

@@ -8,7 +8,7 @@
     <h2>Single sign-on</h2>
     <p class="muted">
         Everybody who signs in with @(Methods.Provider ? Provider.DisplayName : "single sign-on at another site"). A username goes to one person
-        there, whatever they are called later. When someone leaves, disable them there: their session here ends within minutes.
+        there, whatever they are called later. When someone leaves, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "there"): their session here ends within minutes.
     </p>
 
     @if (_links is null)
@@ -26,10 +26,12 @@
         }
         if (_refused.Count > 0)
         {
-            <h3>Refused</h3>
+            <h3>@(Methods.ProviderWithDirectory ? "Not linked yet" : "Refused")</h3>
             <p class="muted">
-                They signed in with @Provider.DisplayName in the last @SignInLinkService.RefusalsKept.Days days, but got no username here. If somebody used Harpo
-                before, link them to the username they had.
+                They signed in with @Provider.DisplayName in the last @SignInLinkService.RefusalsKept.Days days, but got no username here.
+                @(Methods.ProviderWithDirectory
+                    ? "Harpo asks them for their Active Directory username and password. Link those who have no password there, or do not know it."
+                    : "If somebody used Harpo before, link them to the username they had.")
             </p>
             <div class="table-scroll">
                 <table class="refused-table accounts-table">
@@ -106,6 +108,9 @@
                                     {
                                         case LinkState.Good: <span class="badge badge-ok">active</span> break;
                                         case LinkState.Blocked: <span class="badge badge-error">not settled</span> break;
+                                        case LinkState.Unproven:
+                                            <span class="badge badge-unverified" title="Linked at a site without Active Directory. They are asked for their Active Directory password when they sign in here.">not confirmed</span>
+                                            break;
                                         default: <span class="badge">removed</span> break;
                                     }
                                 </td>
@@ -181,8 +186,9 @@
                 else
                 {
                     <text>
-                        <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until you
-                        say that the name is theirs. This is for a link that was a mistake. For someone who has left, disable them where they sign in.
+                        <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until
+                        @(Methods.ProviderWithDirectory ? "they give the Active Directory password of that name, or you" : "you") say that the name is theirs.
+                        This is for a link that was a mistake. For someone who has left, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "where they sign in").
                     </text>
                 }
             </p>
@@ -274,7 +280,7 @@
                 .Where(l => term.Length == 0
                     || l.Username.Contains(term, StringComparison.OrdinalIgnoreCase)
                     || l.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(l => l.State switch { LinkState.Blocked => 0, LinkState.Good => 1, _ => 2 }) // to be settled: never on a later page
+                .OrderBy(l => l.State switch { LinkState.Blocked => 0, LinkState.Unproven or LinkState.Good => 1, _ => 2 }) // to be settled: never on a later page
                 .ToList();
         }
     }
@@ -282,7 +288,7 @@
     private static string How(LinkSummary link) =>
         $"{link.LinkedAtUtc:yyyy-MM-dd HH:mm} UTC, " + (link.State == LinkState.Removed ? $"removed by {link.LinkedBy}"
             : link.LinkedBy.Length == 0 ? "at their first sign-in"
-            : link.LinkedBy == link.Username ? "with their old password"
+            : link.LinkedBy == link.Username ? "with their password"
             : $"by {link.LinkedBy}");
 
     protected override Task OnInitializedAsync() => LoadAsync();

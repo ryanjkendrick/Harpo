@@ -11,9 +11,16 @@ namespace Harpo.Services;
 /// <param name="Name">What to call them, so that they notice if it is not them.</param>
 /// <param name="NewUsername">The username they get if they are new; null if it is not free.</param>
 /// <param name="Taken">The username the provider gives them, if somebody has it already.</param>
+/// <param name="Known">Where there is a directory: the username they have at another site.</param>
 /// <param name="Proven">The username whose password they have given, and which now wants a one-time code.</param>
 /// <param name="Problem">Why it is no use asking any more, if something has come up since.</param>
-public sealed record FirstSignIn(string Name, string? NewUsername, string? Taken, string? Proven, string? Problem = null);
+public sealed record FirstSignIn(string Name, string? NewUsername, string? Taken, string? Proven, string? Problem = null, string? Known = null);
+
+/// <summary>
+/// What checks the password at that question. The sign-in page may take fewer: a directory's can be
+/// good for nothing but this (<see cref="SignInMethods.ProofOnly"/>).
+/// </summary>
+public sealed record OldPasswords(IAuthenticator Authenticator);
 
 /// <param name="Problem">For the person to read; null if they are in, or if there is another step.</param>
 public sealed record FirstSignInOutcome(ClaimsPrincipal? Principal, string? Problem = null);
@@ -23,10 +30,14 @@ public sealed record FirstSignInOutcome(ClaimsPrincipal? Principal, string? Prob
 /// "Have you used Harpo before?" Whoever has gives their old username and password, and keeps what
 /// is theirs whatever the provider calls them. Asked even if the name they would get is free: they
 /// would otherwise start again with an empty vault, and not know why.
+/// <para>
+/// Where there is a directory, everybody is asked who they are in it, once. Nobody gets a username
+/// from the provider then.
+/// </para>
 /// </summary>
 public sealed class FirstSignInService(
     IDbContextFactory<HarpoDbContext> dbFactory, SignInMethods methods, OidcOptions provider, SignInLinkService links, SignInService signIn,
-    SessionService sessions, SecondFactorService codes, TimeProvider time)
+    OldPasswords oldPasswords, SessionService sessions, SecondFactorService codes, TimeProvider time)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15); // the old password may have to be looked for
 
@@ -54,6 +65,10 @@ public sealed class FirstSignInService(
     /// <summary>Whether anybody could still prove that they have used Harpo before.</summary>
     public async Task<bool> CanAskAsync()
     {
+        if (methods.Directory)
+        {
+            return true;
+        }
         if (!methods.LocalAccounts)
         {
             return false;
@@ -98,13 +113,15 @@ public sealed class FirstSignInService(
         return new FirstSignIn(
             step.Person.DisplayName.Length > 0 ? step.Person.DisplayName : step.Person.Username.Length > 0 ? step.Person.Username : step.Person.Subject,
             fresh.IsNew ? fresh.Username : null, fresh.Refusal == LinkRefusal.NameInUse ? fresh.Username : null, step.Proven?.Username,
-            fresh.Refusal is LinkRefusal.OlderSite or LinkRefusal.Clash ? WhyNot(fresh.Refusal) : null);
+            fresh.Refusal is LinkRefusal.OlderSite or LinkRefusal.Clash ? WhyNot(fresh.Refusal) : null,
+            fresh.Refusal == LinkRefusal.NotInDirectory && fresh.Username.Length > 0 ? fresh.Username : null);
     }
 
     private static string WhyNot(LinkRefusal refusal) => refusal switch
     {
         LinkRefusal.OlderSite => ProviderSignInService.OlderSiteText,
         LinkRefusal.Clash => ProviderSignInService.ClashText,
+        LinkRefusal.NotInDirectory => "Give your Active Directory username and password.",
         _ => "That username is not free any more. Ask a site administrator.",
     };
 
@@ -120,7 +137,7 @@ public sealed class FirstSignInService(
     public Task<FirstSignInOutcome> NewAsync(string? id) => InTurnAsync(id, "new", async step =>
     {
         var link = await links.ResolveAsync(step.Person);
-        return link.Refusal == LinkRefusal.None ? await EnterAsync(step, link)
+        return link.Refusal == LinkRefusal.None ? await EnterAsync(step, link, provider.IsSiteAdmin(step.Claims, link.Username))
             : new FirstSignInOutcome(null, WhyNot(link.Refusal));
     });
 
@@ -132,12 +149,19 @@ public sealed class FirstSignInService(
         InTurnAsync(id, $"{username}\n{password}", async step =>
         {
             step.Proven = null;
-            var (result, problem) = await signIn.CheckPasswordAsync(username, password, address, requestAborted);
+            var (result, problem) = await signIn.CheckPasswordAsync(username, password, address, requestAborted, oldPasswords.Authenticator);
             if (result is null)
             {
                 return new FirstSignInOutcome(null, problem);
             }
-            if (await sessions.WhyRefusedAsync(result, CancellationToken.None) is not null)
+            if (methods.Directory)
+            {
+                if (await links.WhyNotInDirectoryAsync(step.Person, result, CancellationToken.None) is { } reason)
+                {
+                    return new FirstSignInOutcome(null, reason);
+                }
+            }
+            else if (await sessions.WhyRefusedAsync(result, CancellationToken.None) is not null)
             {
                 return new FirstSignInOutcome(null, "That username may be another person's. Ask a site administrator to link you.");
             }
@@ -175,26 +199,28 @@ public sealed class FirstSignInService(
     private async Task<FirstSignInOutcome> LinkAsync(Step step, AuthResult proven, string typed, bool withoutCode)
     {
         LinkOutcome link;
+        // The directory has just said it, along with whose password it is.
+        var isAdmin = methods.Directory ? proven.IsSiteAdmin : provider.IsSiteAdmin(step.Claims, proven.Username);
         try
         {
             // Not stopped by a closed connection from here on, as at the sign-in page.
-            link = await links.ProveAsync(step.Person, proven, provider.IsSiteAdmin(step.Claims, proven.Username), withoutCode, CancellationToken.None);
+            link = await links.ProveAsync(step.Person, proven, isAdmin, withoutCode, CancellationToken.None);
         }
         catch (VaultValidationException ex)
         {
             return new FirstSignInOutcome(null, ex.Message);
         }
         signIn.Forgive(typed, proven.Username);
-        return await EnterAsync(step, link);
+        return await EnterAsync(step, link, isAdmin);
     }
 
-    private async Task<FirstSignInOutcome> EnterAsync(Step step, LinkOutcome link)
+    private async Task<FirstSignInOutcome> EnterAsync(Step step, LinkOutcome link, bool isAdmin)
     {
         var name = step.Person.DisplayName.Length > 0 ? step.Person.DisplayName : link.Username;
         try
         {
             return new FirstSignInOutcome(await signIn.SignInAsync(
-                new AuthResult(link.Username, name, provider.IsSiteAdmin(step.Claims, link.Username), provider.SettingsStamp, link.LinkId, step.EncryptedToken),
+                new AuthResult(link.Username, name, isAdmin, provider.SettingsStamp, link.LinkId, step.EncryptedToken),
                 "with single sign-on"));
         }
         catch (SessionRefusedException)

@@ -87,8 +87,9 @@ public sealed class SignInService
             : await WithResultAsync(result, username, remoteAddress);
 
     /// <summary>Whose password it is, or why that cannot be said. All limits on guessing apply, and failures are recorded.</summary>
+    /// <param name="authenticator">What to check it with, if not what the sign-in page does.</param>
     internal async Task<(AuthResult? Result, string? Problem)> CheckPasswordAsync(
-        string username, string password, IPAddress? remoteAddress, CancellationToken requestAborted)
+        string username, string password, IPAddress? remoteAddress, CancellationToken requestAborted, IAuthenticator? authenticator = null)
     {
         // Brute-force gate: while an account or address is blocked, nothing
         // reaches the authenticator (and therefore nothing reaches the DC).
@@ -102,7 +103,7 @@ public sealed class SignInService
         AuthResult? result;
         try
         {
-            result = await _authenticator.AuthenticateAsync(username, password, requestAborted);
+            result = await (authenticator ?? _authenticator).AuthenticateAsync(username, password, requestAborted);
         }
         catch (AuthenticationUnavailableException ex)
         {

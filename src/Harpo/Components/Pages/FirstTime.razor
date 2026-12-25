@@ -9,14 +9,15 @@
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Authentication.Cookies
 
-<PageTitle>Have you used Harpo before? · Harpo</PageTitle>
+<PageTitle>@Question · Harpo</PageTitle>
 
 @* A first sign-in through the provider, where some still have an account from before. The provider has
-   said who this is, and a cookie says whose browser it is; there is no session until this is answered. *@
+   said who this is, and a cookie says whose browser it is; there is no session until this is answered.
+   Beside Active Directory everybody comes here once, to say who they are in it. *@
 <div class="login-card first-time">
     <div class="login-brand">
         <span class="login-logo"><HarpoLogo Size="60" /></span>
-        <h1>@(_first?.Proven is not null ? "Enter your code" : "Have you used Harpo before?")</h1>
+        <h1>@(_first?.Proven is not null ? "Enter your code" : Question)</h1>
     </div>
 
     @if (_error is not null)
@@ -46,6 +47,36 @@
             <button type="submit" class="btn btn-primary btn-block">Continue</button>
         </EditForm>
         <p class="login-hint"><a href="@Here("again=true")">Use another username</a></p>
+    }
+    else if (Methods.Directory)
+    {
+        <p class="muted small">
+            According to @Provider.DisplayName, you are <strong>@_first.Name</strong>. Harpo does not know yet who you are in Active Directory.
+        </p>
+        <EditForm Model="Before" OnValidSubmit="ProveAsync" FormName="before">
+            <p>
+                Give your Active Directory username and password once. After that you sign in with @Provider.DisplayName only: the password
+                alone no longer opens Harpo, at any site.
+            </p>
+            @if (_first.Known is { } known)
+            {
+                <p class="known-name">At another site your username in Harpo is <span class="mono">@known</span>.</p>
+            }
+            <label class="field">
+                <span class="field-label">Active Directory username</span>
+                <InputText @bind-Value="Before!.Username" autocomplete="username" autofocus required placeholder="e.g. jsmith" />
+            </label>
+            <label class="field">
+                <span class="field-label">Active Directory password</span>
+                <InputText type="password" @bind-Value="Before!.Password" autocomplete="current-password" required />
+            </label>
+            <button type="submit" class="btn btn-primary btn-block">Continue</button>
+        </EditForm>
+        <p class="login-hint">
+            Without an Active Directory password, ask a site administrator, who finds you on the Administration page.
+        </p>
+        <form method="post" hidden @onsubmit="NewAsync" @formname="new-here"></form>
+        <form method="post" hidden @onsubmit="CodeAsync" @formname="before-code"></form>
     }
     else
     {
@@ -96,6 +127,8 @@
 @code {
     private const string CookieName = ".harpo.first";
     private static readonly object Empty = new();
+
+    private string Question => Methods.Directory ? "Who are you in Active Directory?" : "Have you used Harpo before?";
 
     [CascadingParameter]
     public HttpContext? HttpContext { get; set; }

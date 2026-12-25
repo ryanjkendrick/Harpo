@@ -1,5 +1,5 @@
 // End-to-end check of signing in with OpenID Connect, against a real Keycloak and
-// two sites behind a proxy with HTTPS (single-sign-on/compose.yml):
+// three sites behind a proxy with HTTPS (single-sign-on/compose.yml):
 //
 //  - the way there and back, and that nothing of the provider's stays in the browser
 //  - who is a site admin, by a role at the provider
@@ -8,6 +8,8 @@
 //  - somebody with an account from before proves it with their password and keeps their vault
 //  - signing out, and the way on to signing out there
 //  - somebody disabled there, or without the admin role any more, is signed out here
+//  - beside a real Active Directory (Samba), that says who somebody is, who is a site admin
+//    and who may stay, and its password opens nothing any more
 //  - the provider being down signs out nobody at once
 //
 // Starts the containers itself, under names of their own, and removes them
@@ -24,6 +26,7 @@ const puppeteer = require("puppeteer");
 const PORT = process.env.SSO_PORT || "8443";
 const HQ = `https://hq.harpo.test:${PORT}`;
 const BRANCH = `https://branch.harpo.test:${PORT}`;
+const OFFICE = `https://office.harpo.test:${PORT}`;
 const KEYCLOAK = `https://sso.harpo.test:${PORT}`;
 const SHOTS = process.env.HARPO_SHOTS; // a folder for screenshots, and the servers' logs if something fails
 const CERTS = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-sso-"));
@@ -35,8 +38,9 @@ function check(name, ok, detail = "") {
     console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? "  [" + detail + "]" : ""}`);
 }
 
+let adPasswords = "true"; // Auth:Ldap:PasswordSignIn at the office
 const compose = (...args) => execFileSync("docker", ["compose", ...(process.env.SSO_PROJECT ? ["-p", process.env.SSO_PROJECT] : []), "-f", path.join(__dirname, "single-sign-on", "compose.yml"), ...args],
-    { env: { ...process.env, SSO_PORT: PORT, SSO_CERTS: CERTS }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
+    { env: { SSO_AD_PASSWORDS: adPasswords, ...process.env, SSO_PORT: PORT, SSO_CERTS: CERTS }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
 
 async function until(what, probe, ms = 30000) {
     const end = Date.now() + ms;
@@ -170,7 +174,7 @@ async function store(page, name) {
 
     try {
         execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Harpo test",
-            "-addext", "subjectAltName=DNS:sso.harpo.test,DNS:hq.harpo.test,DNS:branch.harpo.test",
+            "-addext", "subjectAltName=DNS:sso.harpo.test,DNS:hq.harpo.test,DNS:branch.harpo.test,DNS:office.harpo.test",
             "-keyout", path.join(CERTS, "proxy.key"), "-out", path.join(CERTS, "proxy.crt")], { stdio: "ignore" });
         fs.chmodSync(CERTS, 0o755); // the containers have users of their own
         fs.chmodSync(path.join(CERTS, "proxy.key"), 0o644);
@@ -178,7 +182,7 @@ async function store(page, name) {
         browser = await puppeteer.launch({
             headless: "new", args: [`--host-resolver-rules=MAP *.harpo.test 127.0.0.1`, "--ignore-certificate-errors"],
         });
-        for (const [what, address] of [["Keycloak", `${KEYCLOAK}/realms/harpo/.well-known/openid-configuration`], ["hq", `${HQ}/login`], ["branch", `${BRANCH}/login`]]) {
+        for (const [what, address] of [["Keycloak", `${KEYCLOAK}/realms/harpo/.well-known/openid-configuration`], ["hq", `${HQ}/login`], ["branch", `${BRANCH}/login`], ["office", `${OFFICE}/login`]]) {
             await until(what, async () => (await request(address)).status === 200, 180000);
         }
 
@@ -203,6 +207,68 @@ async function store(page, name) {
         await open(ada, `${HQ}/admin`);
         check("the role at the provider makes a site admin", at(ada) === "/admin" && !!(await ada.$('.side-link[href="/admin"]')), ada.url());
         await shot(ada, "sso-admin");
+
+        // ---- beside Active Directory, while the rest goes on ----
+        const office = (async () => {
+            const AD = "Passw0rd!";
+            await until("the directory", () => compose("ps", "samba", "--format", "{{.Health}}").trim() === "healthy", 240000);
+            compose("exec", "-T", "samba", "samba-tool", "user", "create", "svc-harpo", AD);
+            const [lace, grace] = [await newBrowser(), await newBrowser()];
+            await open(lace, `${OFFICE}/login`);
+            check("beside Active Directory both the button and a password work", (await text(lace)).includes("or with a password") && !!(await lace.$("input[type=password]")), await text(lace));
+
+            // At hq "ada" is hers by what Keycloak calls her. Here that is somebody in the directory, and a site admin.
+            await until("hq's link", async () => { await signIn(lace, OFFICE, "ada", "ada"); return (await text(lace, ".known-name")).includes("ada"); });
+            check("a name from another site is not enough: the directory has to know them", at(lace) === "/login/first"
+                && (await text(lace, "h1")) === "Who are you in Active Directory?" && !(await lace.$(".new-here")), await text(lace));
+            await shot(lace, "sso-directory");
+            await submit(lace, "form", { "Before.Username": "ada", "Before.Password": "ada" });
+            check("the password there does not do", at(lace) === "/login/first" && (await text(lace, ".alert-error")).includes("Invalid username or password"), await text(lace));
+            await submit(lace, "form", { "Before.Username": "ada", "Before.Password": AD });
+            check("that of the directory does, once", at(lace) === "/" && await username(lace, OFFICE) === "ada", lace.url() + await text(lace));
+            check("and the directory makes her a site admin", !!(await lace.$('.side-link[href="/admin"]')), await text(lace));
+
+            await admin("POST", "/users", { username: "g.hopper", enabled: true, firstName: "Grace", lastName: "at Contoso", email: "g@contoso.test", emailVerified: true,
+                credentials: [{ type: "password", value: "g", temporary: false }] });
+            await admin("POST", `/users/${(await person("g.hopper")).id}/role-mappings/realm`, [await admin("GET", "/roles/harpo-admin")]);
+            await signIn(grace, OFFICE, "g.hopper", "g");
+            await open(lace, `${OFFICE}/admin`);
+            await until("the list", () => lace.$(".refused-table"));
+            check("a site admin sees who has not said who they are yet", (await text(lace, ".refused-table")).includes("Grace at Contoso g.hopper has not said yet"), await text(lace, ".refused-table"));
+            await press(lace, () => document.querySelector(".modal-panel") || document.querySelector(".refused-table button").click(), ".link-username");
+            await setValue(lace, ".link-username", "grace");
+            await lace.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+            await until("the question", () => lace.$(".name-in-use"));
+            check("and who a name is in the directory", (await text(lace, ".name-in-use")).includes("In Active Directory, 'grace' is Grace Hopper."), await text(lace, ".name-in-use"));
+            await shot(lace, "sso-directory-link");
+            await submit(grace, "form", { "Before.Username": "HARPO\\grace", "Before.Password": AD });
+            check("somebody proves their name, whatever they are called at the provider", at(grace) === "/" && await username(grace, OFFICE) === "grace", grace.url() + await text(grace));
+            check("whose role there makes nobody a site admin here", !(await grace.$('.side-link[href="/admin"]')));
+            const form = await newBrowser();
+            await open(form, `${OFFICE}/login`);
+            await submit(form, "form", { "Model.Username": "grace", "Model.Password": AD });
+            check("her password alone opens nothing any more", at(form) === "/login" && (await text(form)).includes("If that is you, sign in that way"), await text(form));
+
+            compose("exec", "-T", "samba", "samba-tool", "user", "disable", "grace");
+            adPasswords = "false";
+            compose("up", "-d", "--no-deps", "office");
+            await until("the office", async () => (await request(`${OFFICE}/login`)).status === 200, 60000);
+            await open(form, `${OFFICE}/login`);
+            check("with password sign-in off there is only the button", !!(await form.$(".provider-sign-in")) && !(await form.$("input[type=password]")), await text(form));
+            check("which goes on working", await username(lace, OFFICE) === "ada" && await signIn(form, OFFICE, "ada", "ada"), form.url());
+            await admin("POST", "/users", { username: "newer", enabled: true, firstName: "New", lastName: "Er", email: "newer@contoso.test", emailVerified: true,
+                credentials: [{ type: "password", value: "newer", temporary: false }] });
+            compose("exec", "-T", "samba", "samba-tool", "user", "create", "newer.ad", AD);
+            const newer = await newBrowser();
+            await signIn(newer, OFFICE, "newer", "newer");
+            await submit(newer, "form", { "Before.Username": "newer.ad", "Before.Password": AD });
+            check("as does proving a name with the password", await username(newer, OFFICE) === "newer.ad", newer.url() + await text(newer));
+            await signedOut(grace, OFFICE);
+            check("somebody disabled in the directory is signed out", true);
+            check("and stays out, though the provider lets them in", !(await signIn(grace, OFFICE, "g.hopper", "g"))
+                && (await text(grace)).includes("Your Active Directory account is disabled"), grace.url() + await text(grace));
+            await shot(grace, "sso-directory-disabled");
+        })().catch((e) => check("the part with Active Directory ran to its end", false, e.message));
 
         // ---- one person, whatever they are called ----
         await open(ben, `${HQ}/`);
@@ -377,6 +443,8 @@ async function store(page, name) {
         check("but not somebody disabled", !(await signIn(dan, HQ, "dan", "dan")), dan.url());
         check("and nobody else was signed out, nor whoever signed out and in again", await username(ada, HQ) === "ada");
 
+        await office;
+
         // ---- the provider is down ----
         compose("stop", "-t", "2", "keycloak");
         const nobody = await newBrowser();
@@ -392,7 +460,7 @@ async function store(page, name) {
         await shot(nobody, "sso-provider-down");
 
         // One after the other: together, a line of one can come between two of the other.
-        const lines = ["hq", "branch"].map((site) => compose("logs", "--no-log-prefix", site)).join("\n");
+        const lines = ["hq", "branch", "office"].map((site) => compose("logs", "--no-log-prefix", site)).join("\n");
         check("no token or secret is in a server log", !/eyJ[\w-]{10}|e2e-client-secret/.test(lines));
         check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
         const all = lines.split("\n");

@@ -1,5 +1,5 @@
-# Two sites whose people come from Keycloak, for single-sign-on.e2e.js, which starts
-# and removes them itself. Everything is behind one proxy with HTTPS, as OpenID
+# Three sites whose people come from Keycloak, the third with an Active Directory (Samba)
+# beside it, for single-sign-on.e2e.js, which starts and removes them itself. Everything is behind one proxy with HTTPS, as OpenID
 # Connect needs, under names that only the containers and the test's browser know.
 name: harpo-e2e-sso
 
@@ -36,7 +36,7 @@ services:
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "${SSO_CERTS:?}:/certs:ro"]
     networks:
       default:
-        aliases: [sso.harpo.test, hq.harpo.test, branch.harpo.test]
+        aliases: [sso.harpo.test, hq.harpo.test, branch.harpo.test, office.harpo.test]
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.4
@@ -64,5 +64,31 @@ services:
       Harpo__SiteId: "branch"
       Auth__LocalAccounts: "true"
       Auth__Oidc__PublicUrl: "https://branch.harpo.test:${SSO_PORT:-8443}"
+      Replication__Peers__0__Name: "hq"
+      Replication__Peers__0__Url: "http://hq:8080"
+
+  # As docker-compose.adtest.yml has it, with a domain of its own.
+  samba:
+    build: ../../../dev/samba-ad
+    image: harpo-samba-ad:latest
+    hostname: samba-ad
+
+  # Hears from hq, which does not hear from it: nothing there has to wait for the directory.
+  office:
+    <<: *harpo
+    environment:
+      <<: *env
+      Harpo__SiteId: "office"
+      Auth__Mode: "Ldap"
+      Auth__Ldap__Server: "samba"
+      Auth__Ldap__SkipCertificateValidation: "true"
+      LDAPTLS_REQCERT: "never"
+      Auth__Ldap__UpnSuffix: "harpo.lab"
+      Auth__Ldap__SearchBase: "DC=harpo,DC=lab"
+      Auth__Ldap__AdminGroup: "CN=Harpo Admins,CN=Users,DC=harpo,DC=lab"
+      Auth__Ldap__ServiceUser: "svc-harpo" # an ordinary user, which the test creates
+      Auth__Ldap__ServicePassword: "Passw0rd!"
+      Auth__Ldap__PasswordSignIn: "${SSO_AD_PASSWORDS:-true}"
+      Auth__Oidc__PublicUrl: "https://office.harpo.test:${SSO_PORT:-8443}"
       Replication__Peers__0__Name: "hq"
       Replication__Peers__0__Url: "http://hq:8080"

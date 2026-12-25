@@ -49,6 +49,8 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string LinkRemoved = "single sign-on link removed";
     /// <summary>Someone from a provider whose username may be somebody else's: a site admin has to settle it.</summary>
     public const string LinkBlocked = "username may belong to somebody else";
+    /// <summary>Someone from a provider, at a site with a directory: it is no longer known who they are in it.</summary>
+    public const string LinkUnproven = "username not confirmed in the directory";
     /// <summary>The provider refused to renew the sign-in, or no longer lets the person use Harpo.</summary>
     public const string ProviderRefused = "refused by single sign-on";
     public const string ProviderUnreachable = "single sign-on unreachable";
@@ -95,7 +97,8 @@ public sealed class SessionRefusedException(string reason) : Exception($"No sess
 ///
 /// Someone from an OpenID Connect provider is asked about with the refresh token of
 /// their session, so each session by itself. One without a token ends SessionHours
-/// after signing in, busy or not. Their sessions also end with their link.
+/// after signing in, busy or not. Beside a directory, that is asked about them as about
+/// everybody else, and not the provider. Their sessions also end with their link.
 /// </summary>
 public sealed class SessionService
 {
@@ -133,7 +136,10 @@ public sealed class SessionService
     private readonly Dictionary<string, long> _unanswered = [];
     private long _unansweredSoFar;
 
-    private string GraceEndedReason(UserSession session) => session.LinkId is not null
+    /// <summary>Whether the provider is asked if they may stay, and not a directory or this site's own accounts.</summary>
+    private bool AsksProvider(UserSession session) => session.LinkId is not null && !_methods.Directory;
+
+    private string GraceEndedReason(UserSession session) => AsksProvider(session)
         ? _providerFailing ? EndedSessions.ProviderUnreachable : EndedSessions.NotRechecked
         : _directoryFailing ? EndedSessions.Unreachable : EndedSessions.NotRechecked;
 
@@ -213,7 +219,7 @@ public sealed class SessionService
         var names = sessions.Select(s => s.Username).Distinct().ToList();
         var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
         var linked = (await db.LiveSignInLinks.Where(l => names.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct)).ToHashSet();
-        var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), ct) : [];
+        var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), _methods.Directory, ct) : [];
         return sessions.Select(s => s.LinkId is { } link
             ? !_methods.Provider ? EndedSessions.MethodOff
                 : LinkReason(links[link]) ?? (s.CredentialStamp != (_provider?.SettingsStamp ?? "") ? EndedSessions.SettingsChanged : null)
@@ -224,6 +230,7 @@ public sealed class SessionService
     {
         LinkState.Good => null,
         LinkState.Removed => EndedSessions.LinkRemoved,
+        LinkState.Unproven => EndedSessions.LinkUnproven,
         _ => EndedSessions.LinkBlocked,
     };
 
@@ -236,7 +243,7 @@ public sealed class SessionService
     {
         if (session.CredentialStamp.Length == 0)
         {
-            return !_methods.Directory && !_methods.Development ? EndedSessions.MethodOff
+            return !_methods.DirectoryPasswords && !_methods.Development ? EndedSessions.MethodOff
                 : account is not null ? EndedSessions.NameTaken
                 : linked ? EndedSessions.NameLinked
                 : null;
@@ -413,7 +420,7 @@ public sealed class SessionService
 
     /// <summary>Whether activity extends it. Not if nobody can be asked whether the person is still with the provider.</summary>
     private bool IsExtended(UserSession session) => _options.SlidingExpiration
-        && (session.LinkId is null || (RevalidationEnabled && session.EncryptedRefreshToken.Length > 0));
+        && (!AsksProvider(session) || (RevalidationEnabled && session.EncryptedRefreshToken.Length > 0));
 
     private bool IsExpired(UserSession session, DateTime now)
     {
@@ -482,8 +489,8 @@ public sealed class SessionService
             due = await db.UserSessions.AsNoTracking().Where(s => s.LastValidatedAtUtc <= dueBefore).ToListAsync(ct);
         }
 
-        var ended = await RevalidateWithProviderAsync(due.Where(s => s.LinkId is not null).ToList(), now, ct);
-        foreach (var account in due.Where(s => s.LinkId is null).GroupBy(s => s.Username))
+        var ended = await RevalidateWithProviderAsync(due.Where(AsksProvider).ToList(), now, ct);
+        foreach (var account in due.Where(s => !AsksProvider(s)).GroupBy(s => s.Username))
         {
             RevalidationResult result;
             try
@@ -623,9 +630,9 @@ public sealed class SessionService
     private IQueryable<UserSession> PastLifetime(HarpoDbContext db, DateTime now)
     {
         var cutoff = now - Lifetime;
-        var canAsk = RevalidationEnabled;
+        var (canAsk, directory) = (RevalidationEnabled, _methods.Directory);
         return _options.SlidingExpiration
-            ? db.UserSessions.Where(s => s.LinkId == null || (canAsk && s.EncryptedRefreshToken != "") ? s.LastSeenAtUtc <= cutoff : s.CreatedAtUtc <= cutoff)
+            ? db.UserSessions.Where(s => s.LinkId == null || directory || (canAsk && s.EncryptedRefreshToken != "") ? s.LastSeenAtUtc <= cutoff : s.CreatedAtUtc <= cutoff)
             : db.UserSessions.Where(s => s.CreatedAtUtc <= cutoff);
     }
 

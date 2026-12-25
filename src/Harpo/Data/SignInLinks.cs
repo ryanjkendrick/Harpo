@@ -49,6 +49,11 @@ public class SignInLinkState : IReplicatedRow
     public string Settled { get; set; } = "";
     public string DecidedBy { get; set; } = "";
     public DateTime DecidedAtUtc { get; set; }
+    /// <summary>
+    /// Whether the person was found to be the one with the username in Active Directory: they gave its
+    /// password, or a site admin was shown who has the name there. A site with a directory takes no link without.
+    /// </summary>
+    public bool InDirectory { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

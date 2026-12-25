@@ -88,6 +88,18 @@ else if (signInMethods is { Directory: true, LocalAccounts: true })
     builder.Services.AddSingleton<LocalAuthenticator>();
     builder.Services.AddSingleton<LdapAuthenticator>();
     AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
+    if (signInMethods.ProofOnly)
+    {
+        builder.Services.AddSingleton<IAuthenticator>(sp => sp.GetRequiredService<LocalAuthenticator>()); // the last one counts
+    }
+}
+else if (signInMethods.Directory)
+{
+    AddSignInMethod<LdapAuthenticator>();
+    if (signInMethods.ProofOnly)
+    {
+        builder.Services.AddSingleton<IAuthenticator, NoPasswords>();
+    }
 }
 else if (signInMethods is { Provider: true, LocalAccounts: true })
 {
@@ -101,13 +113,9 @@ else if (signInMethods.LocalAccounts)
 {
     AddSignInMethod<LocalAuthenticator>();
 }
-else if (signInMethods.Provider)
-{
-    AddSignInMethod<NoPasswords>();
-}
 else
 {
-    AddSignInMethod<LdapAuthenticator>();
+    AddSignInMethod<NoPasswords>(); // everybody comes from the provider
 }
 
 // One instance does all three jobs: checking passwords, re-checking people who
@@ -115,6 +123,7 @@ else
 void AddSignInMethod<T>() where T : class, IAuthenticator, IAccountStatus, IDirectory
 {
     builder.Services.AddSingleton<T>();
+    builder.Services.AddSingleton(sp => new OldPasswords(sp.GetRequiredService<T>()));
     builder.Services.AddSingleton<IAuthenticator>(sp => sp.GetRequiredService<T>());
     builder.Services.AddSingleton<IAccountStatus>(sp => sp.GetRequiredService<T>());
     builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<T>());
@@ -164,7 +173,7 @@ builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDef
         options.ExpireTimeSpan = sessions.Lifetime;
         options.SlidingExpiration = sessions.SlidingExpiration;
     });
-var provider = OidcOptions.Read(builder.Configuration);
+var provider = OidcOptions.Read(builder.Configuration, signInMethods.ProviderWithDirectory);
 if (signInMethods.Provider)
 {
     if (provider.Problems() is { Count: > 0 } problems)
@@ -205,7 +214,7 @@ var app = builder.Build();
 
 // Fail fast on bad configuration (missing master key, missing LDAP server, ...).
 _ = app.Services.GetRequiredService<CryptoService>();
-_ = app.Services.GetRequiredService<IAuthenticator>();
+_ = app.Services.GetRequiredService<OldPasswords>(); // whatever checks passwords, also if the sign-in page does not use it
 if (devAuth)
 {
     app.Logger.LogWarning(

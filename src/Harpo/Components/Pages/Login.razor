@@ -38,7 +38,7 @@
     }
     @if (Methods is { Provider: true, Passwords: true })
     {
-        <p class="login-or">or with an account made in Harpo</p>
+        <p class="login-or">@(Methods.DirectoryPasswords ? "or with a password" : "or with an account made in Harpo")</p>
     }
     @if (Methods.Passwords)
     {
@@ -50,7 +50,7 @@
         <label class="field">
             <span class="field-label">Username</span>
             <InputText @bind-Value="Model!.Username" autocomplete="username" autofocus="@(!Methods.Provider)" required
-                       placeholder="@(Methods.Directory || Methods.Development ? "AD account, e.g. jsmith" : "e.g. jsmith")" />
+                       placeholder="@(Methods.DirectoryPasswords || Methods.Development ? "AD account, e.g. jsmith" : "e.g. jsmith")" />
         </label>
         <label class="field">
             <span class="field-label">Password</span>
@@ -58,7 +58,7 @@
         </label>
         <button type="submit" class="btn @(Methods.Provider ? "btn-ghost" : "btn-primary") btn-block">Sign in</button>
         <p class="login-hint">
-            @(Methods.OnlyLocalAccounts || Methods.Provider ? "Forgotten your password? Ask a site administrator for a link to choose another."
+            @(!Methods.DirectoryPasswords && !Methods.Development ? "Forgotten your password? Ask a site administrator for a link to choose another."
                 : Methods.LocalAccounts ? "Sign in with your Active Directory account, or with one made in Harpo."
                 : "Sign in with your Active Directory account.")
         </p>
@@ -119,6 +119,8 @@
         ProviderProblem.NameInUse => "This is your first time here with single sign-on, and somebody in Harpo already has your username. Ask a site administrator.",
         ProviderProblem.Clash => ProviderSignInService.ClashText,
         ProviderProblem.OlderSite => ProviderSignInService.OlderSiteText,
+        ProviderProblem.NotInDirectory => "Your Active Directory account is disabled, or has another name now. Ask a site administrator.",
+        ProviderProblem.DirectoryUnreachable => "Active Directory cannot be reached at the moment. Try again later.",
         ProviderProblem.Expired => "That sign-in took too long, or was finished already. Sign in again.",
         ProviderProblem.Unreachable => $"{Capital(Provider.DisplayName)} cannot be reached at the moment. Try again later.",
         ProviderProblem.Failed => "Signing in did not work. Try again. If it goes on, the server log has the details.",

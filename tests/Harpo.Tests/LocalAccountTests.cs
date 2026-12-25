@@ -65,6 +65,9 @@ public sealed class LocalSite : IDisposable
     public SignInService SignIn { get; }
     public SecondFactorService Codes { get; }
     public SignInAudit SignInAudit { get; }
+    public IAccountStatus Status { get; }
+    public IDirectory Lookups { get; }
+    public OldPasswords OldPasswords { get; }
     public string RecoverAdmin { get; set; } = "";
 
     private readonly string? _path;
@@ -77,12 +80,12 @@ public sealed class LocalSite : IDisposable
     /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
         bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, bool lockout = true,
-        bool provider = false, IProviderSessions? asks = null, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool provider = false, IProviderSessions? asks = null, bool proofOnly = false, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
         Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
         _asks = asks;
-        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts, Provider: provider);
+        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts, Provider: provider, ProofOnly: proofOnly);
         Passwords = new LocalPasswords(Site.Crypto, Options.Create(new LocalPasswordOptions()));
         var local = new LocalAuthenticator(Site.Db, Passwords);
         var combined = directory is null ? null : new DirectoryAndLocalAuthenticator<FakeDirectory>(local, directory);
@@ -98,7 +101,8 @@ public sealed class LocalSite : IDisposable
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, SignInAudit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
-        SignIn = new SignInService(authenticator, Throttle, Sessions, SignInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
+        (Status, Lookups, OldPasswords) = ((IAccountStatus)authenticator, (IDirectory)authenticator, new OldPasswords(authenticator));
+        SignIn = new SignInService(proofOnly ? localAccounts ? local : new NoPasswords() : authenticator, Throttle, Sessions, SignInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }
 
     /// <summary>The sessions of this site as seen after a restart with other settings.</summary>

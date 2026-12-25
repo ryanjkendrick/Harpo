@@ -22,7 +22,7 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": [
         "https://hq.harpo.test:*",
-        "https://branch.harpo.test:*"
+        "https://branch.harpo.test:*", "https://office.harpo.test:*"
       ],
       "protocolMappers": [
         {

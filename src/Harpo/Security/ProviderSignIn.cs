@@ -70,7 +70,7 @@ public static class ProviderSignIn
             OnRedirectToIdentityProvider = async context =>
             {
                 context.ProtocolMessage.RedirectUri = provider.PublicUrl + OidcOptions.CallbackPath;
-                if (provider.Scopes.Length == 0
+                if (provider.Scopes.Length == 0 && !provider.WithDirectory
                     && NeedsOfflineAccess(await context.Options.ConfigurationManager!.GetConfigurationAsync(context.HttpContext.RequestAborted)))
                 {
                     context.ProtocolMessage.Scope += " offline_access";
@@ -190,12 +190,25 @@ public sealed class ProviderStartupCheck(
             provider.Authority, provider.PublicUrl + OidcOptions.CallbackPath);
         string[] admins =
         [
-            .. provider.AdminClaim.Length > 0 ? new[] { $"those whose claim '{provider.AdminClaim}' has '{provider.AdminValue}'" } : [],
+            .. provider.AdminClaim.Length > 0 && !provider.WithDirectory ? new[] { $"those whose claim '{provider.AdminClaim}' has '{provider.AdminValue}'" } : [],
             .. provider.AdminList.Count > 0 ? new[] { string.Join(", ", provider.AdminList) } : [],
         ];
+        if (provider.WithDirectory)
+        {
+            logger.LogInformation("Active Directory says who they are, who is disabled and who is a site administrator. Everybody gives their Active Directory password once");
+            if (provider.Unused.Count > 0)
+            {
+                logger.LogWarning("Active Directory says who people are and who is a site administrator, so these settings do nothing: {Settings}", string.Join(", ", provider.Unused));
+            }
+            if (methods.DirectoryPasswords)
+            {
+                logger.LogWarning(
+                    "An Active Directory password alone still opens Harpo for everybody who has not signed in through the provider yet. Set Auth:Ldap:PasswordSignIn to false to end that.");
+            }
+        }
         logger.LogInformation("{Who} may sign in. Site administrators: {Admins}",
             provider.RequiredClaim.Length > 0 ? $"Those whose claim '{provider.RequiredClaim}' has '{provider.RequiredValue}'" : "Everybody the provider lets through to Harpo",
-            admins.Length > 0 ? string.Join("; ", admins) : "none from the provider");
+            provider.WithDirectory ? "as Active Directory says" : admins.Length > 0 ? string.Join("; ", admins) : "none from the provider");
         if (!provider.CanHaveAdmins && !methods.LocalAccounts)
         {
             logger.LogWarning("Nobody can be a site administrator. Set Auth:Oidc:AdminClaim and Auth:Oidc:AdminValue, or Auth:Oidc:AdminUsers.");
