@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225015902_AddDirectoryIdsOfLinks";
+    public override string LastMigrationId => "20261225050740_AddLinkedAccounts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -523,6 +523,50 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("LinkNotices");
             });
 
+        modelBuilder.Entity("Harpo.Data.LinkedAccount", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DirectoryId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("FoundAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<Guid>("LinkId")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LinkId");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("LinkedAccounts");
+            });
+
         modelBuilder.Entity("Harpo.Data.PasswordEntry", b =>
             {
                 b.Property<Guid>("Id")
@@ -824,10 +868,6 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("DirectoryIds")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
 
@@ -841,8 +881,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("PastDirectoryIds")
-                    .IsRequired()
+                b.Property<DateTime?>("RemovedAtUtc")
                     .HasColumnType("TEXT");
 
                 b.Property<string>("Settled")
@@ -977,6 +1016,10 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT");
 
                 b.Property<string>("CredentialStamp")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DirectoryId")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

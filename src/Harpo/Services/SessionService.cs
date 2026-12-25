@@ -45,8 +45,8 @@ public sealed record EndedSessions(string Username, string Reason, int Count, Da
     public const string CodesTurnedOn = "one-time codes were turned on meanwhile";
     /// <summary>The same with someone from an OpenID Connect provider at another site, and a password here.</summary>
     public const string NameLinked = "username belongs to someone who uses single sign-on";
-    /// <summary>Someone from the directory whose username was another account's there, of somebody who used single sign-on.</summary>
-    public const string NameReused = "username was another account's in the directory";
+    /// <summary>Someone with a directory password whose username is or was another account's there.</summary>
+    public const string NameReused = "username is or was another account's in the directory";
     /// <summary>A site admin took the username away from someone from a provider.</summary>
     public const string LinkRemoved = "single sign-on link removed";
     /// <summary>Someone from a provider whose username may be somebody else's: a site admin has to settle it.</summary>
@@ -183,6 +183,7 @@ public sealed class SessionService
             IsSiteAdmin = result.IsSiteAdmin,
             CredentialStamp = result.CredentialStamp,
             LinkId = result.LinkId,
+            DirectoryId = result.DirectoryId,
             EncryptedRefreshToken = result.EncryptedRefreshToken,
             CreatedAtUtc = now,
             LastSeenAtUtc = now,
@@ -190,7 +191,7 @@ public sealed class SessionService
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         using var gate = await db.BeginExclusiveWriteAsync(ct);
-        if (await WhyRefusedAsync(db, session, result.DirectoryId, ct) is { } reason)
+        if ((await OutdatedReasonsAsync(db, [session], ct))[0] is { } reason)
         {
             throw new SessionRefusedException(reason);
         }
@@ -209,15 +210,11 @@ public sealed class SessionService
         var session = new UserSession
         {
             Username = result.Username.ToLowerInvariant(), IsSiteAdmin = result.IsSiteAdmin, CredentialStamp = result.CredentialStamp,
-            LinkId = result.LinkId,
+            LinkId = result.LinkId, DirectoryId = result.DirectoryId,
         };
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await WhyRefusedAsync(db, session, result.DirectoryId, ct);
+        return (await OutdatedReasonsAsync(db, [session], ct))[0];
     }
-
-    private async Task<string?> WhyRefusedAsync(HarpoDbContext db, UserSession session, string directoryId, CancellationToken ct) =>
-        (await OutdatedReasonsAsync(db, [session], ct))[0]
-            ?? (IsByDirectoryPassword(session) && await SignInLinkService.WasAnotherAccountsAsync(db, session.Username, directoryId, null, ct) ? EndedSessions.NameReused : null);
 
     private bool IsByDirectoryPassword(UserSession session) => _methods.Directory && session is { LinkId: null, CredentialStamp: "" };
 
@@ -230,11 +227,14 @@ public sealed class SessionService
         var names = sessions.Select(s => s.Username).Distinct().ToList();
         var accounts = (await LocalAuthenticator.LoadAsync(db, names, ct)).ToLookup(a => a.Account.Username);
         var linked = (await db.LiveSignInLinks.Where(l => names.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct)).ToHashSet();
+        var holders = await SignInLinkService.HoldersAsync(db, sessions.Where(IsByDirectoryPassword).Select(s => s.Username).Distinct().ToList(), ct);
         var links = _methods.Provider ? await SignInLinkService.StatesAsync(db, sessions.Select(s => s.LinkId).OfType<Guid>(), _methods.Directory, ct) : [];
         return sessions.Select(s => s.LinkId is { } link
             ? !_methods.Provider ? EndedSessions.MethodOff
                 : LinkReason(links[link]) ?? (s.CredentialStamp != (_provider?.SettingsStamp ?? "") ? EndedSessions.SettingsChanged : null)
-            : OutdatedReason(s, accounts[s.Username].FirstOrDefault(), linked.Contains(s.Username))).ToList();
+            : OutdatedReason(s, accounts[s.Username].FirstOrDefault(), linked.Contains(s.Username))
+                // Known here, so that it also ends where the directory cannot be asked without a password.
+                ?? (IsByDirectoryPassword(s) && holders[s.Username].Any(h => !h.Accounts.Contains(s.DirectoryId)) ? EndedSessions.NameReused : null)).ToList();
     }
 
     private static string? LinkReason(LinkState link) => link switch
@@ -534,8 +534,17 @@ public sealed class SessionService
                 case DirectoryAccountStatus.Active:
                     // Somebody else may have been given the username: not whom the link was made for.
                     var linkIds = _methods.Directory ? account.Select(s => s.LinkId).OfType<Guid>().Distinct().ToList() : [];
-                    var theirs = linkIds.Count > 0 ? await SignInLinkService.DirectoryIdsAsync(db, linkIds, ct) : [];
-                    var others = linkIds.Where(l => !SignInLinkService.IsAmong(theirs.GetValueOrDefault(l, ""), result.DirectoryId)).ToList();
+                    if (linkIds.Count > 0 && result.DirectoryId.Length == 0)
+                    {
+                        // Who has the name now is not known, which is as good as no answer. Passwords do not depend on it.
+                        _logger.LogError("Harpo cannot read objectGUID of {User} in Active Directory, so it cannot tell whether that is still the account of the person who is signed in. Give Auth:Ldap:ServiceUser the right to read it.", account.Key);
+                        var linkedIds = account.Where(s => s.LinkId is not null).Select(s => s.Id).ToList();
+                        ended += await EndPastGraceAsync(db, account.Key, linkedIds, now, ct);
+                        ids = ids.Except(linkedIds).ToList();
+                        linkIds = [];
+                    }
+                    var theirs = linkIds.Count > 0 ? await SignInLinkService.AccountsOfAsync(db, linkIds, ct) : null;
+                    var others = linkIds.Where(l => !theirs![l].Contains(result.DirectoryId)).ToList();
                     if (others.Count > 0)
                     {
                         var endedByLink = await DeleteAsync(db.UserSessions.Where(s => s.Username == account.Key && s.LinkId != null && others.Contains(s.LinkId.Value)), ct);
@@ -543,14 +552,15 @@ public sealed class SessionService
                         NoteEnded(account.Key, EndedSessions.LinkUnproven, endedByLink);
                         _logger.LogWarning("The account that has the username {User} in the directory now is not the one linked: ended {Count} session(s)", account.Key, endedByLink);
                     }
-                    var byPassword = account.Where(IsByDirectoryPassword).Select(s => s.Id).ToList();
-                    if (byPassword.Count > 0 && await SignInLinkService.WasAnotherAccountsAsync(db, account.Key, result.DirectoryId, null, ct))
+                    // The same with a password. Those of the one who has the name now stay.
+                    var byPassword = account.Where(s => IsByDirectoryPassword(s) && s.DirectoryId.Length > 0 && result.DirectoryId.Length > 0 && s.DirectoryId != result.DirectoryId)
+                        .Select(s => s.Id).ToList();
+                    if (byPassword.Count > 0)
                     {
-                        // They signed in before this site had heard of the one who had the name.
                         var endedByName = await DeleteAsync(db.UserSessions.Where(s => byPassword.Contains(s.Id)), ct);
                         ended += endedByName;
                         NoteEnded(account.Key, EndedSessions.NameReused, endedByName);
-                        _logger.LogWarning("The username {User} was another account's in the directory: ended {Count} session(s)", account.Key, endedByName);
+                        _logger.LogWarning("The username {User} is another account's in the directory now: ended {Count} session(s)", account.Key, endedByName);
                     }
                     var roleChanged = account.Where(s => s.IsSiteAdmin != result.IsSiteAdmin).Select(s => s.Id).ToList();
                     if (roleChanged.Count > 0)
@@ -576,21 +586,24 @@ public sealed class SessionService
                 case DirectoryAccountStatus.Unavailable:
                     // Left due, so every sweep retries. Past the grace period the
                     // session ends (IsExpired says the same to every check meanwhile).
-                    var graceEnd = now - RevalidateInterval - Grace;
-                    var expired = await DeleteAsync(
-                        db.UserSessions.Where(s => ids.Contains(s.Id) && s.LastValidatedAtUtc <= graceEnd), ct);
-                    if (expired > 0)
-                    {
-                        NoteEnded(account.Key, EndedSessions.Unreachable, expired);
-                        _logger.LogWarning(
-                            "Directory unreachable for longer than the grace period: ended {Count} session(s) of {User}",
-                            expired, account.Key);
-                    }
-                    ended += expired;
+                    ended += await EndPastGraceAsync(db, account.Key, ids, now, ct);
                     break;
             }
         }
         return ended;
+    }
+
+    private async Task<int> EndPastGraceAsync(HarpoDbContext db, string username, List<string> ids, DateTime now, CancellationToken ct)
+    {
+        var graceEnd = now - RevalidateInterval - Grace;
+        var expired = await DeleteAsync(db.UserSessions.Where(s => ids.Contains(s.Id) && s.LastValidatedAtUtc <= graceEnd), ct);
+        if (expired > 0)
+        {
+            NoteEnded(username, EndedSessions.Unreachable, expired);
+            _logger.LogWarning(
+                "No answer from the directory for longer than the grace period: ended {Count} session(s) of {User}", expired, username);
+        }
+        return expired;
     }
 
     /// <summary>

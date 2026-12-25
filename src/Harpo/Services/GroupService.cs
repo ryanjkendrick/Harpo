@@ -285,10 +285,19 @@ public class GroupService
     private static VaultValidationException Ambiguous(string username) => new(
         $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");
 
-    private async Task<bool> IsAccountOfAsync(Guid linkId, string directoryId, CancellationToken ct)
+    /// <summary>
+    /// Whether the account found in the directory is another one than the person's with the username here, or
+    /// than whoever had it before: what is under the name is not for that account, unless a site admin says so.
+    /// </summary>
+    private async Task<bool> IsAnotherAsync(HarpoDbContext db, LinkedPerson? person, DirectoryAccount found, CancellationToken ct)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return SignInLinkService.IsAmong((await SignInLinkService.DirectoryIdsAsync(db, [linkId], ct)).GetValueOrDefault(linkId, ""), directoryId);
+        if (person is null)
+        {
+            return !await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == found.Username, ct) // or it was found in Harpo
+                && await SignInLinkService.WasAnotherAccountsAsync(db, found.Username, found.Id, null, ct);
+        }
+        var theirs = (await SignInLinkService.AccountsOfAsync(db, [person.LinkId], ct))[person.LinkId].ToList();
+        return !theirs.Contains(found.Id) && (_withDirectory || (theirs.Count > 0 && found.Id.Length > 0)); // without a provider, only if it is known who they are
     }
 
     /// <summary>
@@ -327,9 +336,11 @@ public class GroupService
         var lookup = await _directory.LookupAccountAsync(username, ct);
         username = lookup.Account?.Username ?? username; // a directory may take one letter for another
         LinkedPerson? person;
+        bool isAnother;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             person = await SignInLinkService.FindAsync(db, username, _withDirectory, ct);
+            isAnother = lookup.Status == DirectoryLookupStatus.Found && await IsAnotherAsync(db, person, lookup.Account!, ct);
         }
         bool verified;
         switch (lookup.Status)
@@ -356,9 +367,11 @@ public class GroupService
                             throw new VaultValidationException($"There is no account named '{username}' in Active Directory any more.");
                         case DirectoryLookupStatus.Ambiguous:
                             throw Ambiguous(username);
-                        case DirectoryLookupStatus.Found when !await IsAccountOfAsync(person.LinkId, lookup.Account!.Id, ct):
-                            throw new VaultValidationException($"In Active Directory, '{username}' is {lookup.Account!.DisplayName} now, but in Harpo the name still belongs to {person.DisplayName}. A site administrator has to settle that first.");
                     }
+                }
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' is {lookup.Account!.DisplayName} now, but in Harpo the name still belongs to {person.DisplayName}. A site administrator has to settle that first.");
                 }
                 displayName = person.DisplayName;
                 verified = !_withDirectory || lookup.Status == DirectoryLookupStatus.Found; // or somebody else may have the name by now
@@ -368,6 +381,10 @@ public class GroupService
                 if (account.Disabled)
                 {
                     throw new VaultValidationException($"'{account.Username}' is disabled.");
+                }
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' was another account before, and {account.DisplayName} cannot use the name in Harpo yet. A site administrator has to link them to it or free it first.");
                 }
                 displayName = account.DisplayName;
                 verified = true;

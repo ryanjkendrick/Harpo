@@ -237,6 +237,11 @@ public class UserSession
     /// </summary>
     public Guid? LinkId { get; set; }
     /// <summary>
+    /// For someone from the directory, which account there they signed in as, as somebody else may get the
+    /// username; empty in sessions from before 0.11.
+    /// </summary>
+    public string DirectoryId { get; set; } = "";
+    /// <summary>
     /// What asks the provider whether they may stay, encrypted; empty if it sent none. Then nobody
     /// can be asked, and the session ends a fixed time after signing in.
     /// </summary>

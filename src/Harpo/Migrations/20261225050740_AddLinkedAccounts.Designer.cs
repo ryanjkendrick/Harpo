@@ -11,8 +11,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261225015902_AddDirectoryIdsOfLinks")]
-partial class AddDirectoryIdsOfLinks
+[Migration("20261225050740_AddLinkedAccounts")]
+partial class AddLinkedAccounts
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -521,6 +521,50 @@ partial class AddDirectoryIdsOfLinks
                 b.ToTable("LinkNotices");
             });
 
+        modelBuilder.Entity("Harpo.Data.LinkedAccount", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DirectoryId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("FoundAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<Guid>("LinkId")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LinkId");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("LinkedAccounts");
+            });
+
         modelBuilder.Entity("Harpo.Data.PasswordEntry", b =>
             {
                 b.Property<Guid>("Id")
@@ -822,10 +866,6 @@ partial class AddDirectoryIdsOfLinks
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("DirectoryIds")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
 
@@ -839,8 +879,7 @@ partial class AddDirectoryIdsOfLinks
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<string>("PastDirectoryIds")
-                    .IsRequired()
+                b.Property<DateTime?>("RemovedAtUtc")
                     .HasColumnType("TEXT");
 
                 b.Property<string>("Settled")
@@ -975,6 +1014,10 @@ partial class AddDirectoryIdsOfLinks
                     .HasColumnType("TEXT");
 
                 b.Property<string>("CredentialStamp")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DirectoryId")
                     .IsRequired()
                     .HasColumnType("TEXT");
 

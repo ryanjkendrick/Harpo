@@ -173,12 +173,14 @@ is only another way in.
   If the account that has the name now is another one, the person is asked again, and doesn't get its rights: `jsmith` may have
   gone to a new colleague. Who had the name before keeps it in Harpo until a site admin links them to their new one.
   A link can have several accounts: sites with different directories each ask, and an account that was deleted and
-  made again is confirmed with its password. If two sites ask before they have synced, one of them asks once more.
-- **What is under a name stays with the account that had it**, also after the link is moved or removed. The row of the removed link keeps the ids, apart
-  from those that count for signing in. Another account gets the name, by password or through the provider, only
+  made again is confirmed with its password. Each time is a row of its own (`LinkedAccounts`), so nothing another site does before it has heard
+  of it can undo it.
+- **What is under a name stays with the account that had it**, also after the link is moved or removed, if AD was asked who the person is before that. The rows stay, but
+  only those from after the last removal count for signing in. Another account gets the name, by password or through the provider, only
   once a site admin links it, and is shown whose the name was and what comes with it, or frees the name (*Free the username…*). The second is for
-  sites without a provider, where nobody can be linked. Both are audited. A session opened with a password before the site heard of
-  this ends when AD is next asked.
+  sites without a provider, where nobody can be linked. It is for everybody who had the name, and removes its one-time codes, which are on the phone of
+  one of them. Both are audited. A session remembers the account it was opened as, so one opened with a password before the site heard of
+  this ends within half a minute after it does, without asking AD. If AD says that another account has the name now, sessions of the earlier one end, too.
 - **AD is asked at every sign-in** through the provider whether the account is there, enabled and not past its end date,
   whether it is the same one, and whether it is a site admin, and every 15 minutes after that. If it can't be asked, nobody gets in.
 - **Adding to a group** goes by AD too: a name that AD doesn't know, or that is another account there than the linked one, is refused,
@@ -187,6 +189,7 @@ is only another way in.
 - One-time codes that somebody from AD set up in Harpo are asked for once more, with the password, and kept:
   if the link is ever removed, the password needs them again.
 - After a link is removed, at whichever site, the person can prove their name again at a site with AD, with the account they had, which gives it back to them at all sites.
+  If somebody else had the name before them, as another account, only a site admin can: Harpo doesn't choose between the two.
   To keep somebody out, disable them in AD.
 - It needs the AD service account (`Auth__Ldap__ServiceUser`), because without a password
   Harpo can't ask AD anything otherwise.
@@ -271,12 +274,13 @@ usernames freed, and refused first sign-ins. A sign-in says that it came through
 | Table | Holds | Replicates |
 | --- | --- | --- |
 | `SignInLinks` | Provider, permanent id, username, when it was made. Never changes | Yes |
-| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed. Also which accounts in AD are the person's, or were before it was removed | Yes |
+| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed, and when it last was | Yes |
+| `LinkedAccounts` | Which account in AD was found to be the person's with a link, and when. One row each time; deleted when the name is freed | Yes |
 | `SignInProfiles` | The display name from the provider, and the last sign-in to within a day | Yes |
 | `LinkNotices` | One row for each time a site admin linked someone to an existing name | Yes |
 | `RefusedSignIns` | For the list above | No |
 | `GroupMembers` (existing) | New: which link a checked membership was meant for | Yes |
-| `UserSessions` (existing) | New: the way in, and the encrypted refresh token | No |
+| `UserSessions` (existing) | New: the way in, the account in AD, and the encrypted refresh token | No |
 
 The refresh token joins master key rotation.
 
@@ -304,8 +308,10 @@ The refresh token joins master key rotation.
   expired, gets in, as the provider has checked the person in its own way.
 - Somebody has one username in Harpo. If theirs differs between the directories of two sites, they can use only one of the sites.
   With passwords alone they were two people to Harpo, and could use both.
-- Harpo knows which account in AD somebody has only once they are linked. If a username goes to somebody else before that, they get what is under it, as
-  without a provider.
+- Harpo knows which account in AD somebody has only once a site with AD has confirmed it, or an admin has linked them there. If a username goes to somebody else before that, they get what is under it, as
+  without a provider. The same goes for a name that was freed, until the next person is linked.
+- If AD is rebuilt, every account has a new id. Whoever is linked confirms theirs once more. If the links had been removed by then, each name
+  has to be freed, which takes a site admin who was never linked or has an account kept in Harpo.
 - A site whose provider is taken out again refuses the passwords of linked people until their links are removed. It says so in the log.
 - `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
   at the site where that is done, not at others.

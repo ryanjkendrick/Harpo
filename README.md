@@ -324,15 +324,21 @@ account (`Auth__Ldap__ServiceUser`).
   new name. What they stored stays with the old one, as it does without a provider. Harpo remembers the account
   itself (its `objectGUID`). If the old name goes to somebody else, they don't get what is stored under it until a
   site admin links them or chooses *Free the username…* in the list of people. The same goes for the username of somebody
-  who has left, also after you remove their link, and for an account that was deleted and made again after that. Harpo can only
-  tell for people who were linked: if somebody is renamed before their first sign-in through the provider, whoever gets the
+  who has left, also after you remove their link, and for an account that was deleted and made again after that. Freeing a
+  username also removes the one-time codes set up under it. Harpo can only tell for people who have confirmed their name at a site with Active
+  Directory, or were linked there by a site admin: if somebody is renamed before their first sign-in through the provider, whoever gets the
   old name gets their vault and groups, as at a site without a provider. Remove them from their groups first.
 - **Going back to passwords alone:** first set `Auth__Ldap__PasswordSignIn` back to `true` or leave it out, as Harpo doesn't start with
   `false` and no provider. Then remove everybody's link under *Administration → Single sign-on*, with your own last by another
-  site admin, or keep a site admin with an account kept in Harpo. If your sites have different directories, also choose *Free the
-  username…* for each. Only then take the `Auth__Oidc__*` settings out. A linked
+  site admin, or keep a site admin with an account kept in Harpo. Also choose *Free the
+  username…* for every name that more than one person has had, and for everybody if your sites have different directories, or their
+  passwords stay refused. Only then take the `Auth__Oidc__*` settings out. A linked
   person's password is refused also without them, and the log says at the start how many that shuts out. Putting
   the settings back undoes it.
+- **If you rebuild Active Directory** or move to a new domain, every account gets a new `objectGUID`. People who are linked are asked for
+  their password once more. If you have gone back to passwords alone by then, the passwords of everybody who was linked are refused, those
+  of site admins too, until you free their usernames: so free them all before the change. If it has happened already, sign in as a
+  site admin with an account kept in Harpo, or put somebody who was never linked into `Auth__Ldap__AdminGroup`, and free them.
 - **If the provider or Active Directory is down**, nobody gets in through the provider. An account kept in Harpo
   (`Auth__LocalAccounts=true`), with one-time codes switched on, is the way around it. Such an account stays
   as it is: only names from Active Directory can be linked here.

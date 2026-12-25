@@ -192,23 +192,26 @@
                 {
                     <text>
                         <span class="mono">@link.Username</span> was <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider).
-                        Whoever has that username in Active Directory now gets it here, at every site, even if that is another person.
+                        Whoever has that username in Active Directory gets it here, at every site, even if that is another person, and also if it goes to
+                        somebody else there later, before they are linked. One-time codes set up under it are removed.
                     </text>
                 }
                 else if (Methods is { Directory: true, Provider: false })
                 {
                     <text>
-                        <strong>@link.DisplayName</strong> no longer gets in with single sign-on, at any site, and signs in as
-                        <span class="mono">@link.Username</span> with their Active Directory password again. At a site that has single sign-on, they are asked for it
-                        there, and are linked again.
+                        <strong>@link.DisplayName</strong> no longer gets in with single sign-on, at any site.
+                        @(link.WasAnothers
+                            ? "Somebody else had the username before, as another account in Active Directory, so the password of neither opens Harpo until you free it."
+                            : "Here they sign in with their Active Directory password again.")
+                        At a site with both Active Directory and single sign-on, @(link.WasAnothers ? "you have to say that the name is theirs" : "they are asked for that password, and are linked again").
                     </text>
                 }
                 else
                 {
                     <text>
                         <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until
-                        @(Methods.ProviderWithDirectory ? "they give the Active Directory password of that name, or you" : "you") say that the name is theirs.
-                        @(Methods.Directory ? "" : "At a site that uses Active Directory, giving the password of that name there is enough.")
+                        @(Methods.ProviderWithDirectory && !link.WasAnothers ? "they give the Active Directory password of that name, or you" : "you") say that the name is theirs.
+                        @(Methods.Directory || link.WasAnothers ? "" : "At a site that uses Active Directory, giving the password of that name there is enough.")
                         This is for a link that was a mistake. For someone who has left, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "where they sign in").
                     </text>
                 }
@@ -226,7 +229,8 @@
                         <text>
                             The username has @_goes.
                             @(_change == Change.Free ? "All of that goes with it."
-                                : link.HoldsName ? "That stays with it, for the Active Directory account that this person has. Another one that gets the username does not get in until you free it."
+                                : link.WasAnothers ? "That stays with it. No Active Directory account gets it until you link somebody to the username or free it."
+                                : link.HoldsName ? "That stays with it, for the Active Directory account that this person has. Another one that gets the username does not get in until you link them or free it."
                                 : "That stays with it: whoever has the same username at a site that uses Active Directory, or gets an account with it, gets that too.")
                         </text>
                     }
@@ -381,7 +385,7 @@
         {
             try
             {
-                _goes = await Links.WhatGoesWithAsync(User, link.Username);
+                _goes = await Links.WhatGoesWithAsync(User, link.Username, codes: change != Change.Free);
             }
             catch (VaultAccessDeniedException ex)
             {

@@ -48,11 +48,14 @@ public class ProviderWithDirectoryTests
     private static async Task<UserContext> LinkedAsync(ProviderSite site, Someone person, string username = "bob") =>
         UserContext.FromPrincipal((await ProveAsync(site, await AskedAsync(site, person), username)).Principal!);
 
-    private static async Task<SignInLinkState?> StateAsync(TestSite site, string username)
+    /// <summary>The accounts of the directory that are kept under a username, whoever has it.</summary>
+    private static async Task<List<string>> HoldersAsync(TestSite site, string username)
     {
         await using var db = site.Db.CreateDbContext();
-        return await db.SignInLinkStates.AsNoTracking().SingleOrDefaultAsync(s => db.SignInLinks.Any(l => l.Id == s.Id && l.Username == username));
+        return await db.LinkedAccounts.Where(a => !a.IsDeleted && a.Username == username).OrderBy(a => a.FoundAtUtc).Select(a => a.DirectoryId).ToListAsync();
     }
+
+    private string IdInDirectory(string username) => _ad.Users.DevUsers.Single(u => u.Username == username).Id;
 
     private static async Task<Guid> LinkIdAsync(ProviderSite site, string username) => (await site.Links.GetLinksAsync(Root)).Single(l => l.Username == username).Id;
 
@@ -137,7 +140,7 @@ public class ProviderWithDirectoryTests
 
         Assert.Equal(("bob", false), (bob.Username, bob.IsSiteAdmin)); // a site admin only by what the provider says
         Assert.Equal(vault.Id, (await site.Local.Groups.EnsurePersonalVaultAsync(bob)).Id);
-        Assert.Equal(_ad.Users.DevUsers.Single(u => u.Username == "bob").Id, (await StateAsync(site.Local.Site, "bob"))!.DirectoryIds);
+        Assert.Equal([IdInDirectory("bob")], await HoldersAsync(site.Local.Site, "bob"));
         Assert.Empty(await site.Links.GetRefusedAsync(Root));
         Assert.Contains("with their Active Directory password", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkMake)).Detail);
         Assert.False(await site.Local.IsLiveAsync(before));
@@ -452,7 +455,7 @@ public class ProviderWithDirectoryTests
         var id = await AskedAsync(site, Bob());
         Assert.NotNull((await ProveAsync(site, id, "bob", "new")).Principal);
 
-        Assert.Equal(2, (await StateAsync(site.Local.Site, "bob"))!.DirectoryIds.Split(' ').Length);
+        Assert.Equal(2, (await HoldersAsync(site.Local.Site, "bob")).Count);
         site.NewBrowser();
         Assert.Equal("/groups", await site.SignInAsync(Bob()));
     }
@@ -703,8 +706,7 @@ public class ProviderWithDirectoryTests
 
         await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
 
-        var state = (await StateAsync(site.Local.Site, "bob"))!;
-        Assert.Equal(("", _ad.Users.DevUsers.Single(u => u.Username == "bob").Id), (state.DirectoryIds, state.PastDirectoryIds));
+        Assert.Equal([IdInDirectory("bob")], await HoldersAsync(site.Local.Site, "bob"));
         Assert.Empty(await site.SessionsAsync());
         Assert.NotNull(await site.Local.TrySignInAsync("bob", "bob")); // it is still the same account
         Assert.NotNull((await ProveAsync(site, await AskedAsync(site, Bob()))).Principal);
@@ -775,12 +777,7 @@ public class ProviderWithDirectoryTests
     public async Task A_username_two_accounts_have_had_goes_to_neither_by_itself()
     {
         await using var site = await StartAsync();
-        await LinkedAsync(site, Bob());
-        await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
-        RenameAndReuse();
-        await AskedAsync(site, new Someone("8", "robert"));
-        await site.Links.LinkAsync(Root, (await site.Links.GetRefusedAsync(Root)).Single(r => r.Subject == "8").Id, "bob", confirmed: true);
-        await site.Links.RemoveAsync(Root, (await site.Links.GetLinksAsync(Root)).Single(l => l.State != LinkState.Removed).Id);
+        await HadByTwoAsync(site);
 
         Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
         Assert.Contains("Another account had that username before", (await ProveAsync(site, await AskedAsync(site, new Someone("8", "robert")), "bob", "robert")).Problem);
@@ -831,9 +828,9 @@ public class ProviderWithDirectoryTests
         await site.Links.MoveAsync(Root, link, "bob.baker", confirmed: true);
         await branch.Site.PullFromAsync(site.Local.Site, viaJson: true);
 
-        Assert.True(await branch.IsLiveAsync(early)); // who has the name is known when the directory is asked
-        _clock.Advance(Due);
-        await branch.Sessions.RevalidateDueAsync();
+        _ad.Down = true; // as if there were no service account to ask it with
+        await branch.Sessions.EndOutdatedAsync();
+        _ad.Down = false;
         Assert.False(await branch.IsLiveAsync(early));
         Assert.Contains(branch.Sessions.TakeEnded(), e => e is { Username: "bob", Reason: EndedSessions.NameReused, Count: 1 });
         Assert.Null(await branch.TrySignInAsync("bob", "robert"));
@@ -869,6 +866,281 @@ public class ProviderWithDirectoryTests
         await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
         Assert.Null(await site.Local.TrySignInAsync("bob", "bob"));
         Assert.NotNull(await site.Local.TrySignInAsync("ada", "ada")); // whose name was nobody's
+    }
+
+    private SignInLinkService LinksOf(LocalSite site) =>
+        new(site.Site.Db, site.Sessions, site.Site.Audit, site.Tracker, Options.Create(site.Replication), _clock);
+
+    private static async Task<Guid> RefusedIdAsync(ProviderSite site, string subject) => (await site.Links.GetRefusedAsync(Root)).Single(r => r.Subject == subject).Id;
+
+    private static async Task SyncAsync(ProviderSite one, ProviderSite other)
+    {
+        await one.Local.Site.PullFromAsync(other.Local.Site, viaJson: true);
+        await other.Local.Site.PullFromAsync(one.Local.Site, viaJson: true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_link_removed_where_nobody_knows_yet_whose_account_it_is_still_keeps_the_name_for_them(bool moved)
+    {
+        await using var elsewhere = await LinkedElsewhereAsync("bob");
+        await using var site = await StartAsync();
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site, viaJson: true);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await LinkedAsync(site, Bob());
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        var link = await LinkIdAsync(elsewhere, "bob");
+        await (moved ? elsewhere.Links.MoveAsync(Root, link, "bob.baker", confirmed: true) : elsewhere.Links.RemoveAsync(Root, link));
+
+        await SyncAsync(site, elsewhere);
+        RenameAndReuse();
+
+        Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
+        Assert.Contains("Another account had that username before", (await ProveAsync(site, await AskedAsync(site, new Someone("8", "robert")), "bob", "robert")).Problem);
+        Assert.True((await elsewhere.Links.GetLinksAsync(Root)).Single(l => l.Id == link).HoldsName);
+    }
+
+    [Fact]
+    public async Task What_two_sites_with_different_directories_find_before_they_sync_both_counts()
+    {
+        await using var elsewhere = await LinkedElsewhereAsync("bob");
+        await using var site = await StartAsync();
+        await using var branch = await ProviderSite.StartAsync(Settings(), time: _clock, directory: new FakeDirectory());
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+        await branch.Local.Site.PullFromAsync(elsewhere.Local.Site);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await LinkedAsync(site, Bob());
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await LinkedAsync(branch, Bob());
+
+        await SyncAsync(site, branch);
+
+        foreach (var one in (ProviderSite[])[site, branch])
+        {
+            one.NewBrowser();
+            Assert.Equal("/groups", await one.SignInAsync(Bob()));
+        }
+    }
+
+    [Fact]
+    public async Task Freeing_a_username_does_not_undo_a_proof_this_site_has_not_heard_of()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        var link = await LinkIdAsync(site, "bob");
+        await site.Links.RemoveAsync(Root, link);
+        await using var branch = await StartAsync();
+        await branch.Local.Site.PullFromAsync(site.Local.Site);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        var bob = await LinkedAsync(site, Bob());
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await branch.Links.FreeAsync(Root, link);
+
+        await SyncAsync(site, branch);
+        await site.SweepAsync(Due);
+
+        Assert.True(await site.Local.IsLiveAsync(bob));
+        branch.NewBrowser();
+        Assert.Equal("/groups", await branch.SignInAsync(Bob()));
+        await site.Links.RemoveAsync(Root, link);
+        RenameAndReuse();
+        Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
+    }
+
+    [Fact]
+    public async Task Whose_a_username_was_is_kept_however_often_the_link_is_removed_and_given_back()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        var link = await LinkIdAsync(site, "bob");
+        await site.Links.RemoveAsync(Root, link);
+        await using var elsewhere = await ProviderSite.StartAsync(time: _clock);
+        await elsewhere.Local.Site.PullFromAsync(site.Local.Site);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await elsewhere.Links.KeepAsync(Root, link, confirmed: true); // which says nothing of the directory
+        await elsewhere.Links.RemoveAsync(Root, link);
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+
+        Assert.Equal([IdInDirectory("bob")], await HoldersAsync(site.Local.Site, "bob"));
+        RenameAndReuse();
+        Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
+    }
+
+    /// <summary>"bob" was Bob's, then Robert's, and neither has a link any more. Returns Robert's.</summary>
+    private async Task<Guid> HadByTwoAsync(ProviderSite site)
+    {
+        await LinkedAsync(site, Bob());
+        await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
+        RenameAndReuse();
+        await AskedAsync(site, new Someone("8", "robert"));
+        await site.Links.LinkAsync(Root, await RefusedIdAsync(site, "8"), "bob", confirmed: true);
+        var link = (await site.Links.GetLinksAsync(Root)).Single(l => l.State != LinkState.Removed);
+        Assert.True(link.WasAnothers);
+        await site.Links.RemoveAsync(Root, link.Id);
+        return link.Id;
+    }
+
+    [Fact]
+    public async Task Freeing_a_username_frees_it_from_everybody_who_had_it()
+    {
+        await using var site = await StartAsync();
+        var link = await HadByTwoAsync(site);
+        Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
+
+        await site.Links.FreeAsync(Root, link);
+
+        Assert.NotNull(await site.Local.TrySignInAsync("bob", "robert"));
+        Assert.DoesNotContain(await site.Links.GetLinksAsync(Root), l => l.HoldsName || l.WasAnothers);
+        var said = Assert.Single(await site.AuditAsync(AuditActions.SignInLinkFree)).Detail;
+        Assert.Contains("; was 7 at", said);
+        Assert.Contains("; was 8 at", said);
+    }
+
+    [Fact]
+    public async Task Freeing_a_username_removes_the_codes_of_whoever_had_it()
+    {
+        await using var site = await StartAsync();
+        var before = (await site.Local.TrySignInAsync("bob", "bob"))!;
+        var key = site.Local.Codes.BeginSetup(before).Key;
+        string Code() => Totp.Generate(Totp.Parse(key), _clock.GetUtcNow());
+        await site.Local.Codes.ConfirmSetupAsync(before, Code(), "bob", null);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        var id = await AskedAsync(site, Bob());
+        await ProveAsync(site, id);
+        Assert.NotNull((await site.FirstTimes.CodeAsync(id, Code(), Address, default)).Principal);
+        var link = await LinkIdAsync(site, "bob");
+        Assert.Contains("Remove that link first", (await Assert.ThrowsAsync<VaultValidationException>(() => site.Links.FreeAsync(Root, link))).Message);
+        await site.Links.RemoveAsync(Root, link);
+        Assert.True(await site.Local.Codes.HasAsync("bob"));
+        RenameAndReuse();
+
+        await site.Links.FreeAsync(Root, link);
+
+        var robert = (await site.Local.TrySignInAsync("bob", "robert"))!; // asked for no code
+        Assert.Equal("root", Assert.Single(await site.Local.Codes.GetRemovalsAsync(robert)).RemovedBy); // and told, as it may be the same person after all
+        Assert.Contains("removed its one-time codes", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkFree)).Detail);
+    }
+
+    [Fact]
+    public async Task Freeing_a_username_leaves_the_codes_of_an_account_kept_in_Harpo()
+    {
+        await using var site = await StartAsync(localAccounts: true);
+        await LinkedAsync(site, Bob());
+        var link = await LinkIdAsync(site, "bob");
+        await site.Links.RemoveAsync(Root, link);
+        _ad.Users.DevUsers.RemoveAll(u => u.Username == "bob");
+        await site.Local.Accounts.UseLinkAsync((await site.Local.Accounts.CreateAsync(Root, "bob", "", false, confirmNameInUse: true)).Secret, LocalSite.Password, LocalSite.Address);
+        var bob = (await site.Local.TrySignInAsync("bob"))!; // the name being kept for somebody in the directory is nothing to them
+        await site.SweepAsync(Due);
+        Assert.True(await site.Local.IsLiveAsync(bob));
+        var key = site.Local.Codes.BeginSetup(bob).Key;
+        await site.Local.Codes.ConfirmSetupAsync(bob, Totp.Generate(Totp.Parse(key), _clock.GetUtcNow()), LocalSite.Password, null);
+        var group = await site.Local.Groups.CreateGroupAsync(Root, "Ops", "");
+        Assert.True((await site.Local.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer)).Verified);
+
+        await site.Links.FreeAsync(Root, link);
+
+        Assert.True(await site.Local.Codes.HasAsync("bob"));
+    }
+
+    [Fact]
+    public async Task A_site_admin_who_lost_their_name_just_now_frees_none()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        var link = await LinkIdAsync(site, "bob");
+        await site.Links.RemoveAsync(Root, link);
+        var ada = await LinkedAsync(site, new Someone("1", "x"), "ada");
+        await using (var db = site.Local.Site.Db.CreateDbContext())
+        {
+            // As when another one has removed the link, and the session is about to be ended.
+            db.SignInLinkStates.Single(s => s.Id == ada.LinkId).IsRemoved = true;
+            await db.SaveChangesAsync();
+        }
+
+        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => site.Links.FreeAsync(ada, link));
+
+        Assert.Single(await HoldersAsync(site.Local.Site, "bob"));
+    }
+
+    [Fact]
+    public async Task Whoever_was_given_the_username_of_another_stays_signed_in()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
+        RenameAndReuse();
+        await AskedAsync(site, new Someone("8", "robert"));
+        await site.Links.LinkAsync(Root, await RefusedIdAsync(site, "8"), "bob", confirmed: true);
+        site.NewBrowser();
+        Assert.Equal("/groups", await site.SignInAsync(new Someone("8", "robert")));
+
+        await site.SweepAsync(Due);
+
+        Assert.Single(await site.SessionsAsync());
+    }
+
+    [Fact]
+    public async Task A_session_opened_with_a_password_ends_once_another_account_has_the_name()
+    {
+        using var site = new LocalSite("hq", _clock, _ad, localAccounts: false);
+        var bob = (await site.TrySignInAsync("bob", "bob"))!;
+        var ada = (await site.TrySignInAsync("ada", "ada"))!;
+        RenameAndReuse();
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").IsSiteAdmin = false; // which would end it, too
+        var robert = (await site.TrySignInAsync("bob", "robert"))!;
+
+        _clock.Advance(Due);
+        await site.Sessions.RevalidateDueAsync();
+
+        Assert.False(await site.IsLiveAsync(bob));
+        Assert.True(await site.IsLiveAsync(robert));
+        Assert.True(await site.IsLiveAsync(ada));
+        Assert.Contains(site.Sessions.TakeEnded(), e => e is { Username: "bob", Reason: EndedSessions.NameReused, Count: 1 });
+    }
+
+    [Fact]
+    public async Task Not_being_able_to_read_whose_account_it_is_counts_as_no_answer_for_those_who_are_linked()
+    {
+        await using var site = await StartAsync();
+        var bob = await LinkedAsync(site, Bob());
+        var ada = (await site.Local.TrySignInAsync("ada", "ada"))!;
+        _ad.HidesIds = true;
+
+        await site.SweepAsync(Due);
+        Assert.True(await site.Local.IsLiveAsync(bob));
+        await site.Local.IsLiveAsync(ada);
+        _clock.Advance(TimeSpan.FromHours(3)); // busy, so that nothing else ends them
+        Assert.True(await site.Local.IsLiveAsync(bob));
+        Assert.True(await site.Local.IsLiveAsync(ada));
+        await site.SweepAsync(TimeSpan.FromHours(1));
+
+        Assert.False(await site.Local.IsLiveAsync(bob));
+        Assert.True(await site.Local.IsLiveAsync(ada));
+        Assert.Equal([("bob", EndedSessions.Unreachable)], site.Local.Sessions.TakeEnded().Select(e => (e.Username, e.Reason)));
+    }
+
+    [Fact]
+    public async Task Nobody_is_added_to_a_group_as_somebody_who_had_the_name_or_has_it_elsewhere()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        using var branch = new LocalSite("branch", _clock, _ad, localAccounts: false);
+        await branch.Site.PullFromAsync(site.Local.Site);
+        var group = await branch.Groups.CreateGroupAsync(Root, "Ops", "");
+        async Task<string> RefusedAsync() =>
+            (await Assert.ThrowsAsync<VaultValidationException>(() => branch.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer))).Message;
+
+        await branch.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer); // it is still him
+        await branch.Groups.RemoveMemberAsync(Root, group.Id, "bob");
+        RenameAndReuse();
+        Assert.Contains("'bob' is Robert Newman now, but in Harpo the name still belongs to Bob Baker", await RefusedAsync());
+        var link = await LinkIdAsync(site, "bob");
+        await LinksOf(branch).RemoveAsync(Root, link);
+        Assert.Contains("Robert Newman cannot use the name in Harpo yet", await RefusedAsync());
+        await LinksOf(branch).FreeAsync(Root, link);
+        Assert.Equal("Robert Newman", (await branch.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer)).DisplayName);
     }
 
     // ---- links from a site without a directory ----
@@ -934,6 +1206,23 @@ public class ProviderWithDirectoryTests
 
         Assert.False(await site.Local.IsLiveAsync(bob));
         Assert.Contains(site.Local.Sessions.TakeEnded(), e => e.Reason == EndedSessions.LinkUnproven);
+    }
+
+    [Fact]
+    public async Task A_removal_counts_after_a_proof_from_a_site_whose_clock_is_ahead()
+    {
+        await using var site = await StartAsync();
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        var bob = await LinkedAsync(site, Bob());
+        var behind = new ManualTime(); // still where the other was
+        await using var elsewhere = await ProviderSite.StartAsync(time: behind);
+        await elsewhere.Local.Site.PullFromAsync(site.Local.Site);
+
+        await elsewhere.Links.RemoveAsync(Root, bob.LinkId!.Value);
+        await elsewhere.Links.KeepAsync(Root, bob.LinkId.Value, confirmed: true);
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+
+        Assert.Equal(LinkState.Unproven, Assert.Single(await site.Links.GetLinksAsync(Root)).State);
     }
 
     [Fact]
