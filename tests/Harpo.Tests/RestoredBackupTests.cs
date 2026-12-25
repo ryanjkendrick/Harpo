@@ -232,6 +232,60 @@ public sealed class RestoredBackupTests : IDisposable
         Assert.Equal(["new", "other"], (await there.SignInLinks.Select(a => a.Username).ToListAsync()).Order());
     }
 
+    /// <summary>
+    /// Then no other site has a row that shows that the site was restored. What it writes
+    /// must not get a number that the other site has seen: that would never ask for it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Nothing_is_lost_if_all_that_the_restored_site_forgot_was_changed_again_elsewhere(bool changedElsewhere, bool thirdFirst)
+    {
+        var hq = Site("hq");
+        var branch = Site("branch");
+        var third = Site("third");
+        var group = await hq.Groups.CreateGroupAsync(Alice, "a", "");
+        await hq.Groups.AddMemberAsync(Alice, group.Id, "bob", "Bob", GroupRole.Member);
+        var router = await hq.Vault.CreateEntryAsync(Alice, group.Id, "router", "", "", "", "", "pw");
+        await SyncAsync(hq, branch, third);
+        var backup = await BackUpAsync(hq);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await hq.Vault.UpdateEntryAsync(Alice, router.Id, "router", "", "", "", "rack 4");
+        await branch.PullFromAsync(hq);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        if (changedElsewhere)
+        {
+            await branch.Vault.UpdateEntryAsync(Alice, router.Id, "router", "", "", "", "rack 5");
+        }
+
+        var restored = Site("hq", backup);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await restored.Groups.RemoveMemberAsync(Alice, group.Id, "bob");
+        await restored.Vault.CreateEntryAsync(Alice, group.Id, "switch", "", "", "", "", "new");
+        if (thirdFirst)
+        {
+            await third.PullFromAsync(restored);
+        }
+        await SyncAsync(restored, branch, third);
+
+        await AssertSameAsync("a", restored, branch, third);
+        await using var there = branch.Db.CreateDbContext();
+        Assert.Equal(["router", "switch"], (await there.PasswordEntries.Select(e => e.Name).ToListAsync()).Order());
+        Assert.True((await there.GroupMembers.SingleAsync(m => m.Username == "bob")).IsDeleted);
+    }
+
+    [Fact]
+    public void Numbers_follow_the_clock_and_never_go_back()
+    {
+        var now = new DateTime(2026, 1, 1, 0, 0, 10, DateTimeKind.Utc);
+        var counter = new SiteCounter { NextSeq = 7 };
+        Assert.Equal([10_000, 10_001, 10_002], Enumerable.Range(0, 3).Select(_ => counter.Take(now)));
+        Assert.Equal(10_003, counter.Take(now.AddYears(-1))); // set back
+        Assert.Equal(20_000, counter.Take(now.AddSeconds(10)));
+    }
+
     [Fact]
     public async Task Restoring_the_same_backup_twice_works_too()
     {

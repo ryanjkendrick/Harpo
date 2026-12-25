@@ -774,7 +774,8 @@ public class ReplicationEngine
         var sent = 0;
         foreach (var (stream, name) in forgotten)
         {
-            sent += await OwnRows.SendAgainAsync(db, stream, name, await OwnRows.MarkAsync(db, stream, name, peer, ct), ct);
+            sent += await OwnRows.SendAgainAsync(db, stream, name, await OwnRows.MarkAsync(db, stream, name, peer, ct),
+                _time.GetUtcNow().UtcDateTime, ct);
         }
         _logger.LogInformation("Sending {Count} rows to the other sites once more", sent);
     }
@@ -895,7 +896,7 @@ public class ReplicationEngine
             var row = group.Key;
             var beat = group.Max(r => r.Beat);
             row.OriginSiteId = name;
-            row.OriginSeq = counter.NextSeq++;
+            row.OriginSeq = counter.Take(now);
             row.UpdatedAtUtc = now > beat ? now : beat.AddTicks(1);
         }
         _logger.LogInformation(

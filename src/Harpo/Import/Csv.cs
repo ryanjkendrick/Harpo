@@ -19,7 +19,8 @@ public static class CsvReader
 {
     private static readonly char[] Candidates = [',', ';', '\t'];
 
-    public static List<CsvRecord> Read(string text, char? delimiter = null)
+    /// <param name="maxRecords">Stops with <see cref="CsvFormatException"/> at more, the header included, and so does <paramref name="maxCells"/> in one record.</param>
+    public static List<CsvRecord> Read(string text, char? delimiter = null, int maxRecords = int.MaxValue, int maxCells = int.MaxValue)
     {
         if (text.Length > 0 && text[0] == '﻿')
         {
@@ -36,6 +37,10 @@ public static class CsvReader
 
         void EndCell()
         {
+            if (cells.Count == maxCells)
+            {
+                throw new CsvFormatException($"Line {recordLine} of that file has more than {maxCells} columns. It may not be a list of passwords.");
+            }
             cells.Add(cell.ToString());
             cell.Clear();
             atCellStart = true;
@@ -46,6 +51,10 @@ public static class CsvReader
             EndCell();
             if (!(cells.Count == 1 && cells[0].Length == 0))
             {
+                if (records.Count == maxRecords)
+                {
+                    throw new CsvFormatException($"That file has more than {maxRecords - 1} rows, the most that one import takes. Split it and import the parts.");
+                }
                 records.Add(new CsvRecord(recordLine, cells.ToArray()));
             }
             cells.Clear();

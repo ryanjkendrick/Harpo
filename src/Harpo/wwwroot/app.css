@@ -915,6 +915,9 @@ html, body { overflow-x: clip; }
 
 /* A problem is reported at the field it belongs to. */
 .field-error { color: var(--danger); font-size: .83rem; font-weight: 600; }
+/* What somebody else saved in a field while it was being edited here. */
+.theirs { font-size: .83rem; color: var(--muted); scroll-margin-top: 9rem; } /* with its field in view */
+.theirs-text { color: var(--ink, inherit); white-space: pre-wrap; overflow-wrap: anywhere; }
 input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
 input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { outline-color: var(--danger); }
 

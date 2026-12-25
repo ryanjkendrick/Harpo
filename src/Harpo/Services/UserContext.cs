@@ -57,6 +57,21 @@ public sealed class VaultNotFoundException : Exception
     }
 }
 
+/// <summary>
+/// An edit that was not saved, because somebody else changed the same fields after the
+/// editor was opened. See <see cref="VaultService.UpdateEntryAsync"/>.
+/// </summary>
+public sealed class EntryChangedException(EntryView now, EntryFields merged, IReadOnlyList<string> fields)
+    : Exception($"{now.Entry.UpdatedBy} changed this entry while you were editing it.")
+{
+    /// <summary>The entry as it is: what the next attempt has seen.</summary>
+    public EntryView Now { get; } = now;
+    /// <summary>What the editor should show: the user's own changes over the entry as it is.</summary>
+    public EntryFields Merged { get; } = merged;
+    /// <summary>The fields both changed: "name", "icon", "url", "username", "notes" or "totp".</summary>
+    public IReadOnlyList<string> Fields { get; } = fields;
+}
+
 public sealed class VaultValidationException : Exception
 {
     public VaultValidationException(string message, string? field = null) : base(message)
