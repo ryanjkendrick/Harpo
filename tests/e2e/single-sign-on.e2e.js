@@ -534,7 +534,11 @@ async function store(page, name) {
         // One after the other: together, a line of one can come between two of the other.
         const lines = ["hq", "branch", "office"].map((site) => compose("logs", "--no-log-prefix", site)).join("\n");
         check("no token or secret is in a server log", !/eyJ[\w-]{10}|e2e-client-secret/.test(lines));
-        check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
+        // A page open while its site restarts may get the offline vault, whose policy is also in a meta
+        // element. Chrome notes that one part of it counts only in the header, where it is as well.
+        const note = "The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element.";
+        const bad = logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l) && l.trim() !== note);
+        check("no page broke the content security policy or threw", bad.length === 0, bad.join(" | "));
         const all = lines.split("\n");
         const errors = all.flatMap((l, i) => /^\s*(fail|crit):/.test(l) ? [all.slice(i, i + 2).join(" ")] : [])
             .filter((l) => !/did not answer whether|Nobody can sign in through the provider/.test(l)); // while it was down
