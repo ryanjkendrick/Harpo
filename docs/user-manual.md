@@ -202,6 +202,11 @@ enter a new one to change it (the old one goes into the history). If the
 entry has a 2FA secret, leave the 2FA field empty to keep it, paste a new
 secret to replace it, or tick **Remove 2FA**.
 
+If somebody else changes the entry while you have the dialog open, both changes are
+kept as long as you changed different fields. If you both changed the same one,
+nothing is saved at first: the dialog shows what the field holds now, and you decide
+whether to save yours over it.
+
 ## Revealing, copying and 2FA codes
 
 Passwords are shown as dots until you ask for them.

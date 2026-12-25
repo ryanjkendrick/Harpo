@@ -156,4 +156,25 @@ public class ImportMappingTests
     {
         Assert.Throws<CsvFormatException>(() => ImportReader.Read("empty.csv", "\r\n"));
     }
+
+    [Fact]
+    public void A_file_with_too_many_columns_or_rows_is_refused_before_it_takes_much_memory()
+    {
+        string Row(int cells) => string.Join(",", Enumerable.Repeat("a", cells)) + "\n";
+        Assert.Equal(ImportReader.MaxColumns, ImportReader.ReadCsv(Row(ImportReader.MaxColumns)).Columns.Count);
+        Assert.Contains("Line 2", Assert.Throws<CsvFormatException>(() => ImportReader.ReadCsv("name,password\n" + Row(ImportReader.MaxColumns + 1))).Message);
+
+        string Rows(int rows) => "name\n" + string.Concat(Enumerable.Repeat("a\n\n", rows)); // blank lines do not count
+        Assert.Equal(ImportReader.MaxRows, ImportReader.ReadCsv(Rows(ImportReader.MaxRows)).Rows.Count);
+        Assert.Contains("more than 5000 rows", Assert.Throws<CsvFormatException>(() => ImportReader.ReadCsv(Rows(ImportReader.MaxRows + 1))).Message);
+
+        string Json(int rows) => $$"""{"format":"harpo-vault-export","entries":[{{string.Join(",", Enumerable.Repeat("1", rows))}}]}""";
+        Assert.Equal(ImportReader.MaxRows, ImportReader.Read("a.json", Json(ImportReader.MaxRows)).Rows.Count);
+        Assert.Throws<CsvFormatException>(() => ImportReader.Read("a.json", Json(ImportReader.MaxRows + 1)));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<CsvFormatException>(() => ImportReader.Read("a.csv", new string(',', 5_000_000)));
+        Assert.Throws<CsvFormatException>(() => ImportReader.Read("b.csv", string.Concat(Enumerable.Repeat("a\n", 10)) + new string('\n', 10) + Rows(100_000)));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 20_000_000);
+    }
 }

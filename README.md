@@ -598,7 +598,9 @@ Each site runs its own container and database, so every site keeps working when
 links between sites are down. Replication is modeled on AD's own USN scheme:
 
 - Every row carries `(OriginSiteId, OriginSeq)` — the site that last wrote it and
-  that site's monotonically increasing change number.
+  that site's change number, which only ever goes up. Since 0.11 it follows the
+  clock (milliseconds since 2026 began), so that a site restored from a backup
+  does not give a number out twice.
 - Every site keeps a **high-watermark vector**: the highest sequence it has seen
   from each origin. On a timer it sends that vector to each peer, which replies
   with only the rows the caller hasn't seen. Each peer has its own timer, so a
@@ -653,6 +655,8 @@ Operational notes:
   The log then says that this site numbers its changes under a new name, such as
   `london~20261224061500`, which appears in the replication data only.
   The same goes for a site that lost its database and starts empty with its old id.
+  This relies on the site's clock being right: if it was set back as well, let the
+  site sync with its peers before anyone uses it.
   In 0.10.1 and earlier, let a restored site sync with **all** its peers before anyone uses it: what is
   written earlier may never reach them, and the site may miss some of its own changes.
 - Site ids are forever: never give two running sites the same one.
@@ -1012,7 +1016,7 @@ work on the vault that is open on the vault page.
 **Import.** *Import…* in the vault's toolbar, for anyone who may add
 passwords there (members and admins of a group, a personal vault's owner).
 It takes a CSV file (`.csv` or `.txt`, comma- or semicolon-separated, up to
-5 MB and 5,000 rows) or a JSON file exported from Harpo. The file is read in
+5 MB, 5,000 rows and 200 columns) or a JSON file exported from Harpo. The file is read in
 memory on the server and never written to disk. Harpo recognises the column
 names that Bitwarden, 1Password, KeePass/KeePassXC, LastPass and Chrome/Edge
 write, so their exports need no clicks; the dialog shows the first rows
@@ -1057,7 +1061,9 @@ be on a version that does this.
   between Harpo vaults or sites.
 
 Only current values are exported — passwords, 2FA secrets and notes; no
-history. Who may export: a personal vault's owner (and nobody else — a site
+history. A value this site cannot decrypt is left empty, a line at the start of
+that entry's notes says which, and the audit log and the server's log count
+them; an offline copy does the same. Who may export: a personal vault's owner (and nobody else — a site
 admin's rights stop there, as everywhere), a group's admins, and site
 admins. Members and viewers reveal passwords one at a time, each audited; a
 bulk copy is a group admin's decision.

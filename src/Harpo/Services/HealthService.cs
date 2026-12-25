@@ -122,18 +122,8 @@ public class HealthService
             .ToListAsync(ct);
         entries = entries.Where(e => groups.ContainsKey(e.GroupId)).ToList();
 
-        var entryIds = entries.Select(e => e.Id).ToList();
-        var revisions = await db.PasswordRevisions
-            .Where(r => entryIds.Contains(r.EntryId))
-            .ToListAsync(ct);
-        var latestByEntry = revisions
-            .GroupBy(r => r.EntryId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.OrderByDescending(r => r.CreatedAtUtc)
-                      .ThenByDescending(r => r.OriginSiteId, StringComparer.Ordinal)
-                      .ThenByDescending(r => r.OriginSeq)
-                      .First());
+        var latestByEntry = await VaultService.LatestRevisionsAsync(db,
+            db.PasswordEntries.Where(e => !e.IsDeleted && db.Groups.Any(g => g.Id == e.GroupId && !g.IsDeleted)), ct);
 
         await HealMissingAnalysisAsync(latestByEntry.Values, ct);
 

@@ -190,6 +190,31 @@ public class IconTests : IDisposable
     }
 
     [Fact]
+    public async Task An_icon_or_folder_Harpo_may_not_read_does_not_stop_it_from_starting()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return; // root may read everything
+        }
+        var dir = Directory.CreateTempSubdirectory("harpo-icons-").FullName;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(dir, "a.png"), TinyPng);
+            await File.WriteAllBytesAsync(Path.Combine(dir, "b.png"), [.. TinyPng, 0]);
+            File.SetUnixFileMode(Path.Combine(dir, "a.png"), UnixFileMode.None);
+            Assert.Equal(1, await ImportingIconService(_site, dir).ImportFromDirectoryAsync());
+
+            File.SetUnixFileMode(dir, UnixFileMode.None);
+            Assert.Equal(0, await ImportingIconService(_site, dir).ImportFromDirectoryAsync());
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Same_folder_on_two_sites_merges_instead_of_duplicating()
     {
         var dir = Directory.CreateTempSubdirectory("harpo-icons-").FullName;

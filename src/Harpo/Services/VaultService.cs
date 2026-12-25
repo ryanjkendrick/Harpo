@@ -23,6 +23,9 @@ public sealed record EntryPage(IReadOnlyList<EntryView> Items, int Page, int Pag
 public sealed record EntryView(
     PasswordEntry Entry, string Notes, bool NotesUnreadable, string PasswordUpdatedBy, DateTime? PasswordUpdatedAtUtc);
 
+/// <summary>What the editor of an entry holds as plain text.</summary>
+public sealed record EntryFields(string Name, string Icon, string Url, string Username, string Notes);
+
 /// <summary>
 /// One hit of <see cref="VaultService.SearchEntriesAsync"/>: the plain-text
 /// fields a result list shows and the vault it lives in. Deliberately not an
@@ -99,6 +102,14 @@ public class VaultService
         return await ViewsAsync(db, entries, ct);
     }
 
+    /// <summary>One entry as it is now, for the editor: the list on the page may have been loaded hours ago.</summary>
+    public async Task<EntryView> GetEntryAsync(UserContext user, Guid entryId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var entry = await RequireEntryAsync(db, user, entryId, ct);
+        return (await ViewsAsync(db, [entry], ct))[0];
+    }
+
     /// <summary>
     /// One page of a vault for the vault page. Without a search the database
     /// pages it. A search reads the plain-text columns for the whole vault and
@@ -153,12 +164,10 @@ public class VaultService
     /// <summary>Entries with their notes decrypted and who last changed the password, in the order given.</summary>
     private async Task<List<EntryView>> ViewsAsync(HarpoDbContext db, List<PasswordEntry> entries, CancellationToken ct)
     {
-        var entryIds = entries.Select(e => e.Id).ToList();
-        var revisions = await db.PasswordRevisions
-            .Where(r => entryIds.Contains(r.EntryId))
-            .Select(r => new { r.EntryId, r.CreatedBy, r.CreatedAtUtc, r.OriginSiteId, r.OriginSeq })
-            .ToListAsync(ct);
-        var latestByEntry = revisions
+        var latestByEntry = (await entries.Select(e => e.Id).InPortionsAsync(ids => db.PasswordRevisions
+                .Where(r => ids.Contains(r.EntryId))
+                .Select(r => new { r.EntryId, r.CreatedBy, r.CreatedAtUtc, r.OriginSiteId, r.OriginSeq })
+                .ToListAsync(ct)))
             .GroupBy(r => r.EntryId)
             .ToDictionary(
                 g => g.Key,
@@ -350,6 +359,8 @@ public class VaultService
                 DuplicateKeyComparer.Instance);
             // Deleted and purged entries keep their ids, so they count as taken.
             var taken = existing.Select(e => e.Id).ToHashSet();
+            // Where to go on looking for a free id: from the first each time, thousands of equal rows took many seconds.
+            var occurrences = new Dictionary<(string, string), int>(DuplicateKeyComparer.Instance);
 
             var now = _time.GetUtcNow().UtcDateTime;
             foreach (var row in rows)
@@ -362,13 +373,14 @@ public class VaultService
                 }
                 try
                 {
-                    var id = FreeImportedEntryId(groupId, key, taken);
+                    var (id, occurrence) = FreeImportedEntryId(groupId, key, occurrences.GetValueOrDefault(key), taken);
                     var (entry, revision) = NewEntry(user, groupId, row.Name, ImportIcon(row.Icon), row.Url, row.Username,
                         row.Notes, row.Password, row.Totp, now, id);
                     db.PasswordEntries.Add(entry);
                     db.PasswordRevisions.Add(revision);
                     seen.Add(key);
                     taken.Add(id);
+                    occurrences[key] = occurrence + 1;
                     created++;
                 }
                 catch (VaultValidationException ex)
@@ -405,14 +417,15 @@ public class VaultService
     /// one; a later one when the name was imported before and that entry was
     /// deleted or renamed, or duplicates are being created on purpose.
     /// </summary>
-    private static Guid FreeImportedEntryId(Guid groupId, (string Name, string Username) key, HashSet<Guid> taken)
+    private static (Guid Id, int Occurrence) FreeImportedEntryId(
+        Guid groupId, (string Name, string Username) key, int from, HashSet<Guid> taken)
     {
-        for (var occurrence = 0; ; occurrence++)
+        for (var occurrence = from; ; occurrence++)
         {
             var id = ImportedEntryId(groupId, key.Name, key.Username, occurrence);
             if (!taken.Contains(id))
             {
-                return id;
+                return (id, occurrence);
             }
         }
     }
@@ -463,9 +476,15 @@ public class VaultService
     /// notes this site cannot decrypt survive an empty value (see
     /// <see cref="ProtectedNotes.Replace"/>).
     /// </summary>
+    /// <param name="seen">
+    /// The entry as the user saw it when they began to edit. Fields they left as they were then
+    /// keep what they are now, so that nobody undoes somebody else's change without knowing.
+    /// If both changed the same one, nothing is saved and <see cref="EntryChangedException"/>
+    /// says so. Null replaces every field.
+    /// </param>
     public async Task UpdateEntryAsync(
         UserContext user, Guid entryId, string name, string icon, string url, string username, string notes,
-        string totpSecret = "", bool clearTotp = false, CancellationToken ct = default)
+        string totpSecret = "", bool clearTotp = false, CancellationToken ct = default, EntryView? seen = null)
     {
         name = name.Trim();
         if (name.Length == 0)
@@ -481,11 +500,25 @@ public class VaultService
         using (await db.BeginExclusiveWriteAsync(ct))
         {
             entry = await RequireEntryAsync(db, user, entryId, ct, requireWrite: true);
-            entry.Name = name;
-            entry.Icon = icon.Trim();
-            entry.Url = NormalizeUrl(url);
-            entry.Username = username.Trim();
-            entry.EncryptedNotes = ProtectedNotes.Replace(_crypto, entry.EncryptedNotes, notes.Trim());
+            var typed = new EntryFields(name, icon.Trim(), NormalizeUrl(url), username.Trim(), notes.Trim());
+            if (seen is not null)
+            {
+                var now = (await ViewsAsync(db, [entry], ct))[0];
+                typed = Merge(typed, seen, now, out var clashes);
+                if ((clearTotp || encryptedTotp is not null) && entry.EncryptedTotpSecret != seen.Entry.EncryptedTotpSecret)
+                {
+                    clashes.Add("totp");
+                }
+                if (clashes.Count > 0)
+                {
+                    throw new EntryChangedException(now, typed, clashes);
+                }
+            }
+            entry.Name = typed.Name;
+            entry.Icon = typed.Icon;
+            entry.Url = typed.Url;
+            entry.Username = typed.Username;
+            entry.EncryptedNotes = ProtectedNotes.Replace(_crypto, entry.EncryptedNotes, typed.Notes);
             if (clearTotp && entry.EncryptedTotpSecret is not null)
             {
                 entry.EncryptedTotpSecret = null;
@@ -505,6 +538,38 @@ public class VaultService
                 detail: entry.EncryptedTotpSecret is null ? "2FA removed" : "2FA secret set",
                 groupId: entry.GroupId, entryId: entry.Id);
         }
+    }
+
+    /// <summary>
+    /// What the user changed, over the entry as it is now. <paramref name="clashes"/>: the
+    /// fields somebody else has changed since, to something else.
+    /// </summary>
+    private static EntryFields Merge(EntryFields typed, EntryView seen, EntryView now, out List<string> clashes)
+    {
+        var both = new List<string>();
+        var merged = new EntryFields(
+            Field("name", typed.Name, seen.Entry.Name.Trim(), now.Entry.Name),
+            Field("icon", typed.Icon, IconOf(seen), IconOf(now)),
+            Field("url", typed.Url, NormalizeUrl(seen.Entry.Url), now.Entry.Url),
+            Field("username", typed.Username, seen.Entry.Username.Trim(), now.Entry.Username),
+            // Notes this site cannot read look empty, and so does an untouched field over them.
+            Field("notes", typed.Notes, seen.Notes.Trim(), now.Notes, now.NotesUnreadable && seen.Entry.EncryptedNotes != now.Entry.EncryptedNotes));
+        clashes = both;
+        return merged;
+
+        string Field(string field, string mine, string was, string current, bool changedUnseen = false)
+        {
+            if (mine == was)
+            {
+                return current;
+            }
+            if (changedUnseen || (current.Trim() != was && current.Trim() != mine))
+            {
+                both.Add(field);
+            }
+            return mine;
+        }
+        static string IconOf(EntryView view) => view.Entry.Icon.Length == 0 ? DefaultIcon : view.Entry.Icon;
     }
 
     private string? EncryptTotpOrThrow(string totpSecret)
@@ -751,21 +816,12 @@ public class VaultService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var group = await RequireExportRightsAsync(db, user, groupId, ct);
 
-        var entries = await db.PasswordEntries
-            .Where(e => e.GroupId == groupId && !e.IsDeleted)
-            .OrderBy(e => e.Name)
-            .ToListAsync(ct);
-        var latestByEntry = await LatestRevisionsAsync(db, entries.Select(e => e.Id).ToList(), ct);
-        var exported = entries
-            .Select(e => new ExportEntry(
-                e.Name,
-                e.Icon,
-                e.Url,
-                e.Username,
-                latestByEntry.TryGetValue(e.Id, out var latest) ? _crypto.Decrypt(latest.EncryptedPassword) : "",
-                ProtectedNotes.TryRead(_crypto, e.EncryptedNotes, out var notes) ? notes : "",
-                e.EncryptedTotpSecret is null ? "" : _crypto.Decrypt(e.EncryptedTotpSecret)))
-            .ToList();
+        var live = db.PasswordEntries.Where(e => e.GroupId == groupId && !e.IsDeleted);
+        var entries = await live.OrderBy(e => e.Name).ToListAsync(ct);
+        var latestByEntry = await LatestRevisionsAsync(db, live, ct);
+        var unreadable = new List<Guid>();
+        var exported = entries.Select(e => ToExport(e, latestByEntry.GetValueOrDefault(e.Id), unreadable)).ToList();
+        WarnOfUnreadable("an export", unreadable);
 
         var now = _time.GetUtcNow().UtcDateTime;
         var fileName = VaultExport.FileName(group.Name, group.IsPersonal, now, format);
@@ -780,7 +836,7 @@ public class VaultService
         _logger.LogInformation("{User} exported {Count} entries of group {Group} as {Format}",
             user.Username, exported.Count, groupId, format);
         await _audit.RecordAsync(user, AuditActions.VaultExport, DescribeVault(group),
-            detail: $"{(format == ExportFormat.Json ? "JSON" : "CSV")}, {exported.Count} {(exported.Count == 1 ? "entry" : "entries")}",
+            detail: $"{(format == ExportFormat.Json ? "JSON" : "CSV")}, {exported.Count} {(exported.Count == 1 ? "entry" : "entries")}{UnreadableNote(unreadable)}",
             groupId: groupId);
         return file;
     }
@@ -861,22 +917,16 @@ public class VaultService
         var entries = await ExportableEntries(db)
             .OrderBy(e => e.Name)
             .ToListAsync(ct);
-        var latestByEntry = await LatestRevisionsAsync(db, entries.Select(e => e.Id).ToList(), ct);
+        var latestByEntry = await LatestRevisionsAsync(db, ExportableEntries(db), ct);
         var byGroup = entries.ToLookup(e => e.GroupId);
+        var unreadable = new List<Guid>();
         var exported = groups
             // Ties on name and creation time (two sites, the same second) still give one order.
             .OrderBy(g => g.Name, StringComparer.Ordinal).ThenBy(g => g.CreatedAtUtc).ThenBy(g => g.Id)
-            .Select(g => new GroupExport(g.Name, byGroup[g.Id]
-                .Select(e => new ExportEntry(
-                    e.Name,
-                    e.Icon,
-                    e.Url,
-                    e.Username,
-                    latestByEntry.TryGetValue(e.Id, out var latest) ? _crypto.Decrypt(latest.EncryptedPassword) : "",
-                    ProtectedNotes.TryRead(_crypto, e.EncryptedNotes, out var notes) ? notes : "",
-                    e.EncryptedTotpSecret is null ? "" : _crypto.Decrypt(e.EncryptedTotpSecret)))
-                .ToList()))
+            .Select(g => new GroupExport(g.Name,
+                byGroup[g.Id].Select(e => ToExport(e, latestByEntry.GetValueOrDefault(e.Id), unreadable)).ToList()))
             .ToList();
+        WarnOfUnreadable("an export of all groups", unreadable);
 
         var now = _time.GetUtcNow().UtcDateTime;
         var content = AllGroupsArchive.Build(exported, format, user.Username, _siteId, now);
@@ -888,7 +938,7 @@ public class VaultService
         await _audit.RecordAsync(user, AuditActions.SiteExport, AllGroupsAuditTarget,
             detail: $"{(format == ExportFormat.Json ? "JSON" : "CSV")}, "
                     + $"{AllGroupsArchive.Count(file.GroupCount, "group", "groups")}, "
-                    + $"{AllGroupsArchive.Count(file.EntryCount, "entry", "entries")}");
+                    + $"{AllGroupsArchive.Count(file.EntryCount, "entry", "entries")}{UnreadableNote(unreadable)}");
         return file;
     }
 
@@ -929,17 +979,16 @@ public class VaultService
             .ToListAsync(ct);
 
         var liveGroupIds = groups.Select(g => g.Id).ToList();
-        var entries = await db.PasswordEntries
-            .Where(e => !e.IsDeleted && liveGroupIds.Contains(e.GroupId))
-            .OrderBy(e => e.Name)
-            .ToListAsync(ct);
+        var live = db.PasswordEntries.Where(e => !e.IsDeleted && liveGroupIds.Contains(e.GroupId));
+        var entries = await live.OrderBy(e => e.Name).ToListAsync(ct);
+        var latestByEntry = await LatestRevisionsAsync(db, live, ct);
 
-        var latestByEntry = await LatestRevisionsAsync(db, entries.Select(e => e.Id).ToList(), ct);
-
+        var unreadable = new List<Guid>();
         var offlineEntries = entries
             .Select(e =>
             {
                 latestByEntry.TryGetValue(e.Id, out var latest);
+                var values = Decrypt(e, latest, unreadable);
                 return new Offline.OfflineEntry(
                     e.Id,
                     e.GroupId,
@@ -947,16 +996,70 @@ public class VaultService
                     e.Icon,
                     e.Url,
                     e.Username,
-                    ProtectedNotes.TryRead(_crypto, e.EncryptedNotes, out var notes) ? notes : "",
-                    latest is null ? null : _crypto.Decrypt(latest.EncryptedPassword),
+                    values.Notes,
+                    values.Password,
                     latest?.CreatedBy ?? e.CreatedBy,
                     latest?.CreatedAtUtc,
-                    e.EncryptedTotpSecret is null ? null : _crypto.Decrypt(e.EncryptedTotpSecret));
+                    values.Totp);
             })
             .ToList();
+        WarnOfUnreadable("an offline copy", unreadable);
 
         return (groups, offlineEntries);
     }
+
+    /// <summary>
+    /// What a copy of many entries holds of one. A value this site cannot decrypt (damaged, or
+    /// written under a master key it does not have) is left out, and the copied notes begin with
+    /// a line that says so: one such value must not cost people all the others, nor go unnoticed.
+    /// </summary>
+    private (string? Password, string Notes, string? Totp) Decrypt(PasswordEntry entry, PasswordRevision? latest, List<Guid> unreadable)
+    {
+        var missing = new List<string>();
+        var password = Read(latest?.EncryptedPassword, "password");
+        var totp = Read(entry.EncryptedTotpSecret, "2FA secret");
+        if (!ProtectedNotes.TryRead(_crypto, entry.EncryptedNotes, out var notes))
+        {
+            missing.Add("notes");
+        }
+        if (missing.Count > 0)
+        {
+            unreadable.Add(entry.Id);
+            notes = $"[Missing: Harpo could not decrypt this entry's {string.Join(" and ", missing)}.]\n{notes}".TrimEnd();
+        }
+        return (password, notes, totp);
+
+        string? Read(string? encrypted, string what)
+        {
+            if (encrypted is null)
+            {
+                return null;
+            }
+            if (_crypto.TryDecrypt(encrypted, out var plaintext, out _))
+            {
+                return plaintext;
+            }
+            missing.Add(what);
+            return null;
+        }
+    }
+
+    private ExportEntry ToExport(PasswordEntry entry, PasswordRevision? latest, List<Guid> unreadable)
+    {
+        var (password, notes, totp) = Decrypt(entry, latest, unreadable);
+        return new ExportEntry(entry.Name, entry.Icon, entry.Url, entry.Username, password ?? "", notes, totp ?? "");
+    }
+
+    private void WarnOfUnreadable(string copy, List<Guid> entries)
+    {
+        if (entries.Count > 0)
+        {
+            _logger.LogWarning("{Count} entries have values this site cannot decrypt, which are missing from {Copy}: {Entries}",
+                entries.Count, copy, string.Join(", ", entries.Take(20)));
+        }
+    }
+
+    private static string UnreadableNote(List<Guid> entries) => entries.Count == 0 ? "" : $", {entries.Count} not fully readable";
 
     private PasswordRevision NewRevision(Guid entryId, string password, UserContext user, DateTime now) => new()
     {
@@ -977,11 +1080,12 @@ public class VaultService
     // OriginSeq is monotonic per origin. (An earlier random-Guid tie-break made
     // "current" non-deterministic for same-tick revisions; see GetHistoryAsync,
     // GetEntriesAsync, GetOfflineDataAsync and HealthService, which order the same way.)
-    private static async Task<Dictionary<Guid, PasswordRevision>> LatestRevisionsAsync(
-        HarpoDbContext db, List<Guid> entryIds, CancellationToken ct)
+    // The entries come as a query, not as a list of ids: SQLite takes 32,766 parameters at most.
+    internal static async Task<Dictionary<Guid, PasswordRevision>> LatestRevisionsAsync(
+        HarpoDbContext db, IQueryable<PasswordEntry> entries, CancellationToken ct)
     {
         var revisions = await db.PasswordRevisions
-            .Where(r => entryIds.Contains(r.EntryId))
+            .Where(r => entries.Any(e => e.Id == r.EntryId))
             .ToListAsync(ct);
         return revisions
             .GroupBy(r => r.EntryId)

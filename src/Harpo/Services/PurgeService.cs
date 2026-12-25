@@ -102,8 +102,9 @@ public sealed class PurgeService
                 entry.UpdatedBy = user.Username;
             }
             await db.SaveChangesAsync(ct);
-            var ids = entries.Select(e => e.Id).ToList();
-            await db.PasswordRevisions.Where(r => ids.Contains(r.EntryId)).ExecuteDeleteAsync(ct);
+            await db.PasswordRevisions
+                .Where(r => db.PasswordEntries.Any(e => e.Id == r.EntryId && e.GroupId == groupId && e.IsPurged))
+                .ExecuteDeleteAsync(ct);
             await DatabaseScrubber.MarkPendingAsync(db, ct);
             await transaction.CommitAsync(ct);
         }
