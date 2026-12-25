@@ -363,8 +363,8 @@ Each is its own pull request into `develop`:
    link where the site also has another way in: whoever has that name in AD gets it. A checked membership
    records which link it was meant for.
 4. **With Active Directory.**
-5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
-   saying whether the project tested it or not.
+5. **[Guides](single-sign-on.md)**, README and user manual: Entra ID, Google Workspace, Keycloak,
+   Authentik and Authelia, each saying whether the project tested it or not.
 
 ## Testing
 
@@ -377,6 +377,9 @@ Each is its own pull request into `develop`:
 - **Two and three sites**, one of them on 0.10 and then upgraded.
 - **Entra ID and Google** need a real tenant, which the project doesn't have. Without one, the
   guides will say "not tested by us".
+- **authentik 2026.11 and Authelia 4.39** were tried once for step 5, with the settings in their guides. Neither
+  looks again at who may use Harpo when a sign-in is renewed, and Authelia renews it even for somebody disabled,
+  without their groups. So both guides set `RequiredClaim`.
 
 Found out with Keycloak 26.8 in step 2, since the documentation didn't settle it:
 

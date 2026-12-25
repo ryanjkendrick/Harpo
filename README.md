@@ -231,6 +231,9 @@ running with an empty key.
 
 ### Single sign-on (OpenID Connect)
 
+**[Step-by-step guides](docs/single-sign-on.md)** cover Entra ID, Google Workspace, Keycloak, authentik and
+Authelia. This project has tested the last three so far; each guide says so.
+
 The sign-in page gets a button that leads to your provider and back. At the provider, make
 an application (a "client") of the kind that has a secret, and register the address
 `https://<your Harpo>/signin-oidc`. Then:
