@@ -10,12 +10,12 @@ the people who sign in is in the [user manual](user-manual.md#signing-in-and-out
 | [Entra ID](#microsoft-entra-id) | **No**, written from Microsoft's documentation | `preferred_username` | an app role | Session ends within minutes |
 | [Google Workspace](#google-workspace) | **No**, written from Google's documentation | `email` | a list of usernames | Session ends up to 8 hours after signing in |
 | [Keycloak](#keycloak) | **Yes**, version 26.8, with every change to Harpo | `preferred_username` | a realm role | Session ends within minutes |
-| [authentik](#authentik) | **No**, written from its documentation and source code (2026.11) | `preferred_username` | a group | Session ends within minutes |
-| [Authelia](#authelia) | **No**, written from its documentation and source code (4.39) | `preferred_username` | a group | Session ends within minutes |
+| [authentik](#authentik) | **Yes**, version 2026.11, once in December 2026 | `preferred_username` | a group | Session ends within minutes |
+| [Authelia](#authelia) | **Yes**, version 4.39, once in December 2026 | `preferred_username` | a group | Session ends within minutes |
 | [Another one](#another-provider) | No | depends | depends | depends |
 
 "Not tested" means just that: nobody here has signed in to Harpo with it yet, and the last column says
-what should happen according to the documentation or the source code. Go through
+what should happen according to the documentation. Go through
 [Check it before you rely on it](#check-it-before-you-rely-on-it), and please
 [open an issue](https://github.com/ryanjkendrick/Harpo/issues) if something is not as it says
 here. The providers' pages were read in December 2026, and menus move.
@@ -193,25 +193,28 @@ Auth__Oidc__Name: "Contoso"
 
 ## authentik
 
-*Not tested by this project.*
+*Tested* with authentik 2026.11.1, with these settings.
 
-1. **Application and provider.** *Applications → Applications → New Application*, with a new provider of the type
-   *OAuth2/OIDC*. Take `harpo` as the slug: it is part of the address below. In the provider:
-   - *Client Type*: *Confidential*. The client ID and secret are in the provider.
+1. **Application and provider.** *Applications → Applications → New Application*. Take `harpo` as the slug: it is
+   part of the address below. Choose *OAuth2/OpenID Provider* as the provider type, and then:
+   - *Authorization Flow*: `default-provider-authorization-implicit-consent` signs people in without another
+     question. The one with `explicit-consent` asks them whether Harpo may know who they are.
+   - *Client Type*: *Confidential*, as it is already. Copy the client ID and the secret.
    - *Redirect URIs*: `https://harpo.example.com/signin-oidc`, matched strictly. If you leave it
      empty, authentik takes the first address that comes along.
-   - *Signing Key*: **choose one.** Without it authentik signs with the client secret, which Harpo does
-     not accept.
-   - *Scopes*: add the one for `offline_access` to those for `openid`, `profile` and `email`. Harpo cannot
-     ask whether somebody may stay without it.
+   - *Signing Key*: keep the one that is chosen, or take another, but **do not leave it empty.** Without one
+     authentik signs with the client secret, which Harpo does not accept.
+   - *Scopes*, under *Advanced protocol settings*: move the one for `offline_access` over to the selected ones. **It is
+     not among them by default**, and without it Harpo cannot ask whether somebody may stay.
    - *Subject Mode*: leave *Based on the User's hashed ID*. **Do not choose the username, the email or the
      UPN**, because whoever is given one of those next would open the first person's vault.
 2. **Site admins.** Make a group, such as `Harpo admins`. The scope `profile` sends the names of
    everybody's groups in the claim `groups`.
 3. **Who may sign in.** Without bindings, everybody. Bind a group on the application's *Policy / Group /
-   User Bindings* tab, such as `Harpo users`, and name it in the two `Required` settings as well: as far as
-   its source shows, authentik looks at bindings when somebody signs in, but not when Harpo asks later
-   whether they may stay. Site admins have to be in this group too.
+   User Bindings* tab, such as `Harpo users`, and name it in the two `Required` settings as well:
+   authentik looks at bindings when somebody signs in, but not when Harpo asks later whether they may
+   stay. Without those settings, somebody who is taken out of the group keeps the session they have. Site
+   admins have to be in this group too.
 
 ```yaml
 Auth__Mode: "Oidc"
@@ -235,7 +238,7 @@ Auth__Oidc__Name: "Contoso"
 
 ## Authelia
 
-*Not tested by this project.* It assumes that Authelia's OpenID Connect provider is
+*Tested* with Authelia 4.39.28 and users from a file, with these settings. It assumes that Authelia's OpenID Connect provider is
 [set up](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/) already, with an
 `hmac_secret` and an RSA key under `jwks`.
 
@@ -270,10 +273,12 @@ Auth__Oidc__Name: "Contoso"
            require_pkce: true
            pkce_challenge_method: 'S256'
            token_endpoint_auth_method: 'client_secret_post'
+           revocation_endpoint_auth_method: 'client_secret_post'
    ```
 
-   `token_endpoint_auth_method` has to be there: Authelia expects `client_secret_basic` otherwise,
-   and Harpo sends the secret the other way. Site admins need to be in `harpo-users` as well.
+   The two lines with `client_secret_post` have to be there: Authelia expects `client_secret_basic` otherwise,
+   and Harpo sends the secret the other way. Without the second, sign-ins that have ended in Harpo stay
+   valid at Authelia until they run out. Site admins need to be in `harpo-users` as well.
 
 ```yaml
 Auth__Mode: "Oidc"
@@ -284,19 +289,25 @@ Auth__Oidc__PublicUrl: "https://harpo.example.com"
 Auth__Oidc__UsernameClaim: "preferred_username"
 Auth__Oidc__AdminClaim: "groups"
 Auth__Oidc__AdminValue: "harpo-admins"
+Auth__Oidc__RequiredClaim: "groups"
+Auth__Oidc__RequiredValue: "harpo-users"
 Auth__Oidc__Scopes: "openid profile email groups offline_access"
 Auth__Oidc__Name: "Contoso"
 ```
 
 - **`Auth__Oidc__Scopes`** is needed because Harpo does not ask for `groups` by itself. Once it is set, Harpo
   asks for exactly what it says, so `offline_access` has to be in it.
-- **Consent.** Authelia asks people whether Harpo may have access, because Harpo stays connected
-  (`offline_access`). `consent_mode: 'pre-configured'` with a `pre_configured_consent_duration` is meant to
-  remember the answer; its documentation is not clear on whether that works together with `offline_access`.
-- **When someone leaves**, disable or remove them where Authelia has its users. As far as its source
-  shows, it looks them up again, and applies the policy above again, each time Harpo asks.
-- **How long sessions last.** Authelia's refresh tokens last 90 minutes unless you change
-  `lifespans.refresh_token`. Harpo renews them every `Auth__RevalidateMinutes` (15), so keep that well below.
+- **Do not leave out `RequiredClaim` and `RequiredValue`.** Authelia applies the policy above when somebody signs
+  in, but not when Harpo asks later whether they may stay. It says yes even for somebody who is disabled, and
+  only leaves out their groups. These two settings are what ends the session then.
+- **When someone leaves**, disable them, or take them out of `harpo-users`. The session ends within 15 minutes
+  (`Auth__RevalidateMinutes`).
+- **Consent.** People have to choose *Accept* each time they sign in to Harpo, because it stays connected
+  (`offline_access`). Authelia offers no way to remember the answer then, whatever the `consent_mode`. If you take `offline_access`
+  out of `Auth__Oidc__Scopes` and set `consent_mode: 'pre-configured'`, they can have it remembered. But then
+  Harpo cannot ask about them any more, and sessions end like [Google's](#google-workspace).
+- **How long sessions last.** According to its documentation, Authelia's refresh tokens last 90 minutes unless
+  you change `lifespans.refresh_token`. Harpo renews them every `Auth__RevalidateMinutes` (15), so keep that well below.
 
 ## Another provider
 
@@ -310,7 +321,9 @@ Any OpenID Connect provider should do if it:
   everybody a new person,
 - sends a username that people cannot change themselves,
 - gives a refresh token, for `offline_access` or without being asked. Otherwise sessions end like
-  [Google's](#google-workspace).
+  [Google's](#google-workspace),
+- refuses to renew it for somebody who has been disabled. Not all do: [Authelia](#authelia) only leaves out their
+  groups. If yours is like that, `Auth__Oidc__RequiredClaim` and `Auth__Oidc__RequiredValue` have to ask for one.
 
 One where anybody can have an account needs `Auth__Oidc__RequiredClaim` and `Auth__Oidc__RequiredValue`. Harpo
 insists on them for those it knows, but does not know them all.

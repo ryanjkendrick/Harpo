@@ -119,7 +119,8 @@ longer opens Harpo.
 - **If it says that somebody already has your username**, or that your account is not one of those that may use Harpo, ask
   a site administrator.
 - **Signing out** of Harpo does not sign you out of the provider. On a computer that others
-  use too, follow *Sign out there as well* on the page you come to.
+  use too, follow *Sign out there as well* on the page you come to or, if there is no such link,
+  sign out at the provider.
 - **A notice that somebody linked your username** to single sign-on means that a site
   administrator said that the username is yours. If you did not ask for that, find
   out why. It goes away once you have said on your account page that you have read it.

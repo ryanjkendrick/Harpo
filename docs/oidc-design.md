@@ -377,6 +377,9 @@ Each is its own pull request into `develop`:
 - **Two and three sites**, one of them on 0.10 and then upgraded.
 - **Entra ID and Google** need a real tenant, which the project doesn't have. Without one, the
   guides will say "not tested by us".
+- **authentik 2026.11 and Authelia 4.39** were tried once for step 5, with the settings in their guides. Neither
+  looks again at who may use Harpo when a sign-in is renewed, and Authelia renews it even for somebody disabled,
+  without their groups. So both guides set `RequiredClaim`.
 
 Found out with Keycloak 26.8 in step 2, since the documentation didn't settle it:
 
