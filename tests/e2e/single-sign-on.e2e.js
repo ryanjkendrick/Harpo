@@ -268,6 +268,24 @@ async function store(page, name) {
             check("and stays out, though the provider lets them in", !(await signIn(grace, OFFICE, "g.hopper", "g"))
                 && (await text(grace)).includes("Your Active Directory account is disabled"), grace.url() + await text(grace));
             await shot(grace, "sso-directory-disabled");
+
+            // Enabled again, but past its end date, which the directory itself only looks at with a password.
+            const ad = (...args) => compose("exec", "-T", "samba", "samba-tool", "user", ...args);
+            ad("enable", "grace");
+            ad("setexpiry", "grace", "--days=0");
+            check("nor does somebody whose account has expired", !(await signIn(grace, OFFICE, "g.hopper", "g"))
+                && (await text(grace)).includes("has expired"), grace.url() + await text(grace));
+            ad("setexpiry", "grace", "--noexpiry");
+            check("until the date is taken off", await signIn(grace, OFFICE, "g.hopper", "g") && await username(grace, OFFICE) === "grace", grace.url());
+            // The name goes to somebody else, a site admin.
+            ad("rename", "grace", "--samaccountname=grace.h", "--upn=grace.h@harpo.lab");
+            ad("create", "grace", AD, "--given-name=Gracia", "--surname=Newman", "--use-username-as-cn");
+            compose("exec", "-T", "samba", "samba-tool", "group", "addmembers", "Harpo Admins", "grace");
+            await signedOut(grace, OFFICE);
+            await signIn(grace, OFFICE, "g.hopper", "g");
+            check("whoever loses their name in the directory does not become the one who gets it", at(grace) === "/login/first"
+                && (await text(grace, ".known-name")).includes("another account has that name in Active Directory now"), grace.url() + await text(grace));
+            await shot(grace, "sso-directory-renamed");
         })().catch((e) => check("the part with Active Directory ran to its end", false, e.message));
 
         // ---- one person, whatever they are called ----
@@ -383,13 +401,22 @@ async function store(page, name) {
         await open(jane, `${BRANCH}/login`);
         await submit(jane, "form", { "Model.Username": "emergency", "Model.Password": PASSWORD }); // while the admin reads
         await until("their vault", async () => (await username(jane, BRANCH)) === "emergency");
-        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
+        // As with a key that is held down: sent again by the page itself, in the moment the question changes. From here it could come too late.
+        await ada.evaluate(() => {
+            new MutationObserver((_, watch) => {
+                if (document.querySelector(".name-in-use")?.textContent.includes("This has changed just now.")) {
+                    watch.disconnect();
+                    document.querySelector(".modal-panel form").requestSubmit();
+                    window.sentAgain = true;
+                }
+            }).observe(document.body, { childList: true, subtree: true, characterData: true });
+            document.querySelector(".modal-panel form").requestSubmit();
+        });
         await until("the second question", async () => (await text(ada, ".name-in-use")).includes("This has changed just now."));
         check("and again if something came to it meanwhile", (await text(ada, ".name-in-use")).includes("'emergency' has a personal vault"), await text(ada, ".name-in-use"));
         await shot(ada, "sso-link");
-        await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit()); // as with a key that is held down
         await sleep(1200);
-        check("a second key press does not say yes to what has just appeared", !!(await ada.$(".name-in-use"))
+        check("a second key press does not say yes to what has just appeared", !!(await ada.$(".name-in-use")) && await ada.evaluate(() => window.sentAgain)
             && await ada.evaluate(() => document.activeElement.classList.contains("name-in-use")), await text(ada));
         await ada.evaluate(() => document.querySelector(".modal-panel form").requestSubmit());
         await until("the link", async () => !(await ada.$(".modal-panel")));

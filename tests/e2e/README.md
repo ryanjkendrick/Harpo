@@ -63,7 +63,7 @@ afterwards.
   sites) and somebody else who gets the old name (who is refused, and then linked by a site admin),
   somebody with an account from before who proves it, and somebody who has none, signing out, somebody
   disabled there and somebody who loses the role, and the provider being down. The third site has a real
-  Active Directory (Samba, built from `dev/samba-ad`): people prove their name there, and it says who is a site admin and who is disabled. No token or
+  Active Directory (Samba, built from `dev/samba-ad`): people prove their name there, and it says who is a site admin, who is disabled or has expired, and whose a name is after it went to somebody else. No token or
   secret may be in a server log. Everything is on one port, 8443 or `SSO_PORT`, under names
   that only the containers and the browser know, so nothing has to be added to a hosts file.
   Needs `openssl`, and an image as above. About four minutes, most of it waiting for

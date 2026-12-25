@@ -11,8 +11,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Harpo.Migrations;
 
 [DbContext(typeof(HarpoDbContext))]
-[Migration("20261224233724_AddLinksInDirectory")]
-partial class AddLinksInDirectory
+[Migration("20261225005737_AddDirectoryIdsOfLinks")]
+partial class AddDirectoryIdsOfLinks
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -822,8 +822,9 @@ partial class AddLinksInDirectory
                     .IsRequired()
                     .HasColumnType("TEXT");
 
-                b.Property<bool>("InDirectory")
-                    .HasColumnType("INTEGER");
+                b.Property<string>("DirectoryIds")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");

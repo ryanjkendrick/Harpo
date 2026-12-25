@@ -24,7 +24,7 @@ public enum ProviderProblem
     Clash,
     OlderSite,
 
-    /// <summary>They are linked, and the directory has no such account any more, or it is disabled.</summary>
+    /// <summary>They are linked, and the directory has no such account any more, or it is disabled or has expired.</summary>
     NotInDirectory,
     DirectoryUnreachable,
 
@@ -77,6 +77,30 @@ public sealed class ProviderSignInService(
         }
         var ask = await firstSignIns.CanAskAsync();
         var link = await links.ResolveAsync(person, make: !ask);
+        var isAdmin = provider.IsSiteAdmin(claims, link.Username);
+        LinkOutcome? another = null;
+        if (provider.WithDirectory && link.Refusal == LinkRefusal.None)
+        {
+            var there = await accounts.RevalidateAsync(link.Username, CancellationToken.None);
+            if (there.Status == DirectoryAccountStatus.Disabled)
+            {
+                return await RefuseAsync(ProviderProblem.NotInDirectory, person, link.Username, "disabled or expired in the directory, or no longer there");
+            }
+            if (there.Status != DirectoryAccountStatus.Active)
+            {
+                return new(null, ProviderProblem.DirectoryUnreachable);
+            }
+            if (link.IsAccount(there.DirectoryId))
+            {
+                await links.SeenAsync(person, link.LinkId);
+                isAdmin = there.IsSiteAdmin;
+            }
+            else
+            {
+                // Somebody else may have been given the username there: this person's rights are not theirs.
+                (another, link) = (link, link with { Refusal = LinkRefusal.NotInDirectory });
+            }
+        }
         if (ask && (link.IsNew || link.Refusal is LinkRefusal.NameInUse or LinkRefusal.BadName or LinkRefusal.NotInDirectory))
         {
             if (await links.GetBlockingSitesAsync() is { Count: > 0 } sites)
@@ -85,7 +109,11 @@ public sealed class ProviderSignInService(
             }
             else
             {
-                if (link.Refusal == LinkRefusal.NotInDirectory)
+                if (another is not null)
+                {
+                    await RefuseAsync(ProviderProblem.NotInDirectory, person, link.Username, "another account has the username in the directory now");
+                }
+                else if (link.Refusal == LinkRefusal.NotInDirectory)
                 {
                     // Listed until they answer: not everybody has, or knows, a password there. Nothing was refused yet.
                     await links.NoteRefusedAsync(person, "has not said yet who they are in Active Directory");
@@ -95,7 +123,7 @@ public sealed class ProviderSignInService(
                     // Listed already: they may have lost the old password, too.
                     await RefuseAsync(ProviderProblem.NameInUse, person, link.Refusal == LinkRefusal.BadName ? "" : link.Username, ReasonOf(link, claims));
                 }
-                return new(null, Pending: firstSignIns.Begin(person, claims, encryptedToken));
+                return new(null, Pending: firstSignIns.Begin(person, claims, encryptedToken, another));
             }
         }
         switch (link.Refusal)
@@ -114,20 +142,6 @@ public sealed class ProviderSignInService(
             case LinkRefusal.OlderSite:
                 return await RefuseAsync(ProviderProblem.OlderSite, person, link.Username,
                     $"no new people until these sites run 0.11 or have synced: {string.Join(", ", link.Sites!.Select(s => s.Name))}");
-        }
-        var isAdmin = provider.IsSiteAdmin(claims, link.Username);
-        if (provider.WithDirectory)
-        {
-            var there = await accounts.RevalidateAsync(link.Username, CancellationToken.None);
-            if (there.Status == DirectoryAccountStatus.Disabled)
-            {
-                return await RefuseAsync(ProviderProblem.NotInDirectory, person, link.Username, "disabled in the directory, or no longer there");
-            }
-            if (there.Status != DirectoryAccountStatus.Active)
-            {
-                return new(null, ProviderProblem.DirectoryUnreachable);
-            }
-            isAdmin = there.IsSiteAdmin;
         }
         var displayName = person.DisplayName.Length > 0 ? person.DisplayName : link.Username;
         try

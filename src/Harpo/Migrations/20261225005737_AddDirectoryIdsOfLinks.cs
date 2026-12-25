@@ -5,24 +5,24 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Harpo.Migrations;
 
 /// <inheritdoc />
-public partial class AddLinksInDirectory : Migration
+public partial class AddDirectoryIdsOfLinks : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.AddColumn<bool>(
-            name: "InDirectory",
+        migrationBuilder.AddColumn<string>(
+            name: "DirectoryIds",
             table: "SignInLinkStates",
-            type: "INTEGER",
+            type: "TEXT",
             nullable: false,
-            defaultValue: false);
+            defaultValue: "");
     }
 
     /// <inheritdoc />
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.DropColumn(
-            name: "InDirectory",
+            name: "DirectoryIds",
             table: "SignInLinkStates");
     }
 }

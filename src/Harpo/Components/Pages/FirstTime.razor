@@ -51,7 +51,8 @@
     else if (Methods.Directory)
     {
         <p class="muted small">
-            According to @Provider.DisplayName, you are <strong>@_first.Name</strong>. Harpo does not know yet who you are in Active Directory.
+            According to @Provider.DisplayName, you are <strong>@_first.Name</strong>.
+            @(_first.IsAnother ? "Harpo has to ask you again who you are in Active Directory." : "Harpo does not know yet who you are in Active Directory.")
         </p>
         <EditForm Model="Before" OnValidSubmit="ProveAsync" FormName="before">
             <p>
@@ -60,7 +61,19 @@
             </p>
             @if (_first.Known is { } known)
             {
-                <p class="known-name">At another site your username in Harpo is <span class="mono">@known</span>.</p>
+                <p class="known-name">
+                    @if (_first.IsAnother)
+                    {
+                        <text>
+                            Your username in Harpo is <span class="mono">@known</span>, but another account has that name in Active Directory now. If yours
+                            was renamed, ask a site administrator to link you to the new name.
+                        </text>
+                    }
+                    else
+                    {
+                        <text>At another site your username in Harpo is <span class="mono">@known</span>.</text>
+                    }
+                </p>
             }
             <label class="field">
                 <span class="field-label">Active Directory username</span>

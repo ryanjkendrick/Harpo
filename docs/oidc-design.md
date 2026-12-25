@@ -167,14 +167,22 @@ is only another way in.
 - Nobody gets a name from the provider here, so `UsernameClaim` and the admin settings aren't used. Harpo
   warns at startup if they are set.
 - **A link made at a site without AD isn't enough.** There the provider may give somebody the name of an AD
-  site admin. So a link records whether the person was found in AD, and a site with AD asks those of whom that
-  isn't known. If they are someone else in AD, a site admin has to settle it. Once is enough for all sites.
-- **AD is asked at every sign-in** through the provider whether the account is there and enabled and
-  whether it is a site admin, and every 15 minutes after that. If it can't be asked, nobody gets in.
+  site admin. So a link records which account in AD is the person's, and a site with AD asks those of whom that
+  isn't known. If they are someone else in AD, a site admin has to settle it.
+- **The link is to the account, not its name.** It keeps AD's `objectGUID`, which stays when somebody is renamed.
+  If the account that has the name now is another one, the person is asked again, and doesn't get its rights: `jsmith` may have
+  gone to a new colleague. Who had the name before keeps it in Harpo until a site admin links them to their new one.
+  A link can have several accounts: sites with different directories each ask once, and an account that was deleted and
+  made again is confirmed with its password.
+- **AD is asked at every sign-in** through the provider whether the account is there, enabled and not past its end date,
+  whether it is the same one, and whether it is a site admin, and every 15 minutes after that. If it can't be asked, nobody gets in.
+- **Adding to a group** goes by AD too: a name that AD doesn't know, or that is another account there than the linked one, is refused,
+  and so is somebody who hasn't confirmed who they are.
 - Local accounts at such a site aren't linked. They go on with their own password.
 - One-time codes that somebody from AD set up in Harpo are asked for once more, with the password, and kept:
   if the link is ever removed, the password needs them again.
-- Removing a link here lets the person prove their name again. To keep somebody out, disable them in AD.
+- After a link is removed, at whichever site, the person can prove their name again at a site with AD, which gives it back to them at all sites.
+  To keep somebody out, disable them in AD.
 - It needs the AD service account (`Auth__Ldap__ServiceUser`), because without a password
   Harpo can't ask AD anything otherwise.
 - `Auth__Ldap__PasswordSignIn=false` refuses AD passwords on the sign-in form, also for
@@ -258,7 +266,7 @@ and refused first sign-ins. A sign-in says that it came through the provider.
 | Table | Holds | Replicates |
 | --- | --- | --- |
 | `SignInLinks` | Provider, permanent id, username, when it was made. Never changes | Yes |
-| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed. Also whether the person was found in AD | Yes |
+| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed. Also which accounts in AD are the person's | Yes |
 | `SignInProfiles` | The display name from the provider, and the last sign-in to within a day | Yes |
 | `LinkNotices` | One row for each time a site admin linked someone to an existing name | Yes |
 | `RefusedSignIns` | For the list above | No |
@@ -287,8 +295,9 @@ The refresh token joins master key rotation.
 - A site doesn't know who is in the directory of another. If a name with something under it is linked, the
   page says that whoever uses it with a directory password no longer can, without knowing if there is such a person.
 - With AD, somebody who is disabled only at the provider can stay signed in for as long as they are busy, as with AD today.
-- A name proven against the AD of one site counts at every site with AD. Sites with different directories already
-  share one set of usernames, with or without a provider.
+- With AD, only the disabled flag and the end date keep an account out that comes through the provider. A locked account, or one whose password has
+  expired, gets in, as the provider has checked the person in its own way.
+- A site whose provider is taken out again refuses the passwords of linked people until their links are removed. It says so in the log.
 - `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
   at the site where that is done, not at others.
 - Somebody who has another person's old password, and an account at the provider, can link

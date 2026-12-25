@@ -15,6 +15,8 @@ public class DevAuthOptions
         public bool IsSiteAdmin { get; set; }
         /// <summary>Stands in for an account disabled in AD: it cannot sign in or be added to a group.</summary>
         public bool Disabled { get; set; }
+        /// <summary>Stands in for AD's objectGUID, for tests.</summary>
+        public string Id { get; set; } = "";
     }
 }
 
@@ -39,7 +41,7 @@ public class DevAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         {
             if (user.Username.ToLowerInvariant() == normalized && FixedTimeEquals(user.Password, password) && !user.Disabled)
             {
-                return Task.FromResult<AuthResult?>(new AuthResult(normalized, DisplayNameOf(user), user.IsSiteAdmin));
+                return Task.FromResult<AuthResult?>(new AuthResult(normalized, DisplayNameOf(user), user.IsSiteAdmin, DirectoryId: user.Id));
             }
         }
         return Task.FromResult<AuthResult?>(null);
@@ -56,7 +58,7 @@ public class DevAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         var user = _options.DevUsers.FirstOrDefault(u => u.Username.ToLowerInvariant() == normalized);
         return Task.FromResult(user is null || user.Disabled
             ? RevalidationResult.Disabled
-            : RevalidationResult.Active(user.IsSiteAdmin));
+            : RevalidationResult.Active(user.IsSiteAdmin, user.Id));
     }
 
     /// <summary>The configured user list is always available, so the answer is Found or NotFound.</summary>
@@ -86,7 +88,7 @@ public class DevAuthenticator : IAuthenticator, IAccountStatus, IDirectory
     }
 
     private static DirectoryAccount ToAccount(DevAuthOptions.DevUser user) =>
-        new(user.Username.Trim().ToLowerInvariant(), DisplayNameOf(user), user.Disabled);
+        new(user.Username.Trim().ToLowerInvariant(), DisplayNameOf(user), user.Disabled, user.Id);
 
     private static string DisplayNameOf(DevAuthOptions.DevUser user) =>
         string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName;

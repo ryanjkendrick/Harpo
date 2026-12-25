@@ -4,6 +4,8 @@ using Harpo.Security;
 using Harpo.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Harpo.Tests;
 
@@ -135,7 +137,7 @@ public class ProviderWithDirectoryTests
 
         Assert.Equal(("bob", false), (bob.Username, bob.IsSiteAdmin)); // a site admin only by what the provider says
         Assert.Equal(vault.Id, (await site.Local.Groups.EnsurePersonalVaultAsync(bob)).Id);
-        Assert.True((await StateAsync(site.Local.Site, "bob"))!.InDirectory);
+        Assert.Equal(_ad.Users.DevUsers.Single(u => u.Username == "bob").Id, (await StateAsync(site.Local.Site, "bob"))!.DirectoryIds);
         Assert.Empty(await site.Links.GetRefusedAsync(Root));
         Assert.Contains("with their Active Directory password", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkMake)).Detail);
         Assert.False(await site.Local.IsLiveAsync(before));
@@ -184,6 +186,35 @@ public class ProviderWithDirectoryTests
 
         Assert.Contains("another person's", (await ProveAsync(site, id)).Problem);
         Assert.Single(await site.Links.GetLinksAsync(Root));
+    }
+
+    [Fact]
+    public async Task Nor_if_two_people_give_the_password_at_the_same_time()
+    {
+        await using var site = await StartAsync();
+        var bob = (await _ad.AuthenticateAsync("bob", "bob", default))!; // both have passed the first check
+        await site.Links.ProveAsync(new ProviderPerson(FakeProvider.Issuer, "7", "", "Bob"), bob, staysAdmin: false);
+
+        var refusal = await Assert.ThrowsAsync<VaultValidationException>(() =>
+            site.Links.ProveAsync(new ProviderPerson(FakeProvider.Issuer, "8", "", "Another"), bob, staysAdmin: false));
+
+        Assert.Contains("another person's", refusal.Message);
+        Assert.Single(await site.Links.GetLinksAsync(Root));
+        await Assert.ThrowsAsync<VaultValidationException>(() => // nor without knowing which account it was
+            site.Links.ProveAsync(new ProviderPerson(FakeProvider.Issuer, "9", "", "Ada"), new AuthResult("ada", "Ada", false), staysAdmin: false));
+    }
+
+    [Fact]
+    public async Task Nobody_is_new_here_even_if_a_site_admin_links_them_while_they_are_asked()
+    {
+        await using var site = await StartAsync();
+        var id = await AskedAsync(site, Bob());
+        await site.Links.LinkAsync(Root, (await site.Links.GetRefusedAsync(Root)).Single().Id, "bob", confirmed: true);
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Disabled = true;
+
+        Assert.Null(await site.FirstTimes.FindAsync(id)); // the page sends them back to the sign-in, which asks the directory
+        Assert.Null((await site.FirstTimes.NewAsync(id)).Principal);
+        Assert.Empty(await site.SessionsAsync());
     }
 
     [Fact]
@@ -262,6 +293,29 @@ public class ProviderWithDirectoryTests
         await Assert.ThrowsAsync<SessionRefusedException>(() => after.CreateAsync(new AuthResult("ada", "Ada", true)));
     }
 
+    [Theory]
+    [InlineData(true, false, false, false, typeof(LdapAuthenticator), typeof(LdapAuthenticator))]
+    [InlineData(true, true, false, false, typeof(DirectoryAndLocalAuthenticator<LdapAuthenticator>), typeof(DirectoryAndLocalAuthenticator<LdapAuthenticator>))]
+    [InlineData(true, false, true, false, typeof(LdapAuthenticator), typeof(LdapAuthenticator))]
+    [InlineData(true, false, true, true, typeof(NoPasswords), typeof(LdapAuthenticator))]
+    [InlineData(true, true, true, false, typeof(DirectoryAndLocalAuthenticator<LdapAuthenticator>), typeof(DirectoryAndLocalAuthenticator<LdapAuthenticator>))]
+    [InlineData(true, true, true, true, typeof(LocalAuthenticator), typeof(DirectoryAndLocalAuthenticator<LdapAuthenticator>))]
+    [InlineData(false, true, false, false, typeof(LocalAuthenticator), typeof(LocalAuthenticator))]
+    [InlineData(false, false, true, false, typeof(NoPasswords), typeof(NoPasswords))]
+    [InlineData(false, true, true, false, typeof(LocalAuthenticator), typeof(LocalAuthenticator))]
+    public void What_checks_passwords_on_the_form_and_at_the_question(bool directory, bool local, bool provider, bool proofOnly, Type form, Type question)
+    {
+        using var site = new TestSite("hq");
+        var services = new ServiceCollection().AddLogging().AddSingleton<IDbContextFactory<HarpoDbContext>>(site.Db).AddSingleton(site.Crypto)
+            .AddSingleton(new LocalPasswords(site.Crypto, Options.Create(new LocalPasswordOptions())))
+            .AddSingleton(Options.Create(new LdapOptions { Server = "dc.invalid", SearchBase = "DC=corp", ServiceUser = "svc", ServicePassword = "x" }));
+        using var built = services.AddSignInMethods(new SignInMethods(directory, local, Provider: provider, ProofOnly: proofOnly)).BuildServiceProvider();
+
+        Assert.IsType(form, built.GetRequiredService<IAuthenticator>());
+        Assert.IsType(question, built.GetRequiredService<OldPasswords>().Authenticator);
+        Assert.IsType(question, built.GetRequiredService<IAccountStatus>()); // who may stay does not depend on how they came in
+    }
+
     // ---- who may stay ----
 
     [Fact]
@@ -317,7 +371,145 @@ public class ProviderWithDirectoryTests
         Assert.Equal("/login?Problem=NotInDirectory", await site.SignInAsync(Bob()));
 
         Assert.Empty(await site.WhoAsync());
-        Assert.Contains("disabled in the directory", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkRefuse)).Detail);
+        Assert.Contains("disabled or expired in the directory", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkRefuse)).Detail);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("0", false)]
+    [InlineData("9223372036854775807", false)] // both mean never
+    [InlineData("not a number", false)]
+    [InlineData("134115264000000000", false)] // 2025-12-31, the very moment before
+    [InlineData("134115263999999999", true)]
+    [InlineData("116444736000000000", true)]
+    public void An_account_ends_on_its_date(string? accountExpires, bool expired) =>
+        Assert.Equal(expired, LdapAuthenticator.HasExpired(accountExpires, DateTime.FromFileTimeUtc(134115264000000000).AddTicks(-1)));
+
+    /// <summary>"bob" is called "bob.baker" now, and somebody new, a site admin, is "bob".</summary>
+    private void RenameAndReuse()
+    {
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Username = "bob.baker";
+        _ad.Users.DevUsers.Add(new DevAuthOptions.DevUser { Username = "bob", Password = "robert", DisplayName = "Robert Newman", IsSiteAdmin = true });
+    }
+
+    [Fact]
+    public async Task Whoever_gets_a_username_in_the_directory_later_does_not_share_it_with_the_one_who_had_it()
+    {
+        await using var site = await StartAsync();
+        var before = await LinkedAsync(site, Bob());
+        var group = await site.Local.Groups.CreateGroupAsync(Root, "Ops", "");
+        RenameAndReuse();
+
+        // Signed in, until the directory is asked the next time.
+        await site.SweepAsync(Due);
+        Assert.False(await site.Local.IsLiveAsync(before));
+        Assert.Contains(site.Local.Sessions.TakeEnded(), e => e is { Username: "bob", Reason: EndedSessions.LinkUnproven, Count: 1 });
+
+        // Not let in again with the rights of the other, but asked who they are, and why.
+        var id = await AskedAsync(site, Bob());
+        Assert.Empty(await site.SessionsAsync());
+        Assert.Equal(new FirstSignIn("Bob Baker", null, null, null, Known: "bob", IsAnother: true), await site.FirstTimes.FindAsync(id));
+        Assert.Contains("another account has the username", Assert.Single(await site.AuditAsync(AuditActions.SignInLinkRefuse)).Detail);
+        Assert.Contains("already use Harpo as 'bob'", (await ProveAsync(site, id, "bob.baker", "bob")).Problem);
+        Assert.NotNull((await site.FirstTimes.NewAsync(id)).Problem);
+
+        // The other cannot take over what is Bob's, and nobody is added to a group by mistake.
+        Assert.Contains("another person's", (await ProveAsync(site, await AskedAsync(site, new Someone("8", "robert")), "bob", "robert")).Problem);
+        Assert.Null(await site.Local.TrySignInAsync("bob", "robert"));
+        Assert.Contains("'bob' is Robert Newman now, but in Harpo the name still belongs to Bob Baker",
+            (await Assert.ThrowsAsync<VaultValidationException>(() => site.Local.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer))).Message);
+
+        await site.Links.MoveAsync(Root, await LinkIdAsync(site, "bob"), "bob.baker", confirmed: true);
+        site.NewBrowser();
+        Assert.Equal("/groups", await site.SignInAsync(Bob()));
+        Assert.DoesNotContain(await site.WhoAsync(), c => c.Contains(HarpoClaims.SiteAdminRole));
+    }
+
+    [Fact]
+    public async Task An_account_that_was_deleted_and_made_again_is_confirmed_with_its_password()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        _ad.Users.DevUsers.RemoveAll(u => u.Username == "bob");
+        _ad.Users.DevUsers.Add(new DevAuthOptions.DevUser { Username = "bob", Password = "new", DisplayName = "Bob again" });
+
+        var id = await AskedAsync(site, Bob());
+        Assert.NotNull((await ProveAsync(site, id, "bob", "new")).Principal);
+
+        Assert.Equal(2, (await StateAsync(site.Local.Site, "bob"))!.DirectoryIds.Split(' ').Length);
+        site.NewBrowser();
+        Assert.Equal("/groups", await site.SignInAsync(Bob()));
+    }
+
+    [Fact]
+    public async Task At_a_site_with_another_directory_they_prove_the_name_there_too()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        var other = new FakeDirectory();
+        other.Users.DevUsers.Single().Password = "other";
+        other.Users.DevUsers.Single().IsSiteAdmin = true;
+        await using var branch = await ProviderSite.StartAsync(Settings(), time: _clock, directory: other);
+        await branch.Local.Site.PullFromAsync(site.Local.Site, viaJson: true);
+
+        var id = await AskedAsync(branch, Bob());
+        Assert.NotNull((await ProveAsync(branch, id, "bob", "bob")).Problem);
+        Assert.True(UserContext.FromPrincipal((await ProveAsync(branch, id, "bob", "other")).Principal!).IsSiteAdmin);
+
+        // Which does not make the first site ask again.
+        await site.Local.Site.PullFromAsync(branch.Local.Site, viaJson: true);
+        site.NewBrowser();
+        Assert.Equal("/groups", await site.SignInAsync(Bob()));
+        branch.NewBrowser();
+        Assert.Equal("/groups", await branch.SignInAsync(Bob()));
+    }
+
+    [Fact]
+    public async Task A_sign_in_the_directory_refuses_does_not_count_as_one()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        var last = (await site.Links.GetLinksAsync(Root)).Single().LastSignInUtc;
+        _clock.Advance(TimeSpan.FromDays(3));
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Disabled = true;
+        site.NewBrowser();
+        await site.SignInAsync(Bob());
+        Assert.Equal(last, (await site.Links.GetLinksAsync(Root)).Single().LastSignInUtc);
+
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Disabled = false;
+        await site.SignInAsync(Bob());
+        Assert.Equal(_clock.GetUtcNow().UtcDateTime, (await site.Links.GetLinksAsync(Root)).Single().LastSignInUtc);
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("another")]
+    [InlineData("down")]
+    [InlineData("no admin")]
+    public async Task The_directory_is_asked_again_when_the_code_comes_later_than_the_password(string meanwhile)
+    {
+        await using var site = await StartAsync();
+        var before = (await site.Local.TrySignInAsync("ada", "ada"))!;
+        var key = site.Local.Codes.BeginSetup(before).Key;
+        string Code() => Totp.Generate(Totp.Parse(key), _clock.GetUtcNow());
+        await site.Local.Codes.ConfirmSetupAsync(before, Code(), "ada", null);
+        var id = await AskedAsync(site, new Someone("1", "x"));
+        Assert.Equal(new FirstSignInOutcome(null), await ProveAsync(site, id, "ada"));
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        var ada = _ad.Users.DevUsers.Single(u => u.Username == "ada");
+        (ada.Disabled, _ad.Down, ada.IsSiteAdmin, ada.Id) = (meanwhile == "disabled", meanwhile == "down", meanwhile != "no admin", meanwhile == "another" ? "another" : ada.Id);
+
+        var outcome = await site.FirstTimes.CodeAsync(id, Code(), Address, default);
+
+        if (meanwhile == "no admin")
+        {
+            Assert.False(UserContext.FromPrincipal(outcome.Principal!).IsSiteAdmin);
+            return;
+        }
+        Assert.Contains(meanwhile == "down" ? "cannot be reached" : "was changed just now", outcome.Problem);
+        Assert.Empty(await site.Links.GetLinksAsync(Root));
+        _ad.Down = false;
+        Assert.Equal(meanwhile == "down", (await site.FirstTimes.CodeAsync(id, Code(), Address, default)).Principal is not null); // the code was not used up
     }
 
     [Fact]
@@ -386,6 +578,83 @@ public class ProviderWithDirectoryTests
     }
 
     [Fact]
+    public async Task A_site_admin_links_nobody_to_an_account_that_is_disabled()
+    {
+        await using var site = await StartAsync();
+        await AskedAsync(site, Bob());
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Disabled = true;
+
+        var refusal = await Assert.ThrowsAsync<VaultValidationException>(async () =>
+            await site.Links.LinkAsync(Root, (await site.Links.GetRefusedAsync(Root)).Single().Id, "bob", confirmed: true));
+
+        Assert.Contains("disabled in Active Directory", refusal.Message);
+        Assert.Empty(await site.Links.GetLinksAsync(Root));
+    }
+
+    [Fact]
+    public async Task A_yes_does_not_count_for_another_account_that_reads_the_same()
+    {
+        await using var site = await StartAsync();
+        await AskedAsync(site, Bob());
+        var refused = (await site.Links.GetRefusedAsync(Root)).Single().Id;
+        var answer = await ConfirmingAdmin.AnswerAsync(() => site.Links.LinkAsync(Root, refused, "bob", null));
+        _ad.Users.DevUsers.Single(u => u.Username == "bob").Id = "another";
+
+        await Assert.ThrowsAsync<LinkQuestionException>(() => site.Links.LinkAsync(Root, refused, "bob", answer));
+        // Nor is one account shown and another one linked, if the name changes hands between two questions to the directory.
+        _ad.AfterLookup = () => _ad.Users.DevUsers.Single(u => u.Username == "bob").Id = "a third";
+        Assert.Contains("cannot be asked", (await Assert.ThrowsAsync<VaultValidationException>(() => site.Links.LinkAsync(Root, refused, "bob", confirmed: true))).Message);
+        Assert.Empty(await site.Links.GetLinksAsync(Root));
+    }
+
+    [Fact]
+    public async Task The_only_site_admin_can_change_from_the_name_another_site_gave_them()
+    {
+        await using var elsewhere = await LinkedElsewhereAsync("ada.lovelace");
+        await using var site = await StartAsync();
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+        var ada = (await site.Local.TrySignInAsync("ada", "ada"))!;
+        var link = await LinkIdAsync(site, "ada.lovelace");
+
+        Assert.Contains("or to remove 'ada.lovelace' from single sign-on", (await ProveAsync(site, await AskedAsync(site, Bob()), "ada")).Problem);
+        Assert.Contains("first remove 'ada.lovelace' from single sign-on",
+            (await Assert.ThrowsAsync<VaultValidationException>(() => site.Links.MoveAsync(ada, link, "ada", confirmed: true))).Message);
+
+        await site.Links.RemoveAsync(ada, link);
+        Assert.True((await LinkedAsync(site, Bob(), "ada")).IsSiteAdmin);
+    }
+
+    [Fact]
+    public async Task A_name_that_is_also_a_local_account_is_called_that_and_not_disabled()
+    {
+        await using var elsewhere = await LinkedElsewhereAsync("bob");
+        await using var site = await StartAsync(localAccounts: true);
+        var bob = _ad.Users.DevUsers.Single(u => u.Username == "bob");
+        _ad.Users.DevUsers.Remove(bob);
+        await site.Local.AddAsync(Root, "bob");
+        _ad.Users.DevUsers.Add(bob); // the directory came to have the name later
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+
+        var refusal = await Assert.ThrowsAsync<VaultValidationException>(async () => await site.Links.KeepAsync(Root, await LinkIdAsync(site, "bob"), confirmed: true));
+
+        Assert.Contains("'bob' is an account kept in Harpo", refusal.Message);
+    }
+
+    [Fact]
+    public async Task Without_the_provider_the_log_counts_whom_that_shuts_out()
+    {
+        await using var site = await StartAsync();
+        await LinkedAsync(site, Bob());
+        Assert.Equal(0, await site.Links.CountCutOffAsync());
+
+        var after = new SignInLinkService(site.Local.Site.Db, site.Local.Sessions, site.Local.Site.Audit, site.Local.Tracker, Options.Create(site.Local.Replication), _clock);
+        Assert.Equal(1, await after.CountCutOffAsync());
+        await after.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
+        Assert.Equal(0, await after.CountCutOffAsync());
+        Assert.NotNull(await site.Local.TrySignInAsync("bob", "bob")); // whose password works again
+    }
+
+    [Fact]
     public async Task Somebody_renamed_in_the_directory_is_linked_to_the_new_name()
     {
         await using var site = await StartAsync();
@@ -407,7 +676,7 @@ public class ProviderWithDirectoryTests
 
         await site.Links.RemoveAsync(Root, await LinkIdAsync(site, "bob"));
 
-        Assert.False((await StateAsync(site.Local.Site, "bob"))!.InDirectory);
+        Assert.Equal("", (await StateAsync(site.Local.Site, "bob"))!.DirectoryIds);
         Assert.Empty(await site.SessionsAsync());
         Assert.NotNull((await ProveAsync(site, await AskedAsync(site, Bob()))).Principal);
     }
@@ -507,5 +776,29 @@ public class ProviderWithDirectoryTests
         await Assert.ThrowsAsync<VaultValidationException>(() => site.Local.Groups.AddMemberAsync(Root, group.Id, "nobody", "", GroupRole.Viewer));
         _ad.Users.DevUsers.Add(new DevAuthOptions.DevUser { Username = "bob", Password = "bob", Disabled = true });
         Assert.Contains("disabled", (await Assert.ThrowsAsync<VaultValidationException>(() => site.Local.Groups.AddMemberAsync(Root, group.Id, "bob", "", GroupRole.Viewer))).Message);
+    }
+
+    [Fact]
+    public async Task Nobody_is_added_to_a_group_whom_the_directory_does_not_know_or_who_has_not_said_who_they_are()
+    {
+        await using var elsewhere = await LinkedElsewhereAsync("ada");
+        await using var site = await StartAsync();
+        await site.Local.Site.PullFromAsync(elsewhere.Local.Site);
+        await LinkedAsync(site, new Someone("8", "x"));
+        var group = await site.Local.Groups.CreateGroupAsync(Root, "Ops", "");
+        async Task<string> RefusedAsync(string name) =>
+            (await Assert.ThrowsAsync<VaultValidationException>(() => site.Local.Groups.AddMemberAsync(Root, group.Id, name, "", GroupRole.Viewer))).Message;
+
+        Assert.Contains("has not confirmed who they are", await RefusedAsync("ada"));
+        _ad.Down = true; // then those who have a link can still be found, but not that one
+        Assert.Equal(["bob"], (await site.Local.Groups.SearchAccountsAsync(Root, group.Id, "b")).Accounts.Select(a => a.Username));
+        Assert.Empty((await site.Local.Groups.SearchAccountsAsync(Root, group.Id, "ada")).Accounts);
+        _ad.Down = false;
+        _ad.Users.DevUsers.RemoveAll(u => u.Username == "bob");
+        Assert.Empty((await site.Local.Groups.SearchAccountsAsync(Root, group.Id, "bob")).Accounts);
+        Assert.Contains("no account named 'bob'", await RefusedAsync("bob"));
+
+        await ProveAsync(site, await AskedAsync(site, Bob("ada")), "ada");
+        await site.Local.Groups.AddMemberAsync(Root, group.Id, "ada", "", GroupRole.Viewer);
     }
 }

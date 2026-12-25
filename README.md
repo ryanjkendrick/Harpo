@@ -308,18 +308,24 @@ account (`Auth__Ldap__ServiceUser`).
 
 - **Everybody gives their Active Directory username and password once**, at their first sign-in through
   the provider. They keep their vault and groups. From then on their password alone no longer opens Harpo,
-  at any site, so set up every site first.
+  at any site, so set up every site first. Sites with different directories each ask once.
 - **Somebody without such a password**, who only ever uses a smart card or a passkey, is linked by a site
   admin under *Administration → Single sign-on → Not linked yet*. Harpo shows who has the
   username in Active Directory before you say yes.
-- **Active Directory decides** who is a site admin (`Auth__Ldap__AdminGroup`), who is disabled and who can be
-  added to groups, at every sign-in and every `Auth__RevalidateMinutes`. When someone leaves, disable them there: the
-  provider is not asked about people who are signed in.
+- **Active Directory decides** who is a site admin (`Auth__Ldap__AdminGroup`), who is disabled or has expired, and who can be
+  added to groups. It is asked at every sign-in and every `Auth__RevalidateMinutes`. When someone leaves, disable them there: the
+  provider is not asked about people who are signed in. A locked account, or a password that has expired or must be
+  changed, keeps nobody out who comes through the provider.
 - **`Auth__Ldap__PasswordSignIn=false`** takes Active Directory passwords off the sign-in form. Until you set it, a password
   alone still opens Harpo for everybody who has not been through the provider, and the log says so at the
-  start. The passwords still work for that one question.
+  start. The passwords still work for that one question. Do this last, once a site admin has signed in through the provider.
 - **Somebody renamed in Active Directory** (a new `sAMAccountName`) is refused until a site admin links them to the
-  new name. What they stored stays with the old one, as it does without a provider.
+  new name. What they stored stays with the old one, as it does without a provider. Harpo remembers the account
+  itself (its `objectGUID`), so if the old name goes to somebody else, neither of the two gets in as the other.
+- **Going back to passwords alone:** first remove everybody's link under *Administration → Single sign-on*, with your own last by another
+  site admin, or keep a site admin with an account kept in Harpo. Only then take the `Auth__Oidc__*` settings out. A linked
+  person's password is refused also without them, and the log says at the start how many that shuts out. Putting
+  the settings back undoes it.
 - **If the provider or Active Directory is down**, nobody gets in through the provider. An account kept in Harpo
   (`Auth__LocalAccounts=true`), with one-time codes switched on, is the way around it. Such an account stays
   as it is: only names from Active Directory can be linked here.
@@ -383,8 +389,8 @@ How a sign-in becomes that identity:
 user's password, so once they are signed in it cannot ask the directory about
 them on its own. With `Auth__Ldap__ServiceUser` set, it re-checks every
 signed-in account every `Auth__RevalidateMinutes` (15): it binds as the service
-account and reads the user's `userAccountControl` and `memberOf`. An account
-that is **disabled** (or deleted, or moved out of `SearchBase`) loses all its
+account and reads the user's `userAccountControl`, `accountExpires` and `memberOf`. An account
+that is **disabled** (or past its end date, deleted, or moved out of `SearchBase`) loses all its
 sessions — every tab, every request, the offline snapshot API — within that
 interval plus 30 seconds; one whose **site-admin membership changed** is
 signed out so the new role applies at the next sign-in. Any domain user can
@@ -397,7 +403,7 @@ user keeps a session they already have until it expires (`Auth__SessionHours`,
 8 hours idle by default) or they sign out; a fresh sign-in is refused
 immediately either way. If that is too long for you and a service account is
 not an option, shorten `Auth__SessionHours` or set
-`Auth__SlidingExpiration=false`. Only the disabled flag is read: an account
+`Auth__SlidingExpiration=false`. Only the disabled flag and the end date are read: an account
 that is merely locked out or whose password expired keeps its session.
 
 **Adding members, and the service account.** The same service account lets
@@ -1517,7 +1523,9 @@ one.
   Upgrade every site first: until then nobody new can sign in through the provider. Accounts
   kept in Harpo and people from Active Directory can be carried over. A
   site on `Oidc` cannot go back to 0.10, unless it also has accounts kept in Harpo. One on `Ldap`
-  can, once the `Auth__Oidc__*` settings are out: the Active Directory passwords work again there.
+  can, once the `Auth__Oidc__*` settings are out: the Active Directory passwords work again there. (On 0.11
+  itself they do not while people are linked: see "Together with Active Directory".) Accounts in Active Directory whose end date
+  has passed now lose their sessions like disabled ones, with or without single sign-on.
 - **Upgrading from 0.9 to 0.10: keep your own compose file** and change only the image
   tag in it. The `docker-compose.yml` here now sets up accounts kept in Harpo, with
   Active Directory as a block to uncomment. If it replaces the file of a site on

@@ -521,6 +521,17 @@ public sealed class SessionService
                     break;
 
                 case DirectoryAccountStatus.Active:
+                    // Somebody else may have been given the username: not whom the link was made for.
+                    var linkIds = _methods.Directory ? account.Select(s => s.LinkId).OfType<Guid>().Distinct().ToList() : [];
+                    var theirs = linkIds.Count > 0 ? await SignInLinkService.DirectoryIdsAsync(db, linkIds, ct) : [];
+                    var others = linkIds.Where(l => !SignInLinkService.IsAmong(theirs.GetValueOrDefault(l, ""), result.DirectoryId)).ToList();
+                    if (others.Count > 0)
+                    {
+                        var endedByLink = await DeleteAsync(db.UserSessions.Where(s => s.Username == account.Key && s.LinkId != null && others.Contains(s.LinkId.Value)), ct);
+                        ended += endedByLink;
+                        NoteEnded(account.Key, EndedSessions.LinkUnproven, endedByLink);
+                        _logger.LogWarning("Another account has the username {User} in the directory now: ended {Count} session(s)", account.Key, endedByLink);
+                    }
                     var roleChanged = account.Where(s => s.IsSiteAdmin != result.IsSiteAdmin).Select(s => s.Id).ToList();
                     if (roleChanged.Count > 0)
                     {

@@ -188,6 +188,7 @@
                     <text>
                         <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until
                         @(Methods.ProviderWithDirectory ? "they give the Active Directory password of that name, or you" : "you") say that the name is theirs.
+                        @(Methods.Directory ? "" : "At a site that uses Active Directory, giving the password of that name there is enough.")
                         This is for a link that was a mistake. For someone who has left, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "where they sign in").
                     </text>
                 }

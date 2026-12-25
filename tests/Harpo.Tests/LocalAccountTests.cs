@@ -30,6 +30,10 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
     private bool Ask(string username)
     {
         Asked.Add(username);
+        foreach (var user in Users.DevUsers.Where(u => u.Id.Length == 0))
+        {
+            user.Id = Guid.NewGuid().ToString("N"); // stays with it, whatever it is called later
+        }
         return !Down;
     }
 
@@ -38,10 +42,17 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
             : throw new AuthenticationUnavailableException("The directory is down.");
 
     public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct) =>
-        Ask(username) ? _inner.RevalidateAsync(username, ct) : Task.FromResult(RevalidationResult.Unknown);
+        Ask(username) ? _inner.RevalidateAsync(username, ct) : Task.FromResult(RevalidationResult.Unavailable); // as LDAP says it
 
-    public Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct) =>
-        Ask(username) ? _inner.LookupAccountAsync(username, ct) : Task.FromResult(DirectoryLookup.Unavailable);
+    /// <summary>What happens there right after somebody was looked up.</summary>
+    public Action? AfterLookup { get; set; }
+
+    public async Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct)
+    {
+        var found = Ask(username) ? await _inner.LookupAccountAsync(username, ct) : DirectoryLookup.Unavailable;
+        AfterLookup?.Invoke();
+        return found;
+    }
 
     public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken ct) =>
         Down ? Task.FromResult(DirectorySearchResult.Unavailable) : _inner.SearchAccountsAsync(term, limit, ct);
@@ -96,7 +107,7 @@ public sealed class LocalSite : IDisposable
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
         SignInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
+        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator, Methods);
         Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, SignInAudit, Throttle, (IDirectory)authenticator, Tracker,
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, SignInAudit, Throttle, authenticator, Site.Time,

@@ -50,10 +50,12 @@ public class SignInLinkState : IReplicatedRow
     public string DecidedBy { get; set; } = "";
     public DateTime DecidedAtUtc { get; set; }
     /// <summary>
-    /// Whether the person was found to be the one with the username in Active Directory: they gave its
-    /// password, or a site admin was shown who has the name there. A site with a directory takes no link without.
+    /// The accounts in Active Directory found to be the person's, by <see cref="Security.DirectoryAccount.Id"/>,
+    /// separated by spaces: they gave the password, or a site admin was shown who has the name there. A site
+    /// with a directory takes no link unless the account that has the username there now is one of them, as a
+    /// username can go to somebody else. More than one if sites have different directories.
     /// </summary>
-    public bool InDirectory { get; set; }
+    public string DirectoryIds { get; set; } = "";
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

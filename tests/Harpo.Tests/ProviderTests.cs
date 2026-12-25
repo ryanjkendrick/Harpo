@@ -227,7 +227,7 @@ public sealed class ProviderSite : IAsyncDisposable
         ProviderSignIn.Add(builder.Services, settings);
         // Not by registering the clock, which ASP.NET Core's handler would go by, too.
         FirstTimes = new FirstSignInService(
-            Local.Site.Db, Local.Methods, settings, Links, Local.SignIn, Local.OldPasswords, Local.Sessions, Local.Codes, Local.Site.Time);
+            Local.Site.Db, Local.Methods, settings, Links, Local.SignIn, Local.OldPasswords, Local.Sessions, Local.Codes, Local.Status, Local.Site.Time);
         builder.Services.AddSingleton(FirstTimes);
         builder.Services.Configure<OpenIdConnectOptions>(ProviderSignIn.Scheme, o => o.BackchannelHttpHandler = Provider);
         _app = builder.Build();
