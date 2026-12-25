@@ -482,9 +482,11 @@ public class VaultService
     /// If both changed the same one, nothing is saved and <see cref="EntryChangedException"/>
     /// says so. Null replaces every field.
     /// </param>
+    /// <param name="newPassword">Becomes the current password together with the rest; empty keeps the current one.</param>
     public async Task UpdateEntryAsync(
         UserContext user, Guid entryId, string name, string icon, string url, string username, string notes,
-        string totpSecret = "", bool clearTotp = false, CancellationToken ct = default, EntryView? seen = null)
+        string totpSecret = "", bool clearTotp = false, CancellationToken ct = default, EntryView? seen = null,
+        string newPassword = "")
     {
         name = name.Trim();
         if (name.Length == 0)
@@ -530,8 +532,16 @@ public class VaultService
                 entry.EncryptedTotpSecret = encryptedTotp;
                 totpChanged = true;
             }
+            if (newPassword.Length > 0)
+            {
+                db.PasswordRevisions.Add(NewRevision(entry.Id, newPassword, user, _time.GetUtcNow().UtcDateTime));
+            }
             entry.UpdatedBy = user.Username;
             await db.SaveChangesAsync(ct);
+        }
+        if (newPassword.Length > 0)
+        {
+            _logger.LogInformation("{User} changed the password of entry {Entry}", user.Username, entryId);
         }
         if (totpChanged)
         {
@@ -564,7 +574,7 @@ public class VaultService
             string Tidy(string stored) => field == "url" ? NormalizeUrl(stored) : stored.Trim();
             if (mine == Tidy(was))
             {
-                return current;
+                return Tidy(current);
             }
             if (changedUnseen || (Tidy(current) != Tidy(was) && Tidy(current) != mine))
             {

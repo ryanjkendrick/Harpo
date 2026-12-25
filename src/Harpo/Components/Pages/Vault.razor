@@ -1259,11 +1259,7 @@
             {
                 await Passwords.UpdateEntryAsync(_user!, entryId,
                     editor.Name, editor.Icon, editor.Url, editor.Username, editor.Notes,
-                    editor.Totp, editor.RemoveTotp, seen: seen);
-                if (editor.Password.Length > 0)
-                {
-                    await Passwords.ChangePasswordAsync(_user!, entryId, editor.Password);
-                }
+                    editor.Totp, editor.RemoveTotp, seen: seen, newPassword: editor.Password);
                 ShowToast("Saved");
             }
             if (ReferenceEquals(_editor, editor))

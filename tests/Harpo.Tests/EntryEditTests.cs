@@ -109,6 +109,38 @@ public class EntryEditTests : IDisposable
     }
 
     [Fact]
+    public async Task Saving_gives_a_url_stored_without_a_scheme_its_scheme()
+    {
+        var opened = await OpenAsync();
+        await using (var db = _site.Db.CreateDbContext())
+        {
+            (await db.PasswordEntries.SingleAsync()).Url = "router.local";
+            await db.SaveChangesAsync();
+        }
+        await SaveAsync(Alice, await _site.Vault.GetEntryAsync(Alice, opened.Entry.Id), url: "https://router.local");
+        Assert.Equal("https://router.local", (await StoredAsync(opened)).Url);
+    }
+
+    [Fact]
+    public async Task A_new_password_is_saved_with_the_fields_or_not_at_all()
+    {
+        var seen = await OpenAsync();
+        await SaveAsync(Bob, seen, notes: "bobs");
+
+        Task SaveWithPassword(string notes, EntryView from) => _site.Vault.UpdateEntryAsync(Alice, seen.Entry.Id, seen.Entry.Name,
+            seen.Entry.Icon, seen.Entry.Url, seen.Entry.Username, notes, seen: from, newPassword: "new");
+
+        var refused = await Assert.ThrowsAsync<EntryChangedException>(() => SaveWithPassword("mine", seen));
+        Assert.Equal("pw", await _site.Vault.RevealPasswordAsync(Alice, seen.Entry.Id));
+
+        await SaveWithPassword("mine", refused.Now);
+        Assert.Equal("new", await _site.Vault.RevealPasswordAsync(Alice, seen.Entry.Id));
+        Assert.Equal("mine", (await StoredAsync(seen)).Notes);
+        await using var db = _site.Db.CreateDbContext();
+        Assert.Equal(2, await db.PasswordRevisions.CountAsync());
+    }
+
+    [Fact]
     public async Task Removing_a_two_factor_secret_twice_is_no_clash()
     {
         var seen = await OpenAsync(totp: Secret);
