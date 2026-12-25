@@ -309,7 +309,7 @@ public sealed class AccountService
                     throw new NameInUseException(
                         $"'{account.Account.Username}' still has {belongs}. That stays with the username: " + (linked
                             ? "somebody from single sign-on has it too, and gets all of that once you say, under Single sign-on, that the username is theirs."
-                            : "whoever signs in with it next, through a directory or with a new account, gets it too."));
+                            : "whoever signs in with it next, through a directory or with a new account, normally gets it too."));
                 }
             }
             await MarkRemovedAsync(db, account, ct);

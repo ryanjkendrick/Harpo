@@ -179,7 +179,7 @@
                 {
                     <div class="form-row add-member-row">
                         <div class="field">
-                            <label class="field-label" for="new-member-username">@(Methods.OnlyLocalAccounts || Methods.Provider ? "Username" : "AD username")</label>
+                            <label class="field-label" for="new-member-username">@(HasDirectory ? "AD username" : "Username")</label>
                             <div class="member-picker">
                                 <input id="new-member-username" @ref="_usernameInput" autocomplete="off" spellcheck="false"
                                        @bind="_newMemberUsername" @bind:event="oninput" @bind:after="OnUsernameInputAsync"
@@ -212,7 +212,7 @@
                             <span id="member-suggestion-status" class="visually-hidden" role="status">@_suggestionStatus</span>
                         </div>
                         <label class="field">
-                            <span class="field-label">@(_picked is null ? "Display name (optional)" : (Methods.OnlyLocalAccounts || Methods.Provider ? "Display name (from the account)" : "Display name (from the directory)"))</span>
+                            <span class="field-label">@(_picked is null ? "Display name (optional)" : (HasDirectory ? "Display name (from the directory)" : "Display name (from the account)"))</span>
                             <input @bind="_newMemberDisplayName" readonly="@(_picked is not null)" @onfocus="() => CancelSearch()" />
                         </label>
                         <label class="field">
@@ -225,7 +225,7 @@
                         </label>
                         <button class="btn btn-primary" @onclick="AddMemberAsync">Add member</button>
                     </div>
-                    @if (_directoryUnavailable && !Methods.Provider)
+                    @if (_directoryUnavailable && HasDirectory)
                     {
                         <p class="muted form-hint directory-note">
                             Harpo cannot check the directory (no service account is configured, or the directory is
@@ -237,7 +237,7 @@
                         {
                             <text>The person needs an account first; a site administrator can create one on the Administration page.</text>
                         }
-                        else if (Methods.Provider)
+                        else if (!HasDirectory)
                         {
                             <text>
                                 Harpo suggests everybody who has signed in with @Provider.DisplayName. Someone who has not yet can be added in
@@ -280,6 +280,9 @@
 </div>
 
 @code {
+    /// <summary>Whether usernames are those of Active Directory (or stand for them, in Development mode).</summary>
+    private bool HasDirectory => Methods.Directory || Methods.Development;
+
     [Parameter] public Guid Id { get; set; }
 
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;

@@ -8,7 +8,7 @@
     <h2>Single sign-on</h2>
     <p class="muted">
         Everybody who signs in with @(Methods.Provider ? Provider.DisplayName : "single sign-on at another site"). A username goes to one person
-        there, whatever they are called later. When someone leaves, disable them there: their session here ends within minutes.
+        there, whatever they are called later. When someone leaves, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "there"): their session here ends within minutes.
     </p>
 
     @if (_links is null)
@@ -26,10 +26,12 @@
         }
         if (_refused.Count > 0)
         {
-            <h3>Refused</h3>
+            <h3>@(Methods.ProviderWithDirectory ? "Not linked yet" : "Refused")</h3>
             <p class="muted">
-                They signed in with @Provider.DisplayName in the last @SignInLinkService.RefusalsKept.Days days, but got no username here. If somebody used Harpo
-                before, link them to the username they had.
+                They signed in with @Provider.DisplayName in the last @SignInLinkService.RefusalsKept.Days days, but got no username here.
+                @(Methods.ProviderWithDirectory
+                    ? "Harpo asks them for their Active Directory username and password. Link those who have no password there, or do not know it."
+                    : "If somebody used Harpo before, link them to the username they had.")
             </p>
             <div class="table-scroll">
                 <table class="refused-table accounts-table">
@@ -106,6 +108,9 @@
                                     {
                                         case LinkState.Good: <span class="badge badge-ok">active</span> break;
                                         case LinkState.Blocked: <span class="badge badge-error">not settled</span> break;
+                                        case LinkState.Unproven:
+                                            <span class="badge badge-unverified" title="Linked at a site without Active Directory. They are asked for their Active Directory password when they sign in here.">not confirmed</span>
+                                            break;
                                         default: <span class="badge">removed</span> break;
                                     }
                                 </td>
@@ -114,14 +119,18 @@
                                 <td class="cell-actions">
                                     @if (link.State != LinkState.Good)
                                     {
-                                        <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: true)">It is theirs…</button>
+                                        <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, Change.Keep)">It is theirs…</button>
+                                    }
+                                    @if (link is { State: LinkState.Removed, HoldsName: true } && !_links.Any(l => l.Username == link.Username && l.State != LinkState.Removed))
+                                    {
+                                        <button class="btn btn-ghost btn-sm" title="@($"Nobody else gets '{link.Username}' in the meantime: it was another account in Active Directory.")" @onclick="() => AskAsync(link, Change.Free)">Free the username…</button>
                                     }
                                     @if (link.State != LinkState.Removed)
                                     {
                                         <button class="btn btn-ghost btn-sm" @onclick="() => OpenLink(link)">Link to…</button>
                                         @if (link.Id != User.LinkId)
                                         {
-                                            <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, keep: false)">Remove…</button>
+                                            <button class="btn btn-ghost btn-sm" @onclick="() => AskAsync(link, Change.Remove)">Remove…</button>
                                         }
                                     }
                                 </td>
@@ -142,6 +151,7 @@
             <strong>@_linking?.Name</strong> (@_linking?.Who).
             @(_linking?.From is { } from
                 ? $"They are '{from}' here now, and lose that name. What they stored under it stays there, and they no longer see it."
+                    + (_linking.HoldsName ? " Nobody who gets that name in Active Directory later sees it either, unless a site administrator says so." : "")
                 : "They sign in with this username from now on, whatever they are called there.")
         </p>
         <label class="field">
@@ -166,23 +176,43 @@
     </form>
 </Modal>
 
-<Modal Visible="_asked is not null" Title="@(_keep ? $"Is {_asked?.Username} theirs?" : $"Remove {_asked?.Username} from single sign-on?")" OnClose="Close">
+<Modal Visible="_asked is not null" Title="@(_change switch { Change.Keep => $"Is {_asked?.Username} theirs?", Change.Free => $"Free the username {_asked?.Username}?", _ => $"Remove {_asked?.Username} from single sign-on?" })" OnClose="Close">
     @if (_asked is { } link)
     {
         <div class="form-grid">
             <p>
-                @if (_keep)
+                @if (_change == Change.Keep)
                 {
                     <text>
                         <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider) gets the username
                         <span class="mono">@link.Username</span>, and nobody else has it any more.
                     </text>
                 }
+                else if (_change == Change.Free)
+                {
+                    <text>
+                        <span class="mono">@link.Username</span> was <strong>@link.DisplayName</strong> (<span class="mono">@link.Subject</span> at @link.Provider).
+                        Whoever has that username in Active Directory gets it here, at every site, even if that is another person, and also if it goes to
+                        somebody else there later, before they are linked. One-time codes set up under it are removed.
+                    </text>
+                }
+                else if (Methods is { Directory: true, Provider: false })
+                {
+                    <text>
+                        <strong>@link.DisplayName</strong> no longer gets in with single sign-on, at any site.
+                        @(link.WasAnothers
+                            ? "Somebody else had the username before, as another account in Active Directory, so the password of neither opens Harpo until you free it."
+                            : "Here they sign in with their Active Directory password again.")
+                        At a site with both Active Directory and single sign-on, @(link.WasAnothers ? "you have to say that the name is theirs" : "they are asked for that password, and are linked again").
+                    </text>
+                }
                 else
                 {
                     <text>
-                        <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until you
-                        say that the name is theirs. This is for a link that was a mistake. For someone who has left, disable them where they sign in.
+                        <strong>@link.DisplayName</strong> is signed out and cannot sign in as <span class="mono">@link.Username</span> again until
+                        @(Methods.ProviderWithDirectory && !link.WasAnothers ? "they give the Active Directory password of that name, or you" : "you") say that the name is theirs.
+                        @(Methods.Directory || link.WasAnothers ? "" : "At a site that uses Active Directory, giving the password of that name there is enough.")
+                        This is for a link that was a mistake. For someone who has left, disable them @(Methods.ProviderWithDirectory ? "in Active Directory" : "where they sign in").
                     </text>
                 }
             </p>
@@ -197,8 +227,11 @@
                     else
                     {
                         <text>
-                            The username has @_goes. That stays with it: whoever has the same username at a site that uses Active Directory, or gets
-                            an account with it, gets that too.
+                            The username has @_goes.
+                            @(_change == Change.Free ? "All of that goes with it."
+                                : link.WasAnothers ? "That stays with it. No Active Directory account gets it until you link somebody to the username or free it."
+                                : link.HoldsName ? "That stays with it, for the Active Directory account that this person has. Another one that gets the username does not get in until you link them or free it."
+                                : "That stays with it: whoever has the same username at a site that uses Active Directory, or gets an account with it, gets that too.")
                         </text>
                     }
                 </div>
@@ -209,8 +242,8 @@
             }
             <div class="modal-footer">
                 <button type="button" class="btn btn-ghost" @onclick="Close">Cancel</button>
-                <button type="button" class="btn @(_keep ? "btn-primary" : "btn-danger") confirm-change" disabled="@_busy" @onclick="ApplyAsync">
-                    @(_keep ? "It is theirs" : "Remove")
+                <button type="button" class="btn @(_change == Change.Keep ? "btn-primary" : "btn-danger") confirm-change" disabled="@_busy" @onclick="ApplyAsync">
+                    @(_change switch { Change.Keep => "It is theirs", Change.Free => "Free it", _ => "Remove" })
                 </button>
             </div>
         </div>
@@ -223,7 +256,9 @@
     [Parameter] public EventCallback OnChanged { get; set; }
 
     /// <param name="From">For someone who has a username here, which.</param>
-    private sealed record Linking(string Name, string Who, string? From, Func<string, string?, Task> Do);
+    private sealed record Linking(string Name, string Who, string? From, Func<string, string?, Task> Do, bool HoldsName = false);
+
+    private enum Change { Keep, Remove, Free }
 
     private const int PageSize = 25;
     private List<LinkSummary>? _links;
@@ -236,8 +271,8 @@
     private Linking? _linking;
     private string _username = "";
     private LinkSummary? _asked;
-    private bool _keep;
-    /// <summary>When a link is removed: what stays with the name.</summary>
+    private Change _change;
+    /// <summary>When a link is removed or a username freed: what stays with the name.</summary>
     private string? _goes;
     /// <summary>What would happen, once it is known: then a click means that the admin has read it.</summary>
     private LinkQuestionException? _question;
@@ -274,7 +309,7 @@
                 .Where(l => term.Length == 0
                     || l.Username.Contains(term, StringComparison.OrdinalIgnoreCase)
                     || l.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(l => l.State switch { LinkState.Blocked => 0, LinkState.Good => 1, _ => 2 }) // to be settled: never on a later page
+                .OrderBy(l => l.State switch { LinkState.Blocked => 0, LinkState.Unproven or LinkState.Good => 1, _ => 2 }) // to be settled: never on a later page
                 .ToList();
         }
     }
@@ -282,7 +317,7 @@
     private static string How(LinkSummary link) =>
         $"{link.LinkedAtUtc:yyyy-MM-dd HH:mm} UTC, " + (link.State == LinkState.Removed ? $"removed by {link.LinkedBy}"
             : link.LinkedBy.Length == 0 ? "at their first sign-in"
-            : link.LinkedBy == link.Username ? "with their old password"
+            : link.LinkedBy == link.Username ? "with their password"
             : $"by {link.LinkedBy}");
 
     protected override Task OnInitializedAsync() => LoadAsync();
@@ -337,20 +372,20 @@
     {
         Close();
         _username = "";
-        _linking = new Linking(link.DisplayName, $"{link.Subject} at {link.Provider}", link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed));
+        _linking = new Linking(link.DisplayName, $"{link.Subject} at {link.Provider}", link.Username, (username, confirmed) => Links.MoveAsync(User, link.Id, username, confirmed), link.HoldsName);
     }
 
     private Task LinkAsync() => RunAsync(() => _linking!.Do(_username, _question?.Answer));
 
-    private async Task AskAsync(LinkSummary link, bool keep)
+    private async Task AskAsync(LinkSummary link, Change change)
     {
         Close();
-        (_asked, _keep) = (link, keep);
-        if (!keep)
+        (_asked, _change) = (link, change);
+        if (change != Change.Keep)
         {
             try
             {
-                _goes = await Links.WhatGoesWithAsync(User, link.Username);
+                _goes = await Links.WhatGoesWithAsync(User, link.Username, codes: change != Change.Free);
             }
             catch (VaultAccessDeniedException ex)
             {
@@ -359,7 +394,12 @@
         }
     }
 
-    private Task ApplyAsync() => RunAsync(() => _keep ? Links.KeepAsync(User, _asked!.Id, _question?.Answer) : Links.RemoveAsync(User, _asked!.Id));
+    private Task ApplyAsync() => RunAsync(() => _change switch
+    {
+        Change.Keep => Links.KeepAsync(User, _asked!.Id, _question?.Answer),
+        Change.Free => Links.FreeAsync(User, _asked!.Id),
+        _ => Links.RemoveAsync(User, _asked!.Id),
+    });
 
     private async Task RunAsync(Func<Task> change)
     {

@@ -79,47 +79,7 @@ builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<SignInLinkService>();
 builder.Services.AddSingleton<SetupService>();
 builder.Services.AddHostedService<SetupCodeLogger>();
-if (devAuth)
-{
-    AddSignInMethod<DevAuthenticator>();
-}
-else if (signInMethods is { Directory: true, LocalAccounts: true })
-{
-    builder.Services.AddSingleton<LocalAuthenticator>();
-    builder.Services.AddSingleton<LdapAuthenticator>();
-    AddSignInMethod<DirectoryAndLocalAuthenticator<LdapAuthenticator>>();
-}
-else if (signInMethods is { Provider: true, LocalAccounts: true })
-{
-    // Passwords are for local accounts only, but the names of others are not known to be wrong.
-    AddSignInMethod<LocalAuthenticator>();
-    builder.Services.AddSingleton<NoPasswords>();
-    builder.Services.AddSingleton<DirectoryAndLocalAuthenticator<NoPasswords>>();
-    builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<DirectoryAndLocalAuthenticator<NoPasswords>>());
-}
-else if (signInMethods.LocalAccounts)
-{
-    AddSignInMethod<LocalAuthenticator>();
-}
-else if (signInMethods.Provider)
-{
-    AddSignInMethod<NoPasswords>();
-}
-else
-{
-    AddSignInMethod<LdapAuthenticator>();
-}
-
-// One instance does all three jobs: checking passwords, re-checking people who
-// are signed in, and looking up the accounts group admins add.
-void AddSignInMethod<T>() where T : class, IAuthenticator, IAccountStatus, IDirectory
-{
-    builder.Services.AddSingleton<T>();
-    builder.Services.AddSingleton<IAuthenticator>(sp => sp.GetRequiredService<T>());
-    builder.Services.AddSingleton<IAccountStatus>(sp => sp.GetRequiredService<T>());
-    builder.Services.AddSingleton<IDirectory>(sp => sp.GetRequiredService<T>());
-}
-
+builder.Services.AddSignInMethods(signInMethods);
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddSingleton<SignInService>();
 var secondFactor = SecondFactorService.Resolve(builder.Configuration);
@@ -164,7 +124,7 @@ builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDef
         options.ExpireTimeSpan = sessions.Lifetime;
         options.SlidingExpiration = sessions.SlidingExpiration;
     });
-var provider = OidcOptions.Read(builder.Configuration);
+var provider = OidcOptions.Read(builder.Configuration, signInMethods.ProviderWithDirectory);
 if (signInMethods.Provider)
 {
     if (provider.Problems() is { Count: > 0 } problems)
@@ -205,7 +165,7 @@ var app = builder.Build();
 
 // Fail fast on bad configuration (missing master key, missing LDAP server, ...).
 _ = app.Services.GetRequiredService<CryptoService>();
-_ = app.Services.GetRequiredService<IAuthenticator>();
+_ = app.Services.GetRequiredService<OldPasswords>(); // whatever checks passwords, also if the sign-in page does not use it
 if (devAuth)
 {
     app.Logger.LogWarning(
@@ -243,6 +203,12 @@ await Purging.FinishAsync(
 
 // Before the first request: how people sign in may have been changed since the last start.
 await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
+if (await app.Services.GetRequiredService<SignInLinkService>().CountCutOffAsync() is > 0 and var cutOff)
+{
+    app.Logger.LogWarning(
+        "{Count} people sign in with single sign-on, which is not set up at this site. They cannot sign in here, with a password either. " +
+        "Set Auth:Oidc as before or as at the other sites, or remove their links: Administration, Single sign-on.", cutOff);
+}
 
 if (secondFactor == SecondFactorPolicy.Off
     && await app.Services.GetRequiredService<SecondFactorService>().CountAsync() is > 0 and var ignored)

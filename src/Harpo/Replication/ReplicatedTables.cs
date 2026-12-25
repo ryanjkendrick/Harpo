@@ -162,6 +162,15 @@ internal static class ReplicatedTables
                 to.Settled = from.Settled;
                 to.DecidedBy = from.DecidedBy;
                 to.DecidedAtUtc = from.DecidedAtUtc;
+                to.RemovedAtUtc = from.RemovedAtUtc;
+            }),
+            // Never changed, only deleted.
+            new ReplicatedTable<LinkedAccount>(db => db.LinkedAccounts, r => r.LinkedAccounts, (from, to) =>
+            {
+                to.LinkId = from.LinkId;
+                to.Username = from.Username;
+                to.DirectoryId = from.DirectoryId;
+                to.FoundAtUtc = from.FoundAtUtc;
             }),
             new ReplicatedTable<SignInProfile>(db => db.SignInProfiles, r => r.SignInProfiles, (from, to) =>
             {

@@ -57,12 +57,13 @@ afterwards.
   or `HARPO_IMAGE`. `HARPO_HQ_PORT` and `HARPO_BRANCH_PORT` change the ports,
   and `HARPO_SHOTS` names a folder for screenshots. About 100 seconds, most of
   it waiting for open pages to notice.
-- **`single-sign-on.e2e.js`** — signing in with OpenID Connect, against a real Keycloak and two
+- **`single-sign-on.e2e.js`** — signing in with OpenID Connect, against a real Keycloak and three
   sites behind a proxy with HTTPS (`single-sign-on/compose.yml`): the way there and
   back, a site admin by role, somebody renamed at the provider (who keeps their vault, at both
   sites) and somebody else who gets the old name (who is refused, and then linked by a site admin),
   somebody with an account from before who proves it, and somebody who has none, signing out, somebody
-  disabled there and somebody who loses the role, and the provider being down. No token or
+  disabled there and somebody who loses the role, and the provider being down. The third site has a real
+  Active Directory (Samba, built from `dev/samba-ad`): people prove their name there, and it says who is a site admin, who is disabled or has expired, and whose a name is after it went to somebody else. No token or
   secret may be in a server log. Everything is on one port, 8443 or `SSO_PORT`, under names
   that only the containers and the browser know, so nothing has to be added to a hosts file.
   Needs `openssl`, and an image as above. About four minutes, most of it waiting for

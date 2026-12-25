@@ -121,7 +121,7 @@ in one transaction, which also remove any other name the person had.
 
 **Removing a link** gives the name to nobody. What belonged to that person may still be here,
 so the next one with the same name is refused, and so is that person, until a site admin says
-whose it is. That is a decision of its own (*keep*), and audited. It lists the other people with
+whose it is (with AD, the AD account they had is enough, see there). That is a decision of its own (*keep*), and audited. It lists the other people with
 the name whose removal it settles. If one turns up who isn't on the list, because the admin's
 site hadn't heard of them or because they were removed later, the question is open again. No
 clocks are compared for this.
@@ -162,14 +162,40 @@ For a company that has AD and wants its provider's multi-factor sign-in. AD goes
 who exists, who is disabled, who is a site admin and who can be added to groups. The provider
 is only another way in.
 
-- Everybody proves their AD name once, as above. After that their AD password no longer
-  opens Harpo by itself.
-- Nobody gets a name from the provider here, so `UsernameClaim` and the admin settings aren't used.
+- Everybody proves their AD name once, as above, or is linked by a site admin, who is shown who has the
+  name in AD. After that their AD password no longer opens Harpo by itself.
+- Nobody gets a name from the provider here, so `UsernameClaim` and the admin settings aren't used. Harpo
+  warns at startup if they are set.
+- **A link made at a site without AD isn't enough.** There the provider may give somebody the name of an AD
+  site admin. So a link records which account in AD is the person's, and a site with AD asks those of whom that
+  isn't known. If they are someone else in AD, a site admin has to settle it.
+- **The link is to the account, not its name.** It keeps AD's `objectGUID`, which stays when somebody is renamed.
+  If the account that has the name now is another one, the person is asked again, and doesn't get its rights: `jsmith` may have
+  gone to a new colleague. Who had the name before keeps it in Harpo until a site admin links them to their new one.
+  A link can have several accounts: sites with different directories each ask, and an account that was deleted and
+  made again is confirmed with its password. Each time is a row of its own (`LinkedAccounts`), so nothing another site does before it has heard
+  of it can undo it.
+- **What is under a name stays with the account that had it**, also after the link is moved or removed, if AD was asked who the person is before that. The rows stay, but
+  only those from after the last removal count for signing in. Another account gets the name, by password or through the provider, only
+  once a site admin links it, and is shown whose the name was and what comes with it, or frees the name (*Free the username…*). The second is for
+  sites without a provider, where nobody can be linked. It is for everybody who had the name, and removes its one-time codes, which are on the phone of
+  one of them. Both are audited. A session remembers the account it was opened as, so one opened with a password before the site heard of
+  this ends within half a minute after it does, without asking AD. If AD says that another account has the name now, sessions of the earlier one end, too.
+- **AD is asked at every sign-in** through the provider whether the account is there, enabled and not past its end date,
+  whether it is the same one, and whether it is a site admin, and every 15 minutes after that. If it can't be asked, nobody gets in.
+- **Adding to a group** goes by AD too: a name that AD doesn't know, or that is another account there than the linked one, is refused,
+  and so is somebody who hasn't confirmed who they are. If AD can't be asked, the membership is marked "unverified", as without a provider.
+- Local accounts at such a site aren't linked. They go on with their own password.
+- One-time codes that somebody from AD set up in Harpo are asked for once more, with the password, and kept:
+  if the link is ever removed, the password needs them again.
+- After a link is removed, at whichever site, the person can prove their name again at a site with AD, with the account they had, which gives it back to them at all sites.
+  If somebody else had the name before them, as another account, only a site admin can: Harpo doesn't choose between the two.
+  To keep somebody out, disable them in AD.
 - It needs the AD service account (`Auth__Ldap__ServiceUser`), because without a password
   Harpo can't ask AD anything otherwise.
 - `Auth__Ldap__PasswordSignIn=false` refuses AD passwords on the sign-in form, also for
-  people who aren't linked yet. They still work for proving a name, after the provider has let
-  the person in. Harpo warns at startup while this is on, because a password alone still opens the
+  people who aren't linked yet, and doesn't send them to AD at all. They still work for proving a name, after the provider has let
+  the person in. Harpo warns at startup while they work on the form, because a password alone still opens the
   vaults of everybody not linked yet.
 
 This avoids what the plan was worried about: getting AD names out of Entra ID, which takes a
@@ -206,7 +232,7 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 
 | What there is to ask with | What happens |
 | --- | --- |
-| AD, with its service account | As today |
+| AD, with its service account | As today. The provider isn't asked, and Harpo keeps no refresh token |
 | A refresh token from the provider | Harpo uses it. If the provider refuses it, the session ends. New claims are looked at again, so someone who lost the admin role is signed out |
 | Neither | Nobody can be asked. The session ends `Auth__SessionHours` (8) after signing in, busy or not |
 
@@ -241,19 +267,20 @@ Offline copies on a device keep working until they expire, as today.
   Any other name can be typed and is marked "unverified", as today.
 
 New audit events, under *Changes*: links made (by whom: the person, or an admin), removed,
-and refused first sign-ins. A sign-in says that it came through the provider.
+usernames freed, and refused first sign-ins. A sign-in says that it came through the provider.
 
 ## What gets stored
 
 | Table | Holds | Replicates |
 | --- | --- | --- |
 | `SignInLinks` | Provider, permanent id, username, when it was made. Never changes | Yes |
-| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed | Yes |
+| `SignInLinkStates` | What a site admin decided about a link: whose name it is, or that it is removed, and when it last was | Yes |
+| `LinkedAccounts` | Which account in AD was found to be the person's with a link, and when. One row each time; deleted when the name is freed | Yes |
 | `SignInProfiles` | The display name from the provider, and the last sign-in to within a day | Yes |
 | `LinkNotices` | One row for each time a site admin linked someone to an existing name | Yes |
 | `RefusedSignIns` | For the list above | No |
 | `GroupMembers` (existing) | New: which link a checked membership was meant for | Yes |
-| `UserSessions` (existing) | New: the way in, and the encrypted refresh token | No |
+| `UserSessions` (existing) | New: the way in, the account in AD, and the encrypted refresh token | No |
 
 The refresh token joins master key rotation.
 
@@ -264,7 +291,7 @@ The refresh token joins master key rotation.
   built so that later tables can share it.
 - **No new links while a known peer is older than 0.11**, as with local accounts in 0.10. That
   site wouldn't know the name is taken. The sign-in page says so, and Administration names the peer.
-- **Going back:** an AD site can return to 0.10, where the AD passwords work again. An `Oidc`
+- **Going back:** an AD site can return to 0.10, once the provider's settings are out. The AD passwords work again there. An `Oidc`
   site can't, unless it has local accounts.
 
 ## Known limits
@@ -276,6 +303,16 @@ The refresh token joins master key rotation.
 - Moving people before every site has the provider shuts them out of the others, see *Two sites*.
 - A site doesn't know who is in the directory of another. If a name with something under it is linked, the
   page says that whoever uses it with a directory password no longer can, without knowing if there is such a person.
+- With AD, somebody who is disabled only at the provider can stay signed in for as long as they are busy, as with AD today.
+- With AD, only the disabled flag and the end date keep an account out that comes through the provider. A locked account, or one whose password has
+  expired, gets in, as the provider has checked the person in its own way.
+- Somebody has one username in Harpo. If theirs differs between the directories of two sites, they can use only one of the sites.
+  With passwords alone they were two people to Harpo, and could use both.
+- Harpo knows which account in AD somebody has only once a site with AD has confirmed it, or an admin has linked them there. If a username goes to somebody else before that, they get what is under it, as
+  without a provider. The same goes for a name that was freed, until the next person is linked.
+- If AD is rebuilt, every account has a new id. Whoever is linked confirms theirs once more. If the links had been removed by then, each name
+  has to be freed, which takes a site admin who was never linked or has an account kept in Harpo.
+- A site whose provider is taken out again refuses the passwords of linked people until their links are removed. It says so in the log.
 - `AdminUsers` is a setting of each site. Giving somebody another username says what they lose by it
   at the site where that is done, not at others.
 - Somebody who has another person's old password, and an account at the provider, can link
@@ -336,7 +373,7 @@ Each is its own pull request into `develop`:
   only by domain.
 - **End to end in CI:** Keycloak in a throwaway stack, behind a proxy with HTTPS: first
   sign-in, rename, disabled person, lost admin role, provider down, moving from a local account.
-- **AD:** the Samba lab, with Keycloak as the provider.
+  A third site has a Samba AD beside it: proving a name, an admin by group, somebody disabled, and password sign-in off.
 - **Two and three sites**, one of them on 0.10 and then upgraded.
 - **Entra ID and Google** need a real tenant, which the project doesn't have. Without one, the
   guides will say "not tested by us".

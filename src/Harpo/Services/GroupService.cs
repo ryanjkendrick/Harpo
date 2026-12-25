@@ -34,10 +34,13 @@ public class GroupService
     private readonly AuditService _audit;
     private readonly SessionService _sessions;
     private readonly IDirectory _directory;
+    /// <summary>People come from a provider, and a directory says who they are.</summary>
+    private readonly bool _withDirectory;
 
     public GroupService(IDbContextFactory<HarpoDbContext> dbFactory, TimeProvider time, AuditService audit,
-        SessionService sessions, IDirectory directory)
+        SessionService sessions, IDirectory directory, SignInMethods methods)
     {
+        _withDirectory = methods.ProviderWithDirectory;
         _dbFactory = dbFactory;
         _time = time;
         _audit = audit;
@@ -272,10 +275,29 @@ public class GroupService
         List<DirectoryAccount> linked;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
-            linked = await SignInLinkService.SearchAsync(db, term, AccountSuggestionLimit, ct);
+            linked = await SignInLinkService.SearchAsync(db, term, AccountSuggestionLimit, _withDirectory, ct);
         }
-        return linked.Count == 0 ? fromDirectory : new DirectorySearchResult(true,
+        // Beside a directory, that says who there is.
+        return linked.Count == 0 || (_withDirectory && fromDirectory.Available) ? fromDirectory : new DirectorySearchResult(true,
             linked.Concat(fromDirectory.Accounts).DistinctBy(a => a.Username).OrderBy(a => a.Username, StringComparer.Ordinal).Take(AccountSuggestionLimit).ToList());
+    }
+
+    private static VaultValidationException Ambiguous(string username) => new(
+        $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");
+
+    /// <summary>
+    /// Whether the account found in the directory is another one than the person's with the username here, or
+    /// than whoever had it before: what is under the name is not for that account, unless a site admin says so.
+    /// </summary>
+    private async Task<bool> IsAnotherAsync(HarpoDbContext db, LinkedPerson? person, DirectoryAccount found, CancellationToken ct)
+    {
+        if (person is null)
+        {
+            return !await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == found.Username, ct) // or it was found in Harpo
+                && await SignInLinkService.WasAnotherAccountsAsync(db, found.Username, found.Id, null, ct);
+        }
+        var theirs = (await SignInLinkService.AccountsOfAsync(db, [person.LinkId], ct))[person.LinkId].ToList();
+        return !theirs.Contains(found.Id) && (_withDirectory || (theirs.Count > 0 && found.Id.Length > 0)); // without a provider, only if it is known who they are
     }
 
     /// <summary>
@@ -311,23 +333,48 @@ public class GroupService
         {
             await RequireGroupAdminAsync(db, user, groupId, ct);
         }
+        var lookup = await _directory.LookupAccountAsync(username, ct);
+        username = lookup.Account?.Username ?? username; // a directory may take one letter for another
         LinkedPerson? person;
+        bool isAnother;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
-            person = await SignInLinkService.FindAsync(db, username, ct);
+            person = await SignInLinkService.FindAsync(db, username, _withDirectory, ct);
+            isAnother = lookup.Status == DirectoryLookupStatus.Found && await IsAnotherAsync(db, person, lookup.Account!, ct);
         }
-        var lookup = person is null ? await _directory.LookupAccountAsync(username, ct) : DirectoryLookup.Unavailable;
         bool verified;
         switch (lookup.Status)
         {
             // The username is theirs, whoever else has it in a directory.
             case var _ when person is not null:
+                if (person.State == LinkState.Unproven)
+                {
+                    throw new VaultValidationException($"Somebody from another site uses the name '{username}', and has not confirmed who they are in Active Directory. They can do that by signing in here. If it is somebody else, a site administrator has to settle whose the name is.");
+                }
                 if (person.State != LinkState.Good)
                 {
                     throw new VaultValidationException($"'{username}' may be more than one person. A site administrator has to settle that first.");
                 }
+                if (lookup.Account is { Disabled: true })
+                {
+                    throw new VaultValidationException($"'{username}' is disabled.");
+                }
+                if (_withDirectory)
+                {
+                    switch (lookup.Status)
+                    {
+                        case DirectoryLookupStatus.NotFound:
+                            throw new VaultValidationException($"There is no account named '{username}' in Active Directory any more.");
+                        case DirectoryLookupStatus.Ambiguous:
+                            throw Ambiguous(username);
+                    }
+                }
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' is {lookup.Account!.DisplayName} now, but in Harpo the name still belongs to {person.DisplayName}. A site administrator has to settle that first.");
+                }
                 displayName = person.DisplayName;
-                verified = true;
+                verified = !_withDirectory || lookup.Status == DirectoryLookupStatus.Found; // or somebody else may have the name by now
                 break;
             case DirectoryLookupStatus.Found:
                 var account = lookup.Account!;
@@ -335,15 +382,17 @@ public class GroupService
                 {
                     throw new VaultValidationException($"'{account.Username}' is disabled.");
                 }
-                username = account.Username;
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' was another account before, and {account.DisplayName} cannot use the name in Harpo yet. A site administrator has to link them to it or free it first.");
+                }
                 displayName = account.DisplayName;
                 verified = true;
                 break;
             case DirectoryLookupStatus.NotFound:
                 throw new VaultValidationException($"There is no account named '{username}'.");
             case DirectoryLookupStatus.Ambiguous:
-                throw new VaultValidationException(
-                    $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");
+                throw Ambiguous(username);
             default:
                 verified = false;
                 break;

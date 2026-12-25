@@ -52,6 +52,7 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
     public DbSet<SignInLink> SignInLinks => Set<SignInLink>();
     public DbSet<SignInLinkState> SignInLinkStates => Set<SignInLinkState>();
+    public DbSet<LinkedAccount> LinkedAccounts => Set<LinkedAccount>();
     public DbSet<SignInProfile> SignInProfiles => Set<SignInProfile>();
     public DbSet<LinkNotice> LinkNotices => Set<LinkNotice>();
     public DbSet<RefusedSignIn> RefusedSignIns => Set<RefusedSignIn>();
@@ -211,6 +212,13 @@ public class HarpoDbContext : DbContext
         });
 
         modelBuilder.Entity<SignInLinkState>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<LinkedAccount>(b =>
+        {
+            b.HasIndex(x => x.Username);
+            b.HasIndex(x => x.LinkId);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
 
         modelBuilder.Entity<SignInProfile>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
 

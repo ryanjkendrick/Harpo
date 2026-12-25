@@ -43,14 +43,25 @@ public sealed class OidcOptions
     /// <summary>What the button calls the provider.</summary>
     public string Name { get; set; } = "";
 
+    /// <summary>
+    /// Active Directory decides who is who and who is a site admin, and the provider only lets people in.
+    /// What this class says about usernames and admins does not count then.
+    /// </summary>
+    public bool WithDirectory { get; init; }
+
+    /// <summary>The settings that are there, but do nothing beside a directory.</summary>
+    public IReadOnlyList<string> Unused => !WithDirectory ? []
+        : new[] { (nameof(UsernameClaim), UsernameClaim), (nameof(AdminClaim), AdminClaim), (nameof(AdminValue), AdminValue), (nameof(AdminUsers), AdminUsers) }
+            .Where(s => s.Item2.Length > 0).Select(s => $"{Section}:{s.Item1}").ToList();
+
     /// <summary>Whether anything says that this site means to use a provider.</summary>
     public bool IsSet => Authority.Length > 0 || ClientId.Length > 0;
 
     public string DisplayName => Name.Length > 0 ? Name : "single sign-on";
     public string Subject => SubjectClaim.Length > 0 ? SubjectClaim : IsEntra ? "oid" : "sub";
     public IReadOnlyList<string> ScopeList => Words(Scopes.Length > 0 ? Scopes : DefaultScopes);
-    public IReadOnlyList<string> AdminList => Words(AdminUsers.ToLowerInvariant());
-    public bool CanHaveAdmins => AdminClaim.Length > 0 || AdminList.Count > 0;
+    public IReadOnlyList<string> AdminList => WithDirectory ? [] : Words(AdminUsers.ToLowerInvariant());
+    public bool CanHaveAdmins => WithDirectory || AdminClaim.Length > 0 || AdminList.Count > 0;
 
     /// <summary>The address behind the button. Always this one, as the browser has to come back to the one it left.</summary>
     public string StartUrl(string? returnUrl) => PublicUrl + ProviderSignIn.StartPath
@@ -86,14 +97,14 @@ public sealed class OidcOptions
         ["accounts.google.com", "gitlab.com", "appleid.apple.com", "www.facebook.com", "www.linkedin.com", "slack.com", "api.login.yahoo.com"];
 
     /// <summary>Reads the settings, without the slips that are easily made. Checks nothing: see <see cref="Problems"/>.</summary>
-    public static OidcOptions Read(IConfiguration configuration)
+    public static OidcOptions Read(IConfiguration configuration, bool withDirectory = false)
     {
         var section = configuration.GetSection(Section);
-        var options = section.Get<OidcOptions>() ?? new OidcOptions();
+        var options = new OidcOptions { WithDirectory = withDirectory };
         var settings = typeof(OidcOptions).GetProperties().Where(p => p.PropertyType == typeof(string) && p.CanWrite).ToList();
         foreach (var text in settings)
         {
-            text.SetValue(options, ((string?)text.GetValue(options) ?? "").Trim());
+            text.SetValue(options, (section[text.Name] ?? "").Trim());
         }
         options._misread =
         [
@@ -122,7 +133,7 @@ public sealed class OidcOptions
     /// a change everybody signs in again: not all can be asked about at the provider.
     /// </summary>
     public string SettingsStamp => _stamp ??= "sso " + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n',
-        Authority, ClientId, Subject, AdminClaim, AdminValue, string.Join(' ', AdminList), RequiredClaim, RequiredValue)))[..8]);
+        Authority, ClientId, Subject, AdminClaim, AdminValue, string.Join(' ', AdminList), RequiredClaim, RequiredValue, WithDirectory)))[..8]);
     private string? _stamp;
 
     /// <summary>Everything that keeps this from working, each with what to do about it.</summary>
@@ -141,7 +152,10 @@ public sealed class OidcOptions
         Need(ClientId, nameof(ClientId), "the id the provider gave Harpo");
         Need(ClientSecret, nameof(ClientSecret), "the secret that belongs to the client id");
         Need(PublicUrl, nameof(PublicUrl), "the address at which people open Harpo, such as https://harpo.example.com");
-        Need(UsernameClaim, nameof(UsernameClaim), "the claim with the username, such as preferred_username");
+        if (!WithDirectory)
+        {
+            Need(UsernameClaim, nameof(UsernameClaim), "the claim with the username, such as preferred_username");
+        }
         if (Authority.Length > 0 && !IsSafeAddress(Authority))
         {
             problems.Add($"{Section}:Authority must be an https:// address.");
@@ -150,7 +164,7 @@ public sealed class OidcOptions
         {
             problems.Add($"{Section}:PublicUrl must be an https:// address without a path. Only localhost may use http://.");
         }
-        if ((AdminClaim.Length > 0) != (AdminValue.Length > 0))
+        if (!WithDirectory && (AdminClaim.Length > 0) != (AdminValue.Length > 0))
         {
             problems.Add($"{Section}:AdminClaim and {Section}:AdminValue belong together: set both or neither.");
         }
@@ -191,19 +205,21 @@ public sealed class OidcOptions
 
     public bool MayEnter(ProviderClaims claims) => RequiredClaim.Length == 0 || claims.Has(RequiredClaim, RequiredValue);
 
-    public bool IsSiteAdmin(ProviderClaims claims, string username) =>
-        (AdminClaim.Length > 0 && claims.Has(AdminClaim, AdminValue)) || AdminList.Contains(username);
+    public bool IsSiteAdmin(ProviderClaims claims, string username) => !WithDirectory
+        && ((AdminClaim.Length > 0 && claims.Has(AdminClaim, AdminValue)) || AdminList.Contains(username));
 
     /// <summary>Whether the name is an address that the provider says is not known to be theirs.</summary>
     public bool IsUnverified(ProviderClaims claims) =>
-        UsernameClaim == "email" && claims.First("email_verified") is { } verified && !verified.Equals("true", StringComparison.OrdinalIgnoreCase);
+        !WithDirectory && UsernameClaim == "email" && claims.First("email_verified") is { } verified && !verified.Equals("true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The person the claims are about; null if their permanent id is not among them.</summary>
     public ProviderPerson? PersonOf(string issuer, ProviderClaims claims)
     {
         var subject = claims.First(Subject);
         return string.IsNullOrEmpty(subject) || issuer.Length == 0 ? null : new ProviderPerson(
-            issuer, subject, IsUnverified(claims) ? "" : claims.First(UsernameClaim) ?? "",
+            issuer, subject, IsUnverified(claims) ? "" : (WithDirectory
+                ? claims.First("preferred_username") ?? claims.First("email") // only for a site admin to know them by
+                : claims.First(UsernameClaim)) ?? "",
             claims.First("name") ?? $"{claims.First("given_name")} {claims.First("family_name")}".Trim());
     }
 }

@@ -1048,7 +1048,7 @@ public class OneTimeCodeTests : IDisposable
 
         var outcome = await PasswordAsync(site, "bob", "bob");
 
-        Assert.Contains("Your username is also that of somebody who uses single sign-on", outcome.Error);
+        Assert.Contains("Your username is that of somebody who uses single sign-on, which this site does not have", outcome.Error);
         Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameLinked), await AuditAsync(site));
     }
 

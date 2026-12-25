@@ -10,8 +10,9 @@ namespace Harpo.Data;
 /// people with one name, or one person with two names, are two rows, and a clash. Of two
 /// versions of one row the earlier stays.
 /// <para>
-/// A removed link stays: its name goes to nobody else by itself, as what belonged to
-/// that person may still be here. See <see cref="SignInLinkState"/>.
+/// A removed link stays: its name goes to nobody else from the provider by itself, as what
+/// belonged to that person may still be here. Beside a directory it goes to whoever proves to be
+/// the account they had there. See <see cref="SignInLinkState"/>.
 /// </para>
 /// </summary>
 public class SignInLink : IReplicatedRow
@@ -49,6 +50,40 @@ public class SignInLinkState : IReplicatedRow
     public string Settled { get; set; } = "";
     public string DecidedBy { get; set; } = "";
     public DateTime DecidedAtUtc { get; set; }
+    /// <summary>When it was last removed, if ever, also if it was given back since: see <see cref="LinkedAccount.FoundAtUtc"/>.</summary>
+    public DateTime? RemovedAtUtc { get; set; }
+
+    public string OriginSiteId { get; set; } = "";
+    public long OriginSeq { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+/// <summary>
+/// An account in Active Directory was found to be the person's with a link: they gave its password, or a
+/// site admin was shown who has the name there. A site with a directory takes no link unless the account that
+/// has the username there now is one of them, as a username can go to somebody else. More than one if sites have
+/// different directories, or an account was deleted and made again.
+/// <para>
+/// Once the link is removed they give the person nothing, but still no other account gets the name with its
+/// vault and groups, until a site admin links it or frees the name, which deletes the rows
+/// (<see cref="Services.SignInLinkService.FreeAsync"/>). A row for each time, never changed otherwise: so
+/// whatever another site decides before it has heard of one can neither undo nor lose it.
+/// </para>
+/// </summary>
+public class LinkedAccount : IReplicatedRow
+{
+    public Guid Id { get; set; }
+    public Guid LinkId { get; set; }
+    /// <summary>The link's.</summary>
+    public string Username { get; set; } = "";
+    /// <summary><see cref="Security.DirectoryAccount.Id"/>.</summary>
+    public string DirectoryId { get; set; } = "";
+    /// <summary>
+    /// If that was before the link was last removed, it says no more who the person is. Or a site without a
+    /// directory could give the name back to somebody whom the link was a mistake for.
+    /// </summary>
+    public DateTime FoundAtUtc { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }

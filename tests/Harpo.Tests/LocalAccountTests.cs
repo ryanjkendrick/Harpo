@@ -30,6 +30,10 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
     private bool Ask(string username)
     {
         Asked.Add(username);
+        foreach (var user in Users.DevUsers.Where(u => HidesIds || u.Id.Length == 0))
+        {
+            user.Id = HidesIds ? "" : Guid.NewGuid().ToString("N"); // stays with it, whatever it is called later
+        }
         return !Down;
     }
 
@@ -38,10 +42,22 @@ public sealed class FakeDirectory : IAuthenticator, IAccountStatus, IDirectory
             : throw new AuthenticationUnavailableException("The directory is down.");
 
     public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken ct) =>
-        Ask(username) ? _inner.RevalidateAsync(username, ct) : Task.FromResult(RevalidationResult.Unknown);
+        Ask(username) ? _inner.RevalidateAsync(username, ct) : Task.FromResult(RevalidationResult.Unavailable); // as LDAP says it
 
-    public Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct) =>
-        Ask(username) ? _inner.LookupAccountAsync(username, ct) : Task.FromResult(DirectoryLookup.Unavailable);
+    /// <summary>What happens there right after somebody was looked up.</summary>
+    public Action? AfterLookup { get; set; }
+    /// <summary>What it says of everybody, if not what is so.</summary>
+    public DirectoryLookup? Answer { get; set; }
+    /// <summary>As if it did not say which account is which.</summary>
+    public bool HidesIds { get; set; }
+
+    public async Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken ct)
+    {
+        // Active Directory takes one letter for another when it compares.
+        var found = Ask(username) ? await _inner.LookupAccountAsync(username.Replace('ö', 'o'), ct) : DirectoryLookup.Unavailable;
+        AfterLookup?.Invoke();
+        return Answer ?? found;
+    }
 
     public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken ct) =>
         Down ? Task.FromResult(DirectorySearchResult.Unavailable) : _inner.SearchAccountsAsync(term, limit, ct);
@@ -65,6 +81,9 @@ public sealed class LocalSite : IDisposable
     public SignInService SignIn { get; }
     public SecondFactorService Codes { get; }
     public SignInAudit SignInAudit { get; }
+    public IAccountStatus Status { get; }
+    public IDirectory Lookups { get; }
+    public OldPasswords OldPasswords { get; }
     public string RecoverAdmin { get; set; } = "";
 
     private readonly string? _path;
@@ -77,12 +96,12 @@ public sealed class LocalSite : IDisposable
     /// </param>
     public LocalSite(string siteId = "hq", ManualTime? time = null, FakeDirectory? directory = null, bool localAccounts = true,
         bool onDisk = false, SecondFactorPolicy secondFactor = SecondFactorPolicy.Optional, bool lockout = true,
-        bool provider = false, IProviderSessions? asks = null, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        bool provider = false, IProviderSessions? asks = null, bool proofOnly = false, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         _path = onDisk ? Path.Combine(Path.GetTempPath(), $"harpo-local-{Guid.NewGuid():N}.db") : null;
         Site = new TestSite(siteId, time, databasePath: _path, interceptors: interceptors);
         _asks = asks;
-        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts, Provider: provider);
+        Methods = new SignInMethods(Directory: directory is not null, LocalAccounts: localAccounts, Provider: provider, ProofOnly: proofOnly);
         Passwords = new LocalPasswords(Site.Crypto, Options.Create(new LocalPasswordOptions()));
         var local = new LocalAuthenticator(Site.Db, Passwords);
         var combined = directory is null ? null : new DirectoryAndLocalAuthenticator<FakeDirectory>(local, directory);
@@ -93,12 +112,13 @@ public sealed class LocalSite : IDisposable
         var audit = new AuditService(Site.Db, Options.Create(new AuditOptions()), Site.Time, NullLogger<AuditService>.Instance, Sessions);
         SignInAudit = new SignInAudit(Site.Db, audit, Options.Create(new AuditOptions()), Options.Create(new LdapOptions()),
             Site.Time, NullLogger<SignInAudit>.Instance);
-        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator);
+        Groups = new GroupService(Site.Db, Site.Time, audit, Sessions, (IDirectory)authenticator, Methods);
         Accounts = new AccountService(Site.Db, Methods, Passwords, Sessions, audit, SignInAudit, Throttle, (IDirectory)authenticator, Tracker,
             Options.Create(Replication), Site.Time, NullLogger<AccountService>.Instance);
         Codes = new SecondFactorService(Site.Db, Site.Crypto, secondFactor, Sessions, audit, SignInAudit, Throttle, authenticator, Site.Time,
             NullLogger<SecondFactorService>.Instance);
-        SignIn = new SignInService(authenticator, Throttle, Sessions, SignInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
+        (Status, Lookups, OldPasswords) = ((IAccountStatus)authenticator, (IDirectory)authenticator, new OldPasswords(authenticator));
+        SignIn = new SignInService(proofOnly ? localAccounts ? local : new NoPasswords() : authenticator, Throttle, Sessions, SignInAudit, Codes, Site.Time, NullLogger<SignInService>.Instance);
     }
 
     /// <summary>The sessions of this site as seen after a restart with other settings.</summary>

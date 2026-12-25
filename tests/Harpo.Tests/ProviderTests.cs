@@ -211,23 +211,23 @@ public sealed class ProviderSite : IAsyncDisposable
     /// <summary>To have something happen just before a command to the database.</summary>
     public CommandHook Hook { get; } = new();
 
-    private ProviderSite(OidcOptions settings, bool localAccounts, ManualTime? time)
+    private ProviderSite(OidcOptions settings, bool localAccounts, ManualTime? time, FakeDirectory? directory, bool proofOnly)
     {
         Settings = settings;
         var later = new Later();
-        Local = new LocalSite("hq", time, localAccounts: localAccounts, provider: true, asks: later, interceptors: Hook);
-        Links = new SignInLinkService(Local.Site.Db, Local.Sessions, Local.Site.Audit, Local.Tracker, Options.Create(Local.Replication), Local.Site.Time, settings);
+        Local = new LocalSite("hq", time, localAccounts: localAccounts, provider: true, asks: later, interceptors: Hook, directory: directory, proofOnly: proofOnly);
+        Links = new SignInLinkService(Local.Site.Db, Local.Sessions, Local.Site.Audit, Local.Tracker, Options.Create(Local.Replication), Local.Site.Time, settings, Local.Lookups, Local.Status);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders().SetMinimumLevel(LogLevel.Debug).AddProvider(_log);
         builder.Services.AddSingleton(settings).AddSingleton(Local.Methods).AddSingleton(Local.Codes).AddSingleton(Local.Site.Crypto);
-        builder.Services.AddSingleton(Local.SignIn).AddSingleton(Local.Sessions).AddSingleton(Local.SignInAudit).AddSingleton(Links);
+        builder.Services.AddSingleton(Local.SignIn).AddSingleton(Local.Sessions).AddSingleton(Local.SignInAudit).AddSingleton(Links).AddSingleton(Local.Status);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
         ProviderSignIn.Add(builder.Services, settings);
         // Not by registering the clock, which ASP.NET Core's handler would go by, too.
         FirstTimes = new FirstSignInService(
-            Local.Site.Db, Local.Methods, settings, Links, Local.SignIn, Local.Sessions, Local.Codes, Local.Site.Time);
+            Local.Site.Db, Local.Methods, settings, Links, Local.SignIn, Local.OldPasswords, Local.Sessions, Local.Codes, Local.Status, Local.Site.Time);
         builder.Services.AddSingleton(FirstTimes);
         builder.Services.Configure<OpenIdConnectOptions>(ProviderSignIn.Scheme, o => o.BackchannelHttpHandler = Provider);
         _app = builder.Build();
@@ -244,9 +244,9 @@ public sealed class ProviderSite : IAsyncDisposable
     };
 
     public static async Task<ProviderSite> StartAsync(OidcOptions? settings = null, bool localAccounts = false, ManualTime? time = null,
-        Action<FakeProvider>? before = null)
+        Action<FakeProvider>? before = null, FakeDirectory? directory = null, bool proofOnly = false)
     {
-        var site = new ProviderSite(settings ?? NewSettings(), localAccounts, time);
+        var site = new ProviderSite(settings ?? NewSettings(), localAccounts, time, directory, proofOnly);
         before?.Invoke(site.Provider); // the site asks for the description as it starts, and keeps it
         await site._app.StartAsync();
         site.NewBrowser();
@@ -342,8 +342,8 @@ public class ProviderTests
     [InlineData("oidc", "", true, "oidc")]
     [InlineData("OIDC", "dc01", true, "oidc")]        // moved on from the directory, whose settings are still there
     [InlineData("oidc", "", false, "oidc")]           // and then the settings are checked
-    [InlineData("", "dc01", true, "Active Directory")]
-    [InlineData("Ldap", "dc01", true, "Active Directory")]
+    [InlineData("", "dc01", true, "Auth:Ldap:ServiceUser")] // together with the directory, which needs one: see ProviderWithDirectoryTests
+    [InlineData("Ldap", "dc01", true, "Auth:Ldap:ServiceUser")]
     [InlineData("Local", "", true, "'Local'")]
     [InlineData("Development", "", true, "'Development'")]
     public void The_provider_is_used_only_where_the_mode_says_so_and_never_silently_ignored(string mode, string server, bool set, string? expected)
@@ -410,7 +410,7 @@ public class ProviderTests
     [InlineData("Authority", "https://Accounts.Google.com/", "RequiredClaim")]
     public void What_is_wrong_with_the_settings_is_said_and_what_is_right_is_not(string name, string value, string? problem)
     {
-        var settings = typeof(OidcOptions).GetProperties().Where(p => p.CanWrite).ToDictionary(p => p.Name, p => (string)p.GetValue(ProviderSite.NewSettings())!);
+        var settings = typeof(OidcOptions).GetProperties().Where(p => p.CanWrite && p.PropertyType == typeof(string)).ToDictionary(p => p.Name, p => (string)p.GetValue(ProviderSite.NewSettings())!);
         if (name.Length > 0)
         {
             settings[name] = value;

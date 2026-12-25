@@ -204,12 +204,13 @@ public sealed class TestSite : IDisposable
         }
 
         Crypto = new CryptoService(masterKey, previousMasterKeys);
+        var methods = new SignInMethods(Directory: false, LocalAccounts: false, Development: true);
         Sessions = new SessionService(Db, new DevAuthenticator(Options.Create(DevDirectory)),
-            new SignInMethods(Directory: false, LocalAccounts: false, Development: true), Options.Create(SessionOptions),
+            methods, Options.Create(SessionOptions),
             Time, NullLogger<SessionService>.Instance);
         Audit = new AuditService(Db, Options.Create(new AuditOptions()), Time, NullLogger<AuditService>.Instance, Sessions);
         Directory = new SwitchableDirectory(new DevAuthenticator(Options.Create(DevDirectory)));
-        Groups = new GroupService(Db, Time, Audit, Sessions, Directory);
+        Groups = new GroupService(Db, Time, Audit, Sessions, Directory, methods);
         Vault = new VaultService(Db, Crypto, Time, NullLogger<VaultService>.Instance, Audit,
             Options.Create(new HealthOptions()), Sessions, Options.Create(ExportOptions),
             Options.Create(new SiteOptions { SiteId = siteId }));

@@ -122,8 +122,8 @@ jobs:
           HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
         run: mkdir -p "$HARPO_SHOTS" && node accounts.e2e.js
 
-      # Starts and removes Keycloak, a proxy with HTTPS and two sites of its own.
-      - name: Single sign-on (50 checks)
+      # Starts and removes Keycloak, a Samba AD, a proxy with HTTPS and three sites of its own.
+      - name: Single sign-on (71 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         env:
