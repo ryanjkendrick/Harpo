@@ -96,6 +96,15 @@ const follow = (page, selector) => Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)])
     .catch(async (e) => { throw new Error(`${selector}: ${e.message} at ${page.url()} ${await text(page).catch(() => "")}`.slice(0, 600)); });
 const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png"), fullPage: true });
+// For the user manual: one section, as wide as on a desktop.
+async function sectionShot(page, name, selector) {
+    if (SHOTS) {
+        const before = page.viewport();
+        await page.setViewport({ width: 1100, height: 900 });
+        await (await page.$(selector)).screenshot({ path: path.join(SHOTS, name + ".png") });
+        await page.setViewport(before);
+    }
+}
 const setValue = (page, selector, value) => page.evaluate((sel, val) => {
     const el = document.querySelector(sel);
     el.focus();
@@ -353,6 +362,7 @@ async function store(page, name) {
         await until("the list of the refused", () => ada.$(".refused-table"));
         check("a site admin sees who was refused, and why", /Another Ben ben the username belongs to somebody/.test(await text(ada, ".refused-table")), await text(ada, ".refused-table"));
         await shot(ada, "sso-people");
+        await sectionShot(ada, "admin-sso", "#single-sign-on");
         await press(ada, () => document.querySelector(".modal-panel") || document.querySelector(".refused-table button").click(), ".link-username");
         const link = async (page, name) => { await setValue(page, ".link-username", name); await page.evaluate(() => document.querySelector(".modal-panel form").requestSubmit()); };
         await link(ada, "ben");

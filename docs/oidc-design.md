@@ -363,8 +363,8 @@ Each is its own pull request into `develop`:
    link where the site also has another way in: whoever has that name in AD gets it. A checked membership
    records which link it was meant for.
 4. **With Active Directory.**
-5. **Guides and README**: Entra ID, Google Workspace, Keycloak, Authentik and Authelia, each
-   saying whether the project tested it or not.
+5. **[Guides](single-sign-on.md)**, README and user manual: Entra ID, Google Workspace, Keycloak,
+   Authentik and Authelia, each saying whether the project tested it or not.
 
 ## Testing
 

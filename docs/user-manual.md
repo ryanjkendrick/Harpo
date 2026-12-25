@@ -6,8 +6,8 @@ ever had, generates 2FA codes for shared accounts, and gives you a **personal
 vault** for the passwords that are yours alone.
 
 This manual is about using Harpo in the browser. Setting a Harpo site up (HTTPS,
-Active Directory, replication, backups) is covered in the [README](../README.md); if
-you are the person running the server, read that too.
+Active Directory, single sign-on, replication, backups) is covered in the
+[README](../README.md); if you are the person running the server, read that too.
 
 ## Contents
 
@@ -38,8 +38,8 @@ you are the person running the server, read that too.
   can also add and change passwords; *admins* additionally run the group and
   decide who is in it.
 - **Site administrators** see every group and look after the Harpo site as a
-  whole. Where people sign in with Active Directory, a group there decides who
-  they are; otherwise other site administrators do, in Harpo.
+  whole. Where people sign in with Active Directory or single sign-on, that
+  usually decides who they are; otherwise other site administrators do, in Harpo.
 - **Your personal vault** is for passwords only you should see. Nobody else can
   open it, site administrators included.
 - **Nothing is forgotten by accident.** Every password an entry has ever had
@@ -50,9 +50,11 @@ you are the person running the server, read that too.
 
 ## Signing in and out
 
-Open Harpo in your browser and sign in with your username and password. Which
-those are depends on how your organisation runs Harpo; the line under the form
-says so:
+Open Harpo in your browser and sign in. How depends on how your organisation runs
+Harpo; the sign-in page says so:
+
+- **A button such as "Sign in with Contoso"** takes you to the page where you sign in
+  for work anyway, and back. See [Single sign-on](#single-sign-on).
 
 - **An account made in Harpo.** A site administrator gives you a link. It opens a
   page where you choose your password, works only once and expires after three
@@ -73,7 +75,7 @@ A few things to know:
   (eight hours by default). When it ends, or when your account is
   disabled, any Harpo page you still have open sends you back to the sign-in
   page by itself.
-- **One-time codes** make your password useless to anybody who finds it out:
+- **One-time codes**, for those who sign in with a password, make it useless to anybody who finds it out:
   signing in then also takes the six digits an authenticator app on your phone
   shows. Click your name at the top right, then **Set up one-time codes**, scan
   the picture with the app and enter the code it shows, with your password. Harpo then shows ten
@@ -83,6 +85,44 @@ A few things to know:
   in.
 - **Sign out** is at the top right. It ends your session everywhere: another
   tab you left open is signed out too.
+
+### Single sign-on
+
+If the sign-in page has a button that names your organisation or its provider, use
+that. You sign in there, with whatever it asks for, and come back to Harpo signed in. If
+you are signed in there already, it may not ask for anything.
+
+![The sign-in page with single sign-on and a password form](manual/sso-sign-in.png)
+
+A password form below the button is for accounts made in Harpo or, if it says so,
+for Active Directory passwords.
+
+**The first time**, Harpo may have a question, because it does not know yet whether you
+are somebody it knows:
+
+![Have you used Harpo before?](manual/sso-first-time.png)
+
+- **Have you used Harpo before?** If you have, give the username and password you had, and a
+  one-time code if you used those. You keep your personal vault and your groups, under your old username.
+  If you have not, choose *I am new here*. Take care with that: if you did use Harpo before,
+  you would find an empty vault, and a site administrator has to link you to your old
+  username.
+- **Who are you in Active Directory?** Give your Active Directory username and password. Without such a password,
+  because you use a smart card for example, ask a site administrator to link you.
+
+You are asked only once. From then on the button is your way in, and your old password no
+longer opens Harpo.
+
+- **Changing your password, and one-time codes**, are matters for the provider, not for Harpo. Your
+  account page says how you sign in.
+- **If your name changes** there, your username in Harpo stays as it is.
+- **If it says that somebody already has your username**, or that your account is not one of those that may use Harpo, ask
+  a site administrator.
+- **Signing out** of Harpo does not sign you out of the provider. On a computer that others
+  use too, follow *Sign out there as well* on the page you come to.
+- **A notice that somebody linked your username** to single sign-on means that a site
+  administrator said that the username is yours. If you did not ask for that, find
+  out why. It goes away once you have said on your account page that you have read it.
 
 ## The vault page
 
@@ -580,9 +620,38 @@ Another site administrator has to do the rest, such as disabling your account.
 If two accounts have the same name, made on two sites before those had synced, neither
 can sign in until you remove one. Ask both people first.
 
+### Single sign-on
+
+Shown where people sign in through a provider, or do at another of your sites. It lists
+everybody who has signed in that way, and which username is theirs in Harpo.
+
+![Single sign-on on the Administration page](manual/admin-sso.png)
+
+- **Refused** lists people who signed in with the provider in the last 14 days but got no username
+  here, mostly because somebody already has it. With Active Directory it is called **Not linked yet**
+  and has everybody who has not said yet who they are there.
+- **Link to…** says which username in Harpo is a person's, such as the one they had before.
+  Harpo first shows what goes with it: a personal vault, for example, which that person can read from then on.
+  Only go on if you are sure that it is the same person. It is audited, and whoever signs in
+  with the username is told that you did it.
+- **Remove…** is for a link that was a mistake. It signs the person out, and they cannot sign in with
+  that username again until you choose **It is theirs…** or, where Active Directory is used too,
+  they give the password of that name there.
+- **Not settled** marks a username that may belong to two people, which can happen when two sites
+  had not synced. Nobody can use it until you have asked them and chosen **It is theirs…** for one
+  of them.
+- **Free the username…**, with Active Directory only, is for a username that has gone to another person
+  there. Until you choose it, that person does not get what is stored under the name; after it, they do.
+
+When someone leaves, disable them where they sign in, or in Active Directory if that is used too. Their session
+in Harpo ends within minutes. With Google it can last for hours: choose **Remove…** as well. See also
+[Passwords to rotate](#passwords-to-rotate).
+
+You cannot remove your own link; another site administrator has to.
+
 ### One-time codes
 
-Who has set up one-time codes for signing in, with an account of either kind, and how
+Who has set up one-time codes for signing in, with a password of either kind, and how
 many recovery codes they have left. **Remove…** is for someone who has lost both their
 phone and their recovery codes. Make sure it is really that person who asks: afterwards
 their password alone is enough. They are told that you did it. You cannot remove your
@@ -707,16 +776,17 @@ you have used it.
 | Vault health report | | | own groups | whole vault |
 | Offline copy | own groups | own groups | own groups | own groups |
 | Open someone else's personal vault | | | | |
-| Accounts, others' one-time codes, audit log, icon catalogue, restore or purge deleted groups, take over a personal vault | | | | ✓ |
+| Accounts, single sign-on, others' one-time codes, audit log, icon catalogue, restore or purge deleted groups, take over a personal vault | | | | ✓ |
 
 Roles are per group: the same person can be an admin of one group and a viewer
 of another. In your personal vault you can do everything in the first six rows,
 importing, exporting and purging included. Who is a site administrator is decided under
-*Administration → Accounts* or, with Active Directory, by membership of a group there.
+*Administration → Accounts*, by membership of a group in Active Directory, or by a role or group at
+the provider or a list on the server with single sign-on.
 
 ---
 
 *The screenshots in this manual come from a throwaway demonstration site with
 made-up accounts and passwords. They are regenerated with
 `tests/e2e/manual-screenshots.js`, except the one of the accounts, which
-`tests/e2e/accounts.e2e.js` takes.*
+`tests/e2e/accounts.e2e.js` takes, and those of single sign-on, from `tests/e2e/single-sign-on.e2e.js`.*

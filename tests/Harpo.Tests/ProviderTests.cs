@@ -34,7 +34,7 @@ public sealed class Someone(string subject, string name)
 /// <summary>An OpenID Connect provider that is only as much of one as Harpo needs, and that can go wrong on request.</summary>
 public sealed class FakeProvider : HttpMessageHandler
 {
-    public const string Issuer = "https://sso.example", ClientId = "harpo", Secret = "a secret & more";
+    public const string Issuer = "https://sso.example", ClientId = "harpo", Secret = "a secret & more, long enough to sign with";
 
     private RsaSecurityKey _key = NewKey();
     private readonly Dictionary<string, (Someone Person, IDictionary<string, string> Asked)> _codes = [];
@@ -64,6 +64,9 @@ public sealed class FakeProvider : HttpMessageHandler
 
     /// <summary>Signs with a key nobody has heard of.</summary>
     public void ForgeKey() => _key = NewKey();
+
+    /// <summary>Signs with the client secret, as authentik does without a signing key.</summary>
+    public bool SignsWithSecret { get; set; }
     private RsaSecurityKey? _published;
 
     /// <summary>The person signs in there: the address the browser is sent back to.</summary>
@@ -156,7 +159,9 @@ public sealed class FakeProvider : HttpMessageHandler
     private string Sign(Dictionary<string, object> claims) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
     {
         Issuer = TokenIssuer, Audience = TokenAudience, Claims = claims, Expires = DateTime.UtcNow.AddMinutes(5),
-        SigningCredentials = new SigningCredentials(_key, SecurityAlgorithms.RsaSha256),
+        SigningCredentials = SignsWithSecret
+            ? new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Secret)), SecurityAlgorithms.HmacSha256)
+            : new SigningCredentials(_key, SecurityAlgorithms.RsaSha256),
     });
 
     private static HttpResponseMessage Json(object answer, HttpStatusCode status = HttpStatusCode.OK) =>
@@ -632,6 +637,7 @@ public class ProviderTests
 
     [Theory]
     [InlineData("forged key")]
+    [InlineData("signed with the client secret")]
     [InlineData("other issuer")]
     [InlineData("other audience")]
     [InlineData("code used twice")]
@@ -648,6 +654,7 @@ public class ProviderTests
         switch (how)
         {
             case "forged key": site.Provider.ForgeKey(); break;
+            case "signed with the client secret": site.Provider.SignsWithSecret = true; break;
             case "other issuer": site.Provider.TokenIssuer = "https://other.example"; break;
             case "other audience": site.Provider.TokenAudience = "another application"; break;
             case "code used twice":
