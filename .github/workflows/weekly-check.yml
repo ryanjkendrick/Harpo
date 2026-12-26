@@ -4,6 +4,7 @@
 #
 #   Published image   grype on amd64 and arm64. Only what has a fix counts: nothing
 #                     can be done here about the rest.
+#                     Findings known to be wrong are in .github/grype.yaml, with the reason.
 #   .NET in the image is it the one Microsoft ships now? If not, a new patch release
 #                     brings it, even without a change to the code.
 #   Packages          the NuGet packages Harpo is built from, and the npm packages of
@@ -30,7 +31,7 @@ on:
         description: Image tag to check
         default: latest
   pull_request:
-    paths: [.github/workflows/weekly-check.yml]
+    paths: [.github/workflows/weekly-check.yml, .github/grype.yaml]
 
 permissions:
   contents: read
@@ -49,8 +50,12 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Known vulnerabilities with a fix
-        run: docker run --rm "$GRYPE" "registry:$IMAGE" --platform linux/${{ matrix.arch }} --only-fixed --fail-on negligible
+        run: >-
+          docker run --rm -v "$PWD/.github/grype.yaml:/grype.yaml:ro" "$GRYPE"
+          "registry:$IMAGE" --config /grype.yaml --platform linux/${{ matrix.arch }}
+          --only-fixed --fail-on negligible
 
   dotnet:
     name: .NET in the image

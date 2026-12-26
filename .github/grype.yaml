@@ -1,0 +1,8 @@
+# Findings of the weekly check that are wrong. Say why for each one, and how to tell.
+ignore:
+  # Since 25.10 Ubuntu's "coreutils" is an empty package that chooses between two others, with a
+  # version number of its own (9.5-...). The scanner compares that with the versions of the
+  # GNU tools and finds it too old for good. The tools are in "gnu-coreutils", which is still checked.
+  - package:
+      name: coreutils
+      type: deb
