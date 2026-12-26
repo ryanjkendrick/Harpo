@@ -5,7 +5,6 @@ using Harpo.Replication;
 using Harpo.Security;
 using Harpo.Services;
 using Microsoft.EntityFrameworkCore;
-using Xunit.Abstractions;
 
 namespace Harpo.Tests;
 

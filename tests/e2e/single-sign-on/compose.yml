@@ -1,0 +1,94 @@
+# Three sites whose people come from Keycloak, the third with an Active Directory (Samba)
+# beside it, for single-sign-on.e2e.js, which starts and removes them itself. Everything is behind one proxy with HTTPS, as OpenID
+# Connect needs, under names that only the containers and the test's browser know.
+name: harpo-e2e-sso
+
+x-harpo: &harpo
+  image: ${HARPO_IMAGE:-harpo:latest}
+  depends_on: [proxy]
+  # The proxy's certificate is made by the test, so nothing trusts it by itself.
+  volumes: ["${SSO_CERTS:?}:/certs:ro"]
+
+x-env: &env
+  Harpo__MasterKey: "e2e-sso-master-key"
+  Replication__Key: "e2e-sso-replication-key"
+  Replication__IntervalSeconds: "2"
+  ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+  SSL_CERT_FILE: "/certs/proxy.crt"
+  Auth__Mode: "Oidc"
+  Auth__RevalidateMinutes: "1"
+  Auth__Oidc__Authority: "https://sso.harpo.test:${SSO_PORT:-8443}/realms/harpo"
+  Auth__Oidc__ClientId: "harpo"
+  Auth__Oidc__ClientSecret: "e2e-client-secret"
+  Auth__Oidc__UsernameClaim: "preferred_username"
+  Auth__Oidc__AdminClaim: "roles"
+  Auth__Oidc__AdminValue: "harpo-admin"
+  Auth__Oidc__Name: "Contoso"
+  Auth__Oidc__Scopes: "${SSO_SCOPES:-}"
+
+services:
+  proxy:
+    image: caddy:2-alpine
+    # The same port inside and outside, so that an address means the same to the browser and to Harpo.
+    ports: ["127.0.0.1:${SSO_PORT:-8443}:${SSO_PORT:-8443}"]
+    environment:
+      SSO_PORT: "${SSO_PORT:-8443}"
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "${SSO_CERTS:?}:/certs:ro"]
+    networks:
+      default:
+        aliases: [sso.harpo.test, hq.harpo.test, branch.harpo.test, office.harpo.test]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: start-dev --import-realm
+    environment:
+      KC_HOSTNAME: "https://sso.harpo.test:${SSO_PORT:-8443}"
+      KC_PROXY_HEADERS: "xforwarded"
+      KC_BOOTSTRAP_ADMIN_USERNAME: "admin"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "admin"
+    volumes: ["./realm.json:/opt/keycloak/data/import/realm.json:ro"]
+
+  hq:
+    <<: *harpo
+    environment:
+      <<: *env
+      Harpo__SiteId: "hq"
+      Auth__Oidc__PublicUrl: "https://hq.harpo.test:${SSO_PORT:-8443}"
+      Replication__Peers__0__Name: "branch"
+      Replication__Peers__0__Url: "http://branch:8080"
+
+  branch:
+    <<: *harpo
+    environment:
+      <<: *env
+      Harpo__SiteId: "branch"
+      Auth__LocalAccounts: "true"
+      Auth__Oidc__PublicUrl: "https://branch.harpo.test:${SSO_PORT:-8443}"
+      Replication__Peers__0__Name: "hq"
+      Replication__Peers__0__Url: "http://hq:8080"
+
+  # As docker-compose.adtest.yml has it, with a domain of its own.
+  samba:
+    build: ../../../dev/samba-ad
+    image: harpo-samba-ad:latest
+    hostname: samba-ad
+
+  # Hears from hq, which does not hear from it: nothing there has to wait for the directory.
+  office:
+    <<: *harpo
+    environment:
+      <<: *env
+      Harpo__SiteId: "office"
+      Auth__Mode: "Ldap"
+      Auth__Ldap__Server: "samba"
+      Auth__Ldap__SkipCertificateValidation: "true"
+      LDAPTLS_REQCERT: "never"
+      Auth__Ldap__UpnSuffix: "harpo.lab"
+      Auth__Ldap__SearchBase: "DC=harpo,DC=lab"
+      Auth__Ldap__AdminGroup: "CN=Harpo Admins,CN=Users,DC=harpo,DC=lab"
+      Auth__Ldap__ServiceUser: "svc-harpo" # an ordinary user, which the test creates
+      Auth__Ldap__ServicePassword: "Passw0rd!"
+      Auth__Ldap__PasswordSignIn: "${SSO_AD_PASSWORDS:-true}"
+      Auth__Oidc__PublicUrl: "https://office.harpo.test:${SSO_PORT:-8443}"
+      Replication__Peers__0__Name: "hq"
+      Replication__Peers__0__Url: "http://hq:8080"

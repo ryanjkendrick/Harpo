@@ -15,12 +15,12 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222214305_AddRecoveryCodesAndRemovals";
+    public override string LastMigrationId => "20261225050740_AddLinkedAccounts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
-        modelBuilder.HasAnnotation("ProductVersion", "11.0.0");
+        modelBuilder.HasAnnotation("ProductVersion", "11.0.1");
 
         modelBuilder.Entity("Harpo.Data.Account", b =>
             {
@@ -442,6 +442,9 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
 
+                b.Property<Guid?>("LinkId")
+                    .HasColumnType("TEXT");
+
                 b.Property<long>("OriginSeq")
                     .HasColumnType("INTEGER");
 
@@ -472,6 +475,96 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("GroupMembers");
+            });
+
+        modelBuilder.Entity("Harpo.Data.LinkNotice", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("LinkedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("LinkedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Person")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Seen")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("LinkNotices");
+            });
+
+        modelBuilder.Entity("Harpo.Data.LinkedAccount", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DirectoryId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("FoundAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<Guid>("LinkId")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LinkId");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("LinkedAccounts");
             });
 
         modelBuilder.Entity("Harpo.Data.PasswordEntry", b =>
@@ -641,6 +734,42 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("RecoveryCodeSets");
             });
 
+        modelBuilder.Entity("Harpo.Data.RefusedSignIn", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("LastAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LastAtUtc");
+
+                b.ToTable("RefusedSignIns");
+            });
+
         modelBuilder.Entity("Harpo.Data.SecondFactor", b =>
             {
                 b.Property<Guid>("Id")
@@ -681,6 +810,127 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("SecondFactors");
             });
 
+        modelBuilder.Entity("Harpo.Data.SignInLink", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("LinkedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Username");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.HasIndex("Provider", "Subject");
+
+                b.ToTable("SignInLinks");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SignInLinkState", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("DecidedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DecidedBy")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsRemoved")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("RemovedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Settled")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("SignInLinkStates");
+            });
+
+        modelBuilder.Entity("Harpo.Data.SignInProfile", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime?>("LastSignInUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("OriginSeq")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("OriginSiteId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OriginSiteId", "OriginSeq");
+
+                b.ToTable("SignInProfiles");
+            });
+
         modelBuilder.Entity("Harpo.Data.SiteCounter", b =>
             {
                 b.Property<int>("Id")
@@ -707,6 +957,22 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.ToTable("SiteSettings");
+            });
+
+        modelBuilder.Entity("Harpo.Data.StreamCursor", b =>
+            {
+                b.Property<string>("Stream")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("OriginSiteId")
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("LastSeq")
+                    .HasColumnType("INTEGER");
+
+                b.HasKey("Stream", "OriginSiteId");
+
+                b.ToTable("StreamCursors");
             });
 
         modelBuilder.Entity("Harpo.Data.UsedRecoveryCode", b =>
@@ -753,6 +1019,14 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
+                b.Property<string>("DirectoryId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("EncryptedRefreshToken")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
                 b.Property<bool>("IsSiteAdmin")
                     .HasColumnType("INTEGER");
 
@@ -760,6 +1034,9 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT");
 
                 b.Property<DateTime>("LastValidatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid?>("LinkId")
                     .HasColumnType("TEXT");
 
                 b.Property<string>("Username")

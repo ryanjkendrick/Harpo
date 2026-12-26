@@ -266,7 +266,7 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
             _options.SearchBase,
             filter,
             SearchScope.Subtree,
-            "sAMAccountName", "displayName", "cn", "memberOf");
+            "sAMAccountName", "displayName", "cn", "memberOf", "objectGUID");
         var response = (SearchResponse)connection.SendRequest(request);
         if (response.Entries.Count != 1)
         {
@@ -281,7 +281,7 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         var username = (GetString(entry, "sAMAccountName") ?? account).ToLowerInvariant();
         var displayName = GetString(entry, "displayName") ?? GetString(entry, "cn") ?? username;
         var isAdmin = IsInAdminGroup(entry);
-        return new AuthResult(username, displayName, isAdmin);
+        return new AuthResult(username, displayName, isAdmin, DirectoryId: IdOf(entry));
     }
 
     private bool IsInAdminGroup(SearchResultEntry entry) =>
@@ -315,11 +315,25 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
     /// <summary>AD's ACCOUNTDISABLE bit in userAccountControl.</summary>
     private const long AccountDisabledFlag = 0x2;
 
+    /// <summary>The account's objectGUID, which stays the same whatever the account is called; "" if it cannot be read.</summary>
+    private static string IdOf(SearchResultEntry entry) =>
+        entry.Attributes.Contains("objectGUID") && entry.Attributes["objectGUID"].GetValues(typeof(byte[])) is [byte[] { Length: 16 } id, ..]
+            ? new Guid(id).ToString("N") : "";
+
+    /// <summary>
+    /// Whether accountExpires has passed: a FILETIME, where 0 and the largest number mean never. AD refuses
+    /// the password then, but whoever comes from a provider, or is signed in, gives none.
+    /// </summary>
+    internal static bool HasExpired(string? accountExpires, DateTime utcNow) =>
+        long.TryParse(accountExpires, out var at) && at > 0 && at <= utcNow.ToFileTimeUtc();
+
+    private static bool HasExpired(SearchResultEntry entry) => HasExpired(GetString(entry, "accountExpires"), DateTime.UtcNow);
+
     /// <summary>
     /// Harpo binds as the user and keeps no password, so it cannot ask the
     /// directory about a signed-in user on its own. With a service account
     /// configured it can: bind as that account, read the user's
-    /// userAccountControl and memberOf. Without one the answer is Unknown and
+    /// userAccountControl, accountExpires and memberOf. Without one the answer is Unknown and
     /// sessions are bounded only by their lifetime (see README, Security model).
     /// </summary>
     public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken cancellationToken)
@@ -332,6 +346,25 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         return Task.Run(() => Revalidate(username), cancellationToken);
     }
 
+    /// <summary>What the directory says of an account, as it says it.</summary>
+    internal sealed record FoundAccount(string? UserAccountControl, string? AccountExpires, bool IsSiteAdmin, string Id)
+    {
+        public bool IsReadable => long.TryParse(UserAccountControl, out _);
+    }
+
+    /// <summary>What follows from the accounts that have the username.</summary>
+    internal static RevalidationResult Judge(IReadOnlyList<FoundAccount> found, DateTime utcNow) => found switch
+    {
+        // Deleted, renamed, or moved out of the search base: whoever signed in
+        // under this name is no longer someone we can vouch for.
+        [] => RevalidationResult.Disabled,
+        [var account] => !long.TryParse(account.UserAccountControl, out var flags) ? RevalidationResult.Unavailable
+            : (flags & AccountDisabledFlag) != 0 || HasExpired(account.AccountExpires, utcNow) ? RevalidationResult.Disabled
+            : RevalidationResult.Active(account.IsSiteAdmin, account.Id),
+        // Not one of them at random, which might be the site admin. Nobody can sign in with such a name either.
+        _ => RevalidationResult.Unavailable,
+    };
+
     private RevalidationResult Revalidate(string username)
     {
         var bareUsername = username.Trim().ToLowerInvariant();
@@ -341,27 +374,22 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
 
             var filter = $"(&(objectClass=user)(sAMAccountName={EscapeFilterValue(bareUsername)}))";
             var request = new SearchRequest(
-                _options.SearchBase, filter, SearchScope.Subtree, "userAccountControl", "memberOf");
+                _options.SearchBase, filter, SearchScope.Subtree, "userAccountControl", "accountExpires", "memberOf", "objectGUID");
             var response = (SearchResponse)connection.SendRequest(request);
-            if (response.Entries.Count == 0)
+            var found = response.Entries.Cast<SearchResultEntry>().Select(e => new FoundAccount(
+                GetString(e, "userAccountControl"), GetString(e, "accountExpires"), IsInAdminGroup(e), IdOf(e))).ToList();
+            if (found.Count > 1)
             {
-                // Deleted, renamed, or moved out of the search base: whoever
-                // signed in under this name is no longer someone we can vouch for.
-                return RevalidationResult.Disabled;
+                _logger.LogWarning("Revalidating {User}: {Count} accounts under {SearchBase} have that name",
+                    bareUsername, found.Count, _options.SearchBase);
             }
-            var entry = response.Entries[0];
-            if (!long.TryParse(GetString(entry, "userAccountControl"), out var flags))
+            else if (found is [{ IsReadable: false }])
             {
                 // The service account cannot read the attribute; we learned nothing.
                 _logger.LogWarning(
                     "Revalidating {User}: userAccountControl not readable by Auth:Ldap:ServiceUser", bareUsername);
-                return RevalidationResult.Unavailable;
             }
-            if ((flags & AccountDisabledFlag) != 0)
-            {
-                return RevalidationResult.Disabled;
-            }
-            return RevalidationResult.Active(IsInAdminGroup(entry));
+            return Judge(found, DateTime.UtcNow);
         }
         catch (LdapException ex) when (ex.ErrorCode == 49)
         {
@@ -403,7 +431,7 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
     /// </summary>
     private const string PersonFilter = "(objectClass=user)(!(objectClass=computer))";
 
-    private static readonly string[] AccountAttributes = ["sAMAccountName", "displayName", "cn", "userAccountControl"];
+    private static readonly string[] AccountAttributes = ["sAMAccountName", "displayName", "cn", "userAccountControl", "accountExpires", "objectGUID"];
 
     /// <summary>
     /// Asks, as the service account, for the account named exactly
@@ -548,7 +576,7 @@ public class LdapAuthenticator : IAuthenticator, IAccountStatus, IDirectory
         var username = (GetString(entry, "sAMAccountName") ?? fallbackName).Trim().ToLowerInvariant();
         var displayName = GetString(entry, "displayName") ?? GetString(entry, "cn") ?? username;
         var readable = long.TryParse(GetString(entry, "userAccountControl"), out var flags);
-        account = new DirectoryAccount(username, displayName, readable && (flags & AccountDisabledFlag) != 0);
+        account = new DirectoryAccount(username, displayName, (readable && (flags & AccountDisabledFlag) != 0) || HasExpired(entry), IdOf(entry));
         return readable;
     }
 

@@ -54,6 +54,9 @@ public static class ImportReader
     /// <summary>Most rows one import creates; a larger export should be split.</summary>
     public const int MaxRows = 5000;
 
+    /// <summary>Most columns of a file: the dialog shows a drop-down for each, and no password manager writes this many.</summary>
+    public const int MaxColumns = 200;
+
     /// <summary>
     /// Text from file bytes: UTF-8 (with or without a byte order mark) or
     /// UTF-16 with one; anything that is not valid UTF-8 is read as Latin-1,
@@ -93,7 +96,7 @@ public static class ImportReader
 
     public static ImportTable ReadCsv(string text)
     {
-        var records = CsvReader.Read(text);
+        var records = CsvReader.Read(text, maxRecords: MaxRows + 1, maxCells: MaxColumns);
         if (records.Count == 0)
         {
             throw new CsvFormatException("The file is empty.");
@@ -139,6 +142,10 @@ public static class ImportReader
                 || entries.ValueKind != JsonValueKind.Array)
             {
                 throw new CsvFormatException("This JSON file is not a Harpo export. Exports from other password managers can be imported as CSV.");
+            }
+            if (entries.GetArrayLength() is var count and > MaxRows)
+            {
+                throw new CsvFormatException($"That file has {count} rows; one import takes at most {MaxRows}. Split it and import the parts.");
             }
             var rows = new List<CsvRecord>();
             var number = 0;

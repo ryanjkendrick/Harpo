@@ -63,11 +63,22 @@ check "who can add others there" holds 'id="accounts"'
 
 # Someone with a directory uncomments that block. No directory answers here, but Harpo starts without one.
 cp docker-compose.yml shipped.yml
-sed -E 's/^( *)# (Auth__(Mode|Ldap__[A-Za-z]+): )/\1\2/' shipped.yml > docker-compose.yml
+uncomment() { # from the line with this heading to the next empty one
+  sed -E "/^ *# --- $1/,/^ *\$/ s/^( *)# (Auth__(Mode|(Ldap|Oidc)__[A-Za-z]+): )/\\1\\2/" shipped.yml > docker-compose.yml
+}
+uncomment "Active Directory"
 check "the Active Directory block has all it needs" test "$(docker compose config | grep -cE '^ +Auth__(Mode|Ldap__(Server|Port|UseSsl|UpnSuffix|SearchBase|AdminGroup)): ')" -eq 7
 check "Harpo starts with it" up
 rm -f jar
 check "and asks for an Active Directory account" sh -c "curl -s $URL/login | grep -q 'Sign in with your Active Directory account'"
+
+# The same for single sign-on. No provider answers either.
+uncomment "Single sign-on"
+check "the single sign-on block has all it needs" test "$(HARPO_OIDC_SECRET=x docker compose config | grep -cE '^ +Auth__(Mode|Oidc__(Authority|ClientId|ClientSecret|PublicUrl|UsernameClaim|AdminClaim|AdminValue)): ')" -eq 8
+export HARPO_OIDC_SECRET=x
+check "Harpo starts with it" up
+rm -f jar
+check "and has the button" sh -c "curl -s $URL/login | grep -q 'Sign in with single sign-on'"
 
 sed -E '/^  # caddy:/,/caddy-data:\/data/ s/^  # /  /; s/^  # (caddy-data:)$/  \1/' shipped.yml > docker-compose.yml
 check "the HTTPS block is a valid service" sh -c 'docker compose config --services | grep -qx caddy'

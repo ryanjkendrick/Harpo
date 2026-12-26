@@ -235,7 +235,7 @@
                                     <td class="cell-actions">
                                         @if (CanEdit)
                                         {
-                                            <button class="btn btn-icon" title="Edit" aria-label="Edit" @onclick="() => OpenEditEntry(view)"><Lucide Name="pencil" Size="16" /></button>
+                                            <button class="btn btn-icon" title="Edit" aria-label="Edit" @onclick="() => OpenEditEntryAsync(view.Entry.Id)"><Lucide Name="pencil" Size="16" /></button>
                                         }
                                         <button class="btn btn-icon" title="Details and notes" aria-label="Details and notes" @onclick="() => _detailsId = entry.Id"><Lucide Name="info" Size="16" /></button>
                                         <button class="btn btn-icon" title="Password history" aria-label="Password history" @onclick="() => OpenHistoryAsync(entry)"><Lucide Name="history" Size="16" /></button>
@@ -321,19 +321,26 @@
                 {
                     <span class="field-error" id="error-name">@nameError</span>
                 }
+                @Theirs("name", _editorSeen?.Entry.Name)
             </label>
             @* Not a <label>: it holds buttons, and a label would hand every stray click to the first of them. *@
             <div class="field" role="group" aria-labelledby="icon-field-label">
                 <span class="field-label" id="icon-field-label">Icon</span>
                 <IconPicker Value="@_editor.Icon" ValueChanged="OnIconPicked" User="_user" SuggestedUrl="@_editor.Url" />
+                @if (_theirs.Contains("icon"))
+                {
+                    <span class="theirs">Now: <EntryIcon Icon="@_editorSeen!.Entry.Icon" /></span>
+                }
             </div>
             <label class="field">
                 <span class="field-label">URL</span>
                 <input @bind="_editor.Url" @bind:event="oninput" @bind:after="OnUrlChanged" placeholder="https://…" />
+                @Theirs("url", _editorSeen?.Entry.Url)
             </label>
             <label class="field">
                 <span class="field-label">Username</span>
                 <input @bind="_editor.Username" placeholder="Account this password belongs to" />
+                @Theirs("username", _editorSeen?.Entry.Username)
             </label>
             <label class="field">
                 <span class="field-label">@(_editorIsNew ? "Password" : "New password (leave blank to keep current)")</span>
@@ -385,6 +392,10 @@
                 {
                     <span class="field-error" id="error-totp">@totpError</span>
                 }
+                @if (_theirs.Contains("totp"))
+                {
+                    <span class="theirs">@(_editorHasTotp ? "Now: another 2FA secret." : "Now: no 2FA secret.")</span>
+                }
             </label>
             @if (!_editorIsNew && _editorHasTotp)
             {
@@ -399,6 +410,10 @@
             <label class="field">
                 <span class="field-label">Notes</span>
                 <textarea rows="2" @bind="_editor.Notes"></textarea>
+                @if (!_editorNotesUnreadable)
+                {
+                    @Theirs("notes", _editorSeen?.Notes)
+                }
                 @if (!_editorIsNew && _editorNotesUnreadable)
                 {
                     <span class="muted small">
@@ -587,6 +602,8 @@
     private bool _iconAutoSet;
     private bool _editorIsNew;
     private Guid _editorEntryId;
+    private EntryView? _editorSeen; // the entry as it was when editing began, or when somebody else's change was last shown
+    private readonly HashSet<string> _theirs = []; // the fields somebody else changed too, shown as they are now
     private string? _editorError;
     // Problems that belong to one input are shown at that input; _editorError is
     // for everything else (no access, the entry vanished).
@@ -1019,6 +1036,8 @@
     private void OpenNewEntry()
     {
         _editorIsNew = true;
+        _editorSeen = null;
+        _theirs.Clear();
         _editorError = null;
         _fieldErrors.Clear();
         _iconAutoSet = false;
@@ -1071,26 +1090,50 @@
     private static string NotesTooltip(EntryView view) =>
         view.NotesUnreadable ? "This entry has notes, but this site cannot decrypt them." : view.Notes;
 
-    private void OpenEditEntry(EntryView view)
+    /// <summary>Opens the editor with the entry as it is now, not as the list had it when the page loaded.</summary>
+    private async Task OpenEditEntryAsync(Guid entryId)
     {
-        var entry = view.Entry;
+        EntryView view;
+        try
+        {
+            view = await Passwords.GetEntryAsync(_user!, entryId);
+        }
+        catch (Exception ex) when (ex is VaultAccessDeniedException or VaultNotFoundException)
+        {
+            ShowToast(ex.Message, isError: true);
+            await ReloadAsync();
+            return;
+        }
+        if (_editor is not null || SelectedGroupId != view.Entry.GroupId)
+        {
+            return; // a second click, or another vault was opened meanwhile
+        }
         _editorIsNew = false;
-        _editorEntryId = entry.Id;
+        _editorEntryId = entryId;
         _editorError = null;
         _fieldErrors.Clear();
+        _theirs.Clear();
         _iconAutoSet = false;
-        _editorHasTotp = entry.EncryptedTotpSecret is not null;
-        _editorNotesUnreadable = view.NotesUnreadable;
         _ = LoadIconCatalogueAsync();
-        _editor = new EntryEditModel
-        {
-            Name = entry.Name,
-            Icon = string.IsNullOrEmpty(entry.Icon) ? "🔐" : entry.Icon,
-            Url = entry.Url,
-            Username = entry.Username,
-            Notes = view.Notes,
-        };
+        _editor = new EntryEditModel();
+        FillEditor(view, new EntryFields(view.Entry.Name, view.Entry.Icon, view.Entry.Url, view.Entry.Username, view.Notes));
     }
+
+    private void FillEditor(EntryView seen, EntryFields fields)
+    {
+        _editorSeen = seen;
+        _editorHasTotp = seen.Entry.EncryptedTotpSecret is not null;
+        _editorNotesUnreadable = seen.NotesUnreadable;
+        _editor!.Name = fields.Name;
+        _editor.Icon = fields.Icon.Length == 0 ? VaultService.DefaultIcon : fields.Icon;
+        _editor.Url = fields.Url;
+        _editor.Username = fields.Username;
+        _editor.Notes = fields.Notes;
+    }
+
+    /// <summary>Under a field that somebody else changed too: what it holds now.</summary>
+    private RenderFragment? Theirs(string field, string? now) => !_theirs.Contains(field) ? null :
+        @<span class="theirs">Now: @if (string.IsNullOrEmpty(now)) { <em>empty</em> } else { <span class="theirs-text">@now</span> }</span>;
 
     private void CloseEditor() => _editor = null;
 
@@ -1176,19 +1219,24 @@
         _ => "badge-ok",
     };
 
+    private EntryEditModel? _saving;
+
     private async Task SaveEntryAsync()
     {
-        if (_editor is null || SelectedGroupId is null)
+        // A save can take a while, for example during a large import. The dialog may be closed
+        // meanwhile, or opened for another entry, so nothing here looks at the fields again.
+        if (_editor is not { } editor || SelectedGroupId is not { } groupId || ReferenceEquals(_saving, editor))
         {
             return;
         }
+        var (isNew, entryId, seen) = (_editorIsNew, _editorEntryId, _editorSeen);
         _editorError = null;
         _fieldErrors.Clear();
-        if (string.IsNullOrWhiteSpace(_editor.Name))
+        if (string.IsNullOrWhiteSpace(editor.Name))
         {
             _fieldErrors["name"] = "Give this password a name.";
         }
-        if (_editorIsNew && _editor.Password.Length == 0)
+        if (isNew && editor.Password.Length == 0)
         {
             _fieldErrors["password"] = "Enter a password, or generate one.";
         }
@@ -1197,28 +1245,35 @@
             await FocusFirstInvalidAsync();
             return;
         }
+        _saving = editor;
+        var saved = false;
         try
         {
-            if (_editorIsNew)
+            if (isNew)
             {
-                await Passwords.CreateEntryAsync(_user!, SelectedGroupId.Value,
-                    _editor.Name, _editor.Icon, _editor.Url, _editor.Username, _editor.Notes, _editor.Password,
-                    _editor.Totp);
+                await Passwords.CreateEntryAsync(_user!, groupId,
+                    editor.Name, editor.Icon, editor.Url, editor.Username, editor.Notes, editor.Password,
+                    editor.Totp);
                 ShowToast("Password created");
             }
             else
             {
-                await Passwords.UpdateEntryAsync(_user!, _editorEntryId,
-                    _editor.Name, _editor.Icon, _editor.Url, _editor.Username, _editor.Notes,
-                    _editor.Totp, _editor.RemoveTotp);
-                if (_editor.Password.Length > 0)
-                {
-                    await Passwords.ChangePasswordAsync(_user!, _editorEntryId, _editor.Password);
-                }
+                await Passwords.UpdateEntryAsync(_user!, entryId,
+                    editor.Name, editor.Icon, editor.Url, editor.Username, editor.Notes,
+                    editor.Totp, editor.RemoveTotp, seen: seen, newPassword: editor.Password);
                 ShowToast("Saved");
             }
-            _editor = null;
-            await ReloadAsync();
+            saved = true;
+            if (ReferenceEquals(_editor, editor))
+            {
+                _editor = null;
+            }
+        }
+        catch (Exception ex) when (ex is VaultValidationException or EntryChangedException or VaultAccessDeniedException or VaultNotFoundException
+            && !ReferenceEquals(_editor, editor))
+        {
+            // Nothing was saved, and the dialog it would be said in was closed.
+            ShowToast($"“{editor.Name}” was not saved. {ex.Message}", isError: true);
         }
         catch (VaultValidationException ex) when (ex.Field is "name" or "password" or "totp")
         {
@@ -1230,9 +1285,46 @@
         {
             _editorError = ex.Message;
         }
+        catch (EntryChangedException ex)
+        {
+            _theirs.Clear();
+            _theirs.UnionWith(ex.Fields);
+            FillEditor(ex.Now, ex.Merged);
+            _editorError = $"{ex.Message} Nothing has been saved yet. Under each field you both changed is what it holds now: "
+                + "save again to replace that with yours, or cancel to keep it.";
+            StateHasChanged();
+            await Task.Yield(); // rendered first
+            try
+            {
+                await JS.InvokeVoidAsync("harpoScrollIntoView", ".modal-panel .theirs");
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or OperationCanceledException)
+            {
+                // Only the scrolling is missing.
+            }
+        }
         catch (Exception ex) when (ex is VaultAccessDeniedException or VaultNotFoundException)
         {
             _editorError = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_saving, editor))
+            {
+                _saving = null;
+            }
+        }
+        if (!saved)
+        {
+            return;
+        }
+        try
+        {
+            await ReloadAsync();
+        }
+        catch (VaultAccessDeniedException ex)
+        {
+            ShowToast(ex.Message, isError: true); // signed out meanwhile; the save itself went through
         }
     }
 

@@ -442,7 +442,11 @@ async function takeLink(page) {
         const secrets = compose(["logs"]);
         check("no key or recovery code is in a server log", [key, adasKey, key.replace(/ /g, ""), adasKey.replace(/ /g, ""), ...saved, ...adas].every((s) => !secrets.includes(s)));
 
-        check("no page broke the content security policy or threw", logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l)).length === 0, logs.join(" | "));
+        // A page open while its site restarts may get the offline vault, whose policy is also in a meta
+        // element. Chrome notes that one part of it counts only in the header, where it is as well.
+        const note = "The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element.";
+        const bad = logs.filter((l) => /Content Security|Uncaught|unhandled/i.test(l) && l.trim() !== note);
+        check("no page broke the content security policy or threw", bad.length === 0, bad.join(" | "));
         const lines = compose(["logs", "--no-log-prefix"]).split("\n");
         const errors = lines.flatMap((l, i) => /^\s*(fail|crit):/.test(l) ? [lines.slice(i, i + 3).join(" ")] : []);
         check("the server logged no errors", errors.length === 0, errors.slice(0, 3).join(" | "));

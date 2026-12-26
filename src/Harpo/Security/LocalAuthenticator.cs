@@ -4,12 +4,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Harpo.Security;
 
-/// <summary>A local account with the rows that belong to it. <see cref="Clashes"/>: another live account has the same name.</summary>
+/// <summary>
+/// A local account with the rows that belong to it. <see cref="Clashes"/>: another live
+/// account has the same name, or someone from an OpenID Connect provider does.
+/// </summary>
 public sealed record LocalAccount(Account Account, AccountState? State, AccountPassword? Password, bool Clashes)
 {
     /// <summary>
-    /// Blocked while two accounts share the name. They may be two people, made on
-    /// two sites before those synced, so neither is taken for the right one.
+    /// Blocked while two accounts share the name, or an account and someone from an
+    /// OpenID Connect provider. They may be two people, made on two sites before those
+    /// synced, so neither is taken for the right one.
     /// </summary>
     public bool CanSignIn => !Clashes && State?.IsDisabled != true && !string.IsNullOrEmpty(Password?.EncryptedHash);
 
@@ -51,8 +55,12 @@ public sealed partial class LocalAuthenticator : IAuthenticator, IAccountStatus,
         var states = await db.AccountStates.Where(s => usernames == null || ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct);
         var passwords = await db.AccountPasswords.Where(p => usernames == null || ids.Contains(p.Id)).ToDictionaryAsync(p => p.Id, ct);
         var names = accounts.CountBy(a => a.Username).ToDictionary();
+        var held = names.Keys.ToList();
+        var linked = held.Count == 0 ? []
+            : await db.LiveSignInLinks.Where(l => held.Contains(l.Username)).Select(l => l.Username).ToListAsync(ct);
         return accounts
-            .Select(a => new LocalAccount(a, states.GetValueOrDefault(a.Id), passwords.GetValueOrDefault(a.Id), names[a.Username] > 1))
+            .Select(a => new LocalAccount(a, states.GetValueOrDefault(a.Id), passwords.GetValueOrDefault(a.Id),
+                names[a.Username] > 1 || linked.Contains(a.Username)))
             .ToList();
     }
 

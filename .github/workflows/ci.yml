@@ -78,7 +78,7 @@ jobs:
             done
           done
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -121,6 +121,14 @@ jobs:
         env:
           HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
         run: mkdir -p "$HARPO_SHOTS" && node accounts.e2e.js
+
+      # Starts and removes Keycloak, a Samba AD, a proxy with HTTPS and three sites of its own.
+      - name: Single sign-on (71 checks)
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        working-directory: tests/e2e
+        env:
+          HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
+        run: mkdir -p "$HARPO_SHOTS" && node single-sign-on.e2e.js
 
       # The compose file people download, as it is, with the image built above in
       # place of the released one.

@@ -414,6 +414,58 @@ async function groupId(page) {
         check("notes are saved, shown on the entry and offered back for editing",
             notesOnRow === NOTES && notesInEditor === NOTES, JSON.stringify({ notesOnRow, notesInEditor }));
 
+        // Two windows with the same entry open: neither undoes the other's change unseen.
+        const second = await page.browserContext().newPage();
+        await second.goto(page.url(), { waitUntil: "networkidle2" });
+        const editIn = async (p) => {
+            await p.bringToFront(); // waiting does not work in a window behind another
+            await rowAction(p, ENTRY, "Edit");
+            await p.waitForSelector(".modal-panel textarea", { timeout: 10000 });
+            await sleep(500);
+        };
+        const URL_FIELD = '.modal-panel input[placeholder="https://…"]';
+        const save = async (p, expected = () => !document.querySelector(".modal-panel")) => {
+            await p.bringToFront();
+            await sleep(300);
+            await submitDialog(p);
+            await p.waitForFunction(expected, { timeout: 15000 });
+        };
+        await editIn(second);
+        await editIn(page);
+        await setValue(page, ".modal-panel textarea", "recovery codes 1 2 3");
+        await save(page);
+        await setValue(second, URL_FIELD, "https://edited.example.com");
+        await save(second);
+        await editIn(page);
+        const both = await page.evaluate((url) => ({
+            notes: document.querySelector(".modal-panel textarea").value, url: document.querySelector(url).value }), URL_FIELD);
+        check("an edit in a window opened earlier keeps what somebody else changed since",
+            both.notes === "recovery codes 1 2 3" && both.url === "https://edited.example.com", JSON.stringify(both));
+
+        await editIn(second);
+        await setValue(page, ".modal-panel textarea", "first\n<b>line</b> 2");
+        await save(page);
+        await setValue(second, ".modal-panel textarea", NOTES);
+        await save(second, () => !!document.querySelector(".theirs"));
+        const clash = await second.evaluate(() => ({
+            theirs: [...document.querySelectorAll(".theirs")].map((e) => e.textContent.trim()),
+            mine: document.querySelector(".modal-panel textarea").value,
+            visible: document.querySelector(".theirs").getBoundingClientRect().bottom <= document.querySelector(".modal-footer").getBoundingClientRect().top,
+            error: document.querySelector(".modal-panel [role=alert]")?.textContent.trim() }));
+        check("a field both changed is not saved until the other version was shown",
+            clash.theirs.length === 1 && clash.theirs[0] === "Now: first\n<b>line</b> 2" && clash.mine === NOTES && clash.visible
+            && /Nothing has been saved yet/.test(clash.error || ""), JSON.stringify(clash));
+        if (process.env.HARPO_SHOTS) {
+            await second.screenshot({ path: `${process.env.HARPO_SHOTS}/edit-clash.png` });
+        }
+        await save(second);
+        await editIn(page);
+        const last = await page.evaluate(() => document.querySelector(".modal-panel textarea").value);
+        check("saving again replaces it", last === NOTES, last);
+        await page.evaluate(() => document.querySelector(".modal-close").click());
+        await page.waitForFunction(() => !document.querySelector(".modal-panel"), { timeout: 8000 });
+        await second.close();
+
         // ---- 3. Vault row: 2FA control, trash, history ----
         const row = await page.evaluate(() => ({
             chip: document.querySelector(".totp-chip")?.textContent.trim(),
@@ -624,7 +676,7 @@ async function groupId(page) {
                 .find((s) => s.querySelector("h2")?.textContent === "Deleted groups")?.querySelectorAll(".group-card").length ?? 0,
         }));
         check("administration has jump links to every section",
-            admin.nav.length === 7 && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.sticky === "sticky"
+            admin.nav.length === (admin.nav.includes("single-sign-on") ? 8 : 7) && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.sticky === "sticky"
             && await page.evaluate((ids) => ids.every((i) => document.getElementById(i)), admin.nav), admin.nav.join(","));
         check("offline stat is spelled out", /^(Allowed offline copies · expire after \d+ days|Off offline copies)$/.test(admin.offline || ""), String(admin.offline));
         // Say which it should be with HARPO_DB_ENCRYPTED=true|false; otherwise either passes.

@@ -275,6 +275,17 @@ public static class KeyRotation
             db.SecondFactors.Where(x => x.EncryptedSecret != ""),
             x => x.EncryptedSecret, (x, blob) => x.EncryptedSecret = blob);
 
+        // Only this site has these, and they are gone within hours, so they are not counted.
+        foreach (var session in await db.UserSessions.Where(x => x.EncryptedRefreshToken != "").ToListAsync(ct))
+        {
+            if (crypto.TryDecrypt(session.EncryptedRefreshToken, out var token, out var underActive) && !underActive)
+            {
+                session.EncryptedRefreshToken = crypto.Encrypt(token);
+            }
+        }
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
         for (var offset = 0; ; offset += BatchSize)
         {
             var page = await db.PasswordEntries

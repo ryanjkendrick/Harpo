@@ -2,7 +2,6 @@ using Harpo.Data;
 using Harpo.Import;
 using Harpo.Services;
 using Microsoft.EntityFrameworkCore;
-using Xunit.Abstractions;
 
 namespace Harpo.Tests;
 

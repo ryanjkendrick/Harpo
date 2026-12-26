@@ -4,7 +4,12 @@ namespace Harpo.Security;
 
 /// <summary>Result of a successful credential check.</summary>
 /// <param name="CredentialStamp">For a local account, which version of its password was used; see <see cref="Harpo.Data.UserSession.CredentialStamp"/>.</param>
-public sealed record AuthResult(string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "");
+/// <param name="LinkId">For someone from an OpenID Connect provider, their link; see <see cref="Harpo.Data.UserSession.LinkId"/>.</param>
+/// <param name="EncryptedRefreshToken">For the same, if the provider sent one.</param>
+/// <param name="DirectoryId">For someone from a directory, <see cref="DirectoryAccount.Id"/>.</param>
+public sealed record AuthResult(
+    string Username, string DisplayName, bool IsSiteAdmin, string CredentialStamp = "", Guid? LinkId = null, string EncryptedRefreshToken = "",
+    string DirectoryId = "");
 
 /// <summary>Thrown when the directory itself is unreachable (as opposed to bad credentials).</summary>
 public sealed class AuthenticationUnavailableException : Exception
@@ -21,7 +26,7 @@ public enum DirectoryAccountStatus
     /// <summary>The account exists and is enabled; <see cref="RevalidationResult.IsSiteAdmin"/> is current.</summary>
     Active,
 
-    /// <summary>The account is disabled or no longer exists: its sessions end.</summary>
+    /// <summary>The account is disabled, has expired or no longer exists: its sessions end.</summary>
     Disabled,
 
     /// <summary>
@@ -39,13 +44,14 @@ public enum DirectoryAccountStatus
     Unavailable,
 }
 
-public sealed record RevalidationResult(DirectoryAccountStatus Status, bool IsSiteAdmin = false)
+/// <param name="DirectoryId">For an active account of a directory, <see cref="DirectoryAccount.Id"/>.</param>
+public sealed record RevalidationResult(DirectoryAccountStatus Status, bool IsSiteAdmin = false, string DirectoryId = "")
 {
     public static readonly RevalidationResult Disabled = new(DirectoryAccountStatus.Disabled);
     public static readonly RevalidationResult Unknown = new(DirectoryAccountStatus.Unknown);
     public static readonly RevalidationResult Unavailable = new(DirectoryAccountStatus.Unavailable);
 
-    public static RevalidationResult Active(bool isSiteAdmin) => new(DirectoryAccountStatus.Active, isSiteAdmin);
+    public static RevalidationResult Active(bool isSiteAdmin, string directoryId = "") => new(DirectoryAccountStatus.Active, isSiteAdmin, directoryId);
 }
 
 /// <summary>Checks a name and password. One of three separate jobs, with <see cref="IAccountStatus"/> and <see cref="IDirectory"/>.</summary>
@@ -74,8 +80,12 @@ public interface IAccountStatus
 /// <summary>An account as the directory describes it.</summary>
 /// <param name="Username">The lower-cased <c>sAMAccountName</c> (the dev user name in Development mode).</param>
 /// <param name="DisplayName">The directory's display name, or the account name when it has none.</param>
-/// <param name="Disabled">Whether the account is disabled (AD's ACCOUNTDISABLE flag).</param>
-public sealed record DirectoryAccount(string Username, string DisplayName, bool Disabled);
+/// <param name="Disabled">Whether the account is disabled (AD's ACCOUNTDISABLE flag), or its end date has passed.</param>
+/// <param name="Id">
+/// What never changes about the account, AD's <c>objectGUID</c>: a username can be given to somebody
+/// else after a rename. Empty if the directory does not say, or for a local account.
+/// </param>
+public sealed record DirectoryAccount(string Username, string DisplayName, bool Disabled, string Id = "");
 
 public enum DirectoryLookupStatus
 {
@@ -137,6 +147,26 @@ public interface IDirectory
     Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// For a site where everybody comes from an OpenID Connect provider: no password lets anybody
+/// in, and there is no directory to ask. The provider is asked about sessions, not usernames
+/// (see <see cref="IProviderSessions"/>).
+/// </summary>
+public sealed class NoPasswords : IAuthenticator, IAccountStatus, IDirectory
+{
+    public Task<AuthResult?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken) =>
+        Task.FromResult<AuthResult?>(null);
+
+    public Task<RevalidationResult> RevalidateAsync(string username, CancellationToken cancellationToken) =>
+        Task.FromResult(RevalidationResult.Disabled);
+
+    public Task<DirectoryLookup> LookupAccountAsync(string username, CancellationToken cancellationToken) =>
+        Task.FromResult(DirectoryLookup.Unavailable);
+
+    public Task<DirectorySearchResult> SearchAccountsAsync(string term, int limit, CancellationToken cancellationToken) =>
+        Task.FromResult(DirectorySearchResult.Unavailable);
+}
+
 public static class HarpoClaims
 {
     public const string DisplayName = "harpo:displayname";
@@ -155,6 +185,9 @@ public static class HarpoClaims
     /// </summary>
     public const string TypedName = "harpo:typed";
 
+    /// <summary>For someone from an OpenID Connect provider, their link; see <see cref="Harpo.Data.UserSession.LinkId"/>.</summary>
+    public const string LinkId = "harpo:link";
+
     public static ClaimsPrincipal CreatePrincipal(AuthResult result, string sessionId, string typedName = "")
     {
         var claims = new List<Claim>
@@ -168,6 +201,10 @@ public static class HarpoClaims
         if (result.IsSiteAdmin)
         {
             claims.Add(new Claim(ClaimTypes.Role, SiteAdminRole));
+        }
+        if (result.LinkId is { } link)
+        {
+            claims.Add(new Claim(LinkId, link.ToString("N")));
         }
         var identity = new ClaimsIdentity(claims, authenticationType: "Harpo");
         return new ClaimsPrincipal(identity);

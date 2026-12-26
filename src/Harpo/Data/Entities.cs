@@ -94,6 +94,12 @@ public class GroupMember : IReplicatedRow
     /// that says nothing about any of them.
     /// </summary>
     public bool? Verified { get; set; }
+    /// <summary>
+    /// For someone from an OpenID Connect provider, the link (<see cref="SignInLink"/>) of the person
+    /// who was meant. Null: anybody else, or not known, as on a row from before 0.11 or through a peer
+    /// from before. It says whom the username stood for, and gives no access by itself.
+    /// </summary>
+    public Guid? LinkId { get; set; }
 
     public string OriginSiteId { get; set; } = "";
     public long OriginSeq { get; set; }
@@ -219,11 +225,28 @@ public class UserSession
     public DateTime LastSeenAtUtc { get; set; }
     /// <summary>
     /// For a local account, the version of its password this session was opened
-    /// with (origin site and sequence number); otherwise empty. A session with an
-    /// older one ends. Not a time: that would compare the clocks of two sites.
+    /// with (origin site and sequence number). A session with an older one ends. Not a
+    /// time: that would compare the clocks of two sites. For someone from an OpenID Connect
+    /// provider, which settings let them in; 0.10, which knows no such stamp, ends the session.
+    /// For someone from the directory empty.
     /// </summary>
     public string CredentialStamp { get; set; } = "";
-    /// <summary>When the directory last vouched for the account (sign-in, or a successful revalidation).</summary>
+    /// <summary>
+    /// For someone from an OpenID Connect provider, their link (<see cref="SignInLink"/>); otherwise
+    /// null. The session is theirs, not that of anybody with the username, and ends with the link.
+    /// </summary>
+    public Guid? LinkId { get; set; }
+    /// <summary>
+    /// For someone from the directory, which account there they signed in as, as somebody else may get the
+    /// username; empty in sessions from before 0.11.
+    /// </summary>
+    public string DirectoryId { get; set; } = "";
+    /// <summary>
+    /// What asks the provider whether they may stay, encrypted; empty if it sent none. Then nobody
+    /// can be asked, and the session ends a fixed time after signing in.
+    /// </summary>
+    public string EncryptedRefreshToken { get; set; } = "";
+    /// <summary>When the directory or provider last vouched for the account (sign-in, or a successful revalidation).</summary>
     public DateTime LastValidatedAtUtc { get; set; }
 }
 
@@ -232,6 +255,22 @@ public class SiteCounter
 {
     public int Id { get; set; }
     public long NextSeq { get; set; }
+
+    private static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The number for the next change: at least the milliseconds since 2026 began. After a
+    /// restored backup the site so goes on above every number it gave out before, also those
+    /// it no longer knows of. Other sites would take a number used twice for one they have,
+    /// and never ask for the change. If the clock was set back, it counts on from the last
+    /// number, and <see cref="Replication.OwnRows"/> is what notices.
+    /// </summary>
+    public long Take(DateTime utcNow)
+    {
+        var number = Math.Max(NextSeq, (long)(utcNow - Start).TotalMilliseconds);
+        NextSeq = number + 1;
+        return number;
+    }
 }
 
 /// <summary>

@@ -10,6 +10,8 @@
 @inject GroupService Groups
 @inject AccountService Accounts
 @inject SecondFactorService Codes
+@inject SignInLinkService Links
+@inject SignInMethods Methods
 @inject AuditService Audit
 @inject SignInAudit SignIns
 @inject IconService Icons
@@ -30,6 +32,10 @@
         @if (Accounts.Enabled)
         {
             <a href="/admin#accounts">Accounts</a>
+        }
+        @if (_singleSignOn)
+        {
+            <a href="/admin#single-sign-on">Single sign-on</a>
         }
         <a href="/admin#one-time-codes">One-time codes</a>
         <a href="/admin#replication">Replication</a>
@@ -98,7 +104,7 @@
             <h2>Accounts at other sites</h2>
             <p class="muted">
                 These usernames belong to accounts kept in Harpo itself, made at a site this one syncs with or before this
-                one used only the directory. Anybody in the directory with one of them is refused here, because they would
+                one stopped using such accounts. Anybody else with one of them is refused here, because they would
                 open that account's vault. If they are two people, give one of them another username. If it is the same
                 person, remove the account at a site that uses accounts kept in Harpo (or set
                 <code>Auth__LocalAccounts=true</code> here for as long as that takes): their groups and vault stay with the username.
@@ -109,6 +115,11 @@
             }
             <p class="mono">@string.Join(", ", elsewhere.Usernames.Take(100))@(elsewhere.Usernames.Count > 100 ? $" and {elsewhere.Usernames.Count - 100:N0} more" : "")</p>
         </section>
+    }
+
+    @if (_singleSignOn && _user is not null)
+    {
+        <SingleSignOnPanel User="_user" OnChanged="LoadAuditAsync" />
     }
 
     @if (_user is not null)
@@ -280,7 +291,7 @@
                                         <span class="muted"> · @e.Detail</span>
                                     }
                                 </td>
-                                <td class="mono muted">@e.OriginSiteId</td>
+                                <td class="mono muted">@OwnRows.SiteOf(e.OriginSiteId)</td>
                                 <td class="mono muted">@e.ClientAddress</td>
                             </tr>
                         }
@@ -942,6 +953,7 @@
     }
     private Timer? _refreshTimer;
     private AccountsElsewhere? _elsewhere;
+    private bool _singleSignOn;
 
     private const int AuditPageSize = 50;
     private static readonly TimeSpan AuditFilterDebounce = TimeSpan.FromMilliseconds(250);
@@ -963,9 +975,10 @@
     protected override async Task OnInitializedAsync()
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
-        _remindOfCodes = Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
+        _remindOfCodes = _user.LinkId is null && Codes.Policy == SecondFactorPolicy.Optional && await Codes.GetMineAsync(_user) is null;
         _groups = await Groups.GetMyGroupsAsync(_user);
         _elsewhere = await Accounts.GetElsewhereAsync(_user);
+        _singleSignOn = Methods.Provider || await Links.AnyAsync();
         _status = await Engine.GetStatusAsync();
         await LoadAuditAsync();
         await LoadDeletedGroupsAsync();

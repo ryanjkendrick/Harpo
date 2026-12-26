@@ -81,7 +81,15 @@ public sealed class SignInService
 
     /// <param name="requestAborted">Stops waiting for the directory, but nothing after it: see below.</param>
     public async Task<SignInOutcome> WithPasswordAsync(
-        string username, string password, IPAddress? remoteAddress, CancellationToken requestAborted)
+        string username, string password, IPAddress? remoteAddress, CancellationToken requestAborted) =>
+        await CheckPasswordAsync(username, password, remoteAddress, requestAborted) is var (result, problem) && result is null
+            ? SignInOutcome.Refused(problem!)
+            : await WithResultAsync(result, username, remoteAddress);
+
+    /// <summary>Whose password it is, or why that cannot be said. All limits on guessing apply, and failures are recorded.</summary>
+    /// <param name="authenticator">What to check it with, if not what the sign-in page does.</param>
+    internal async Task<(AuthResult? Result, string? Problem)> CheckPasswordAsync(
+        string username, string password, IPAddress? remoteAddress, CancellationToken requestAborted, IAuthenticator? authenticator = null)
     {
         // Brute-force gate: while an account or address is blocked, nothing
         // reaches the authenticator (and therefore nothing reaches the DC).
@@ -89,25 +97,32 @@ public sealed class SignInService
         using var attempt = await _throttle.BeginAsync(username, address, requestAborted);
         if (!attempt.Gate.Allowed)
         {
-            return SignInOutcome.Refused(TooManyAttempts(attempt.Gate));
+            return (null, TooManyAttempts(attempt.Gate));
         }
 
         AuthResult? result;
         try
         {
-            result = await _authenticator.AuthenticateAsync(username, password, requestAborted);
+            result = await (authenticator ?? _authenticator).AuthenticateAsync(username, password, requestAborted);
         }
         catch (AuthenticationUnavailableException ex)
         {
-            return SignInOutcome.Refused(ex.Message);
+            return (null, ex.Message);
         }
         if (result is null)
         {
             var blocks = _throttle.RecordFailure(username, address);
             await _audit.FailedAsync(username, address, blocks);
-            return SignInOutcome.Refused("Invalid username or password.");
+            return (null, "Invalid username or password.");
         }
-        return await WithResultAsync(result, username, remoteAddress);
+        return (result, null);
+    }
+
+    /// <summary>For somebody who has proved who they are: earlier failures no longer count.</summary>
+    internal void Forgive(string typed, string username)
+    {
+        _throttle.RecordSuccess(typed);
+        _throttle.RecordSuccess(username);
     }
 
     /// <summary>
@@ -227,24 +242,34 @@ public sealed class SignInService
     private async Task<SignInOutcome> CheckCodeAsync(
         PendingSignIn pending, string code, IPAddress? remoteAddress, CancellationToken requestAborted)
     {
-        var username = pending.Result.Username;
+        var (result, problem) = await UseCodeAsync(pending.Result.Username, code, remoteAddress, requestAborted);
+        if (result == CodeResult.NotSetUp)
+        {
+            Forget(pending.Id);
+        }
+        return problem is not null ? SignInOutcome.Refused(problem)
+            : await FinishAsync(pending.Result, pending.Typed, result == CodeResult.Recovery ? "with a recovery code" : "with a one-time code");
+    }
+
+    /// <summary>Uses up a code of somebody whose password was right. Null if it was right too, or else what is wrong.</summary>
+    internal async Task<string?> CheckCodeAsync(string username, string code, IPAddress? remoteAddress, CancellationToken requestAborted) =>
+        (await UseCodeAsync(username, code, remoteAddress, requestAborted)).Problem;
+
+    private async Task<(CodeResult? Result, string? Problem)> UseCodeAsync(
+        string username, string code, IPAddress? remoteAddress, CancellationToken requestAborted)
+    {
         var address = LoginThrottle.NormalizeAddress(remoteAddress);
         using var attempt = await _throttle.BeginAsync(username, address, requestAborted);
         if (!attempt.Gate.Allowed)
         {
-            return SignInOutcome.Refused(TooManyAttempts(attempt.Gate));
+            return (null, TooManyAttempts(attempt.Gate));
         }
         var check = await _codes.UseCodeAsync(username, code, CancellationToken.None);
         if (check.Result == CodeResult.Wrong)
         {
             await _audit.WrongCodeAsync(username, address, check.And(_throttle.RecordFailure(username, address)));
         }
-        if (check.Result == CodeResult.NotSetUp)
-        {
-            Forget(pending.Id);
-        }
-        return check.Problem is { } problem ? SignInOutcome.Refused(problem)
-            : await FinishAsync(pending.Result, pending.Typed, check.Result == CodeResult.Recovery ? "with a recovery code" : "with a one-time code");
+        return (check.Result, check.Problem);
     }
 
     private void Finish(Step step, string code, SignInOutcome outcome)
@@ -317,9 +342,18 @@ public sealed class SignInService
     {
         // The password was right, so this does not count towards the limits.
         await _audit.RefusedAsync(result.Username, reason);
-        return SignInOutcome.Refused(reason == EndedSessions.NameTaken
-            ? "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this."
-            : "Your account was changed just now. Sign in again.");
+        return SignInOutcome.Refused(reason switch
+        {
+            EndedSessions.NameTaken =>
+                "Your username is also that of an account kept in Harpo, which may be another person's. Ask a site administrator to resolve this.",
+            EndedSessions.NameReused =>
+                "Another account had your username before, and what is stored under it may be another person's. Ask a site administrator to resolve this.",
+            EndedSessions.NameLinked when !_sessions.HasProvider =>
+                "Your username is that of somebody who uses single sign-on, which this site does not have. Ask a site administrator to resolve this.",
+            EndedSessions.NameLinked =>
+                "Your username is also that of somebody who uses single sign-on. If that is you, sign in that way. If not, ask a site administrator to resolve this.",
+            _ => "Your account was changed just now. Sign in again.",
+        });
     }
 
     /// <summary>For someone whose identity has just been established: opens the session and gives the principal for the cookie.</summary>

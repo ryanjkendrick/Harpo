@@ -1,0 +1,24 @@
+{
+	auto_https disable_redirects
+	admin off
+}
+
+https://sso.harpo.test:{$SSO_PORT} {
+	tls /certs/proxy.crt /certs/proxy.key
+	reverse_proxy keycloak:8080
+}
+
+https://hq.harpo.test:{$SSO_PORT} {
+	tls /certs/proxy.crt /certs/proxy.key
+	reverse_proxy hq:8080
+}
+
+https://branch.harpo.test:{$SSO_PORT} {
+	tls /certs/proxy.crt /certs/proxy.key
+	reverse_proxy branch:8080
+}
+
+https://office.harpo.test:{$SSO_PORT} {
+	tls /certs/proxy.crt /certs/proxy.key
+	reverse_proxy office:8080
+}

@@ -50,6 +50,16 @@ public class HarpoDbContext : DbContext
     public DbSet<AccountNotice> AccountNotices => Set<AccountNotice>();
     public DbSet<AccountLink> AccountLinks => Set<AccountLink>();
     public DbSet<AccountCursor> AccountCursors => Set<AccountCursor>();
+    public DbSet<SignInLink> SignInLinks => Set<SignInLink>();
+    public DbSet<SignInLinkState> SignInLinkStates => Set<SignInLinkState>();
+    public DbSet<LinkedAccount> LinkedAccounts => Set<LinkedAccount>();
+    public DbSet<SignInProfile> SignInProfiles => Set<SignInProfile>();
+    public DbSet<LinkNotice> LinkNotices => Set<LinkNotice>();
+    public DbSet<RefusedSignIn> RefusedSignIns => Set<RefusedSignIn>();
+    public DbSet<StreamCursor> StreamCursors => Set<StreamCursor>();
+
+    /// <summary>The links that no site admin has removed.</summary>
+    public IQueryable<SignInLink> LiveSignInLinks => SignInLinks.Where(l => !SignInLinkStates.Any(s => s.Id == l.Id && s.IsRemoved));
 
     /// <summary>
     /// Set by the replication engine while applying rows received from a peer, so
@@ -193,6 +203,34 @@ public class HarpoDbContext : DbContext
         modelBuilder.Entity<AccountLink>(b => b.HasIndex(x => x.AccountId));
 
         modelBuilder.Entity<AccountCursor>(b => b.HasKey(x => x.OriginSiteId));
+
+        modelBuilder.Entity<SignInLink>(b =>
+        {
+            b.HasIndex(x => x.Username); // neither is unique: see SignInLink on clashes
+            b.HasIndex(x => new { x.Provider, x.Subject });
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<SignInLinkState>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<LinkedAccount>(b =>
+        {
+            b.HasIndex(x => x.Username);
+            b.HasIndex(x => x.LinkId);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<SignInProfile>(b => b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq }));
+
+        modelBuilder.Entity<LinkNotice>(b =>
+        {
+            b.HasIndex(x => x.Username);
+            b.HasIndex(x => new { x.OriginSiteId, x.OriginSeq });
+        });
+
+        modelBuilder.Entity<RefusedSignIn>(b => b.HasIndex(x => x.LastAtUtc));
+
+        modelBuilder.Entity<StreamCursor>(b => b.HasKey(x => new { x.Stream, x.OriginSiteId }));
     }
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -262,10 +300,11 @@ public class HarpoDbContext : DbContext
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
+        var name = (await Replication.OwnRows.NamesAsync(this, cancellationToken))[^1];
         foreach (var (row, isEdit) in rows)
         {
-            row.OriginSiteId = _siteId;
-            row.OriginSeq = counter.NextSeq++;
+            row.OriginSiteId = name;
+            row.OriginSeq = counter.Take(now);
             // The newest row wins on every site, so an edit must be newer than what
             // it replaces even if that came from a site whose clock is ahead.
             row.UpdatedAtUtc = isEdit && row.UpdatedAtUtc >= now ? row.UpdatedAtUtc.AddTicks(1) : now;

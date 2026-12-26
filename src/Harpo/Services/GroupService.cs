@@ -34,10 +34,13 @@ public class GroupService
     private readonly AuditService _audit;
     private readonly SessionService _sessions;
     private readonly IDirectory _directory;
+    /// <summary>People come from a provider, and a directory says who they are.</summary>
+    private readonly bool _withDirectory;
 
     public GroupService(IDbContextFactory<HarpoDbContext> dbFactory, TimeProvider time, AuditService audit,
-        SessionService sessions, IDirectory directory)
+        SessionService sessions, IDirectory directory, SignInMethods methods)
     {
+        _withDirectory = methods.ProviderWithDirectory;
         _dbFactory = dbFactory;
         _time = time;
         _audit = audit;
@@ -136,6 +139,7 @@ public class GroupService
             AddedBy = user.Username,
             CreatedAtUtc = now,
             Verified = true, // the creator's identity came from the directory at sign-in
+            LinkId = user.LinkId,
         });
         await db.SaveChangesAsync(ct);
         return group;
@@ -267,7 +271,33 @@ public class GroupService
         {
             return new DirectorySearchResult(true, []);
         }
-        return await _directory.SearchAccountsAsync(term, AccountSuggestionLimit, ct);
+        var fromDirectory = await _directory.SearchAccountsAsync(term, AccountSuggestionLimit, ct);
+        List<DirectoryAccount> linked;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            linked = await SignInLinkService.SearchAsync(db, term, AccountSuggestionLimit, _withDirectory, ct);
+        }
+        // Beside a directory, that says who there is.
+        return linked.Count == 0 || (_withDirectory && fromDirectory.Available) ? fromDirectory : new DirectorySearchResult(true,
+            linked.Concat(fromDirectory.Accounts).DistinctBy(a => a.Username).OrderBy(a => a.Username, StringComparer.Ordinal).Take(AccountSuggestionLimit).ToList());
+    }
+
+    private static VaultValidationException Ambiguous(string username) => new(
+        $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");
+
+    /// <summary>
+    /// Whether the account found in the directory is another one than the person's with the username here, or
+    /// than whoever had it before: what is under the name is not for that account, unless a site admin says so.
+    /// </summary>
+    private async Task<bool> IsAnotherAsync(HarpoDbContext db, LinkedPerson? person, DirectoryAccount found, CancellationToken ct)
+    {
+        if (person is null)
+        {
+            return !await db.Accounts.AnyAsync(a => !a.IsDeleted && a.Username == found.Username, ct) // or it was found in Harpo
+                && await SignInLinkService.WasAnotherAccountsAsync(db, found.Username, found.Id, null, ct);
+        }
+        var theirs = (await SignInLinkService.AccountsOfAsync(db, [person.LinkId], ct))[person.LinkId].ToList();
+        return !theirs.Contains(found.Id) && (_withDirectory || (theirs.Count > 0 && found.Id.Length > 0)); // without a provider, only if it is known who they are
     }
 
     /// <summary>
@@ -304,24 +334,65 @@ public class GroupService
             await RequireGroupAdminAsync(db, user, groupId, ct);
         }
         var lookup = await _directory.LookupAccountAsync(username, ct);
+        username = lookup.Account?.Username ?? username; // a directory may take one letter for another
+        LinkedPerson? person;
+        bool isAnother;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            person = await SignInLinkService.FindAsync(db, username, _withDirectory, ct);
+            isAnother = lookup.Status == DirectoryLookupStatus.Found && await IsAnotherAsync(db, person, lookup.Account!, ct);
+        }
         bool verified;
         switch (lookup.Status)
         {
+            // The username is theirs, whoever else has it in a directory.
+            case var _ when person is not null:
+                if (person.State == LinkState.Unproven)
+                {
+                    throw new VaultValidationException($"Somebody from another site uses the name '{username}', and has not confirmed who they are in Active Directory. They can do that by signing in here. If it is somebody else, a site administrator has to settle whose the name is.");
+                }
+                if (person.State != LinkState.Good)
+                {
+                    throw new VaultValidationException($"'{username}' may be more than one person. A site administrator has to settle that first.");
+                }
+                if (lookup.Account is { Disabled: true })
+                {
+                    throw new VaultValidationException($"'{username}' is disabled.");
+                }
+                if (_withDirectory)
+                {
+                    switch (lookup.Status)
+                    {
+                        case DirectoryLookupStatus.NotFound:
+                            throw new VaultValidationException($"There is no account named '{username}' in Active Directory any more.");
+                        case DirectoryLookupStatus.Ambiguous:
+                            throw Ambiguous(username);
+                    }
+                }
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' is {lookup.Account!.DisplayName} now, but in Harpo the name still belongs to {person.DisplayName}. A site administrator has to settle that first.");
+                }
+                displayName = person.DisplayName;
+                verified = !_withDirectory || lookup.Status == DirectoryLookupStatus.Found; // or somebody else may have the name by now
+                break;
             case DirectoryLookupStatus.Found:
                 var account = lookup.Account!;
                 if (account.Disabled)
                 {
                     throw new VaultValidationException($"'{account.Username}' is disabled.");
                 }
-                username = account.Username;
+                if (isAnother)
+                {
+                    throw new VaultValidationException($"In Active Directory, '{username}' was another account before, and {account.DisplayName} cannot use the name in Harpo yet. A site administrator has to link them to it or free it first.");
+                }
                 displayName = account.DisplayName;
                 verified = true;
                 break;
             case DirectoryLookupStatus.NotFound:
                 throw new VaultValidationException($"There is no account named '{username}'.");
             case DirectoryLookupStatus.Ambiguous:
-                throw new VaultValidationException(
-                    $"More than one account in the directory is named '{username}'; ask an administrator to narrow Auth:Ldap:SearchBase.");
+                throw Ambiguous(username);
             default:
                 verified = false;
                 break;
@@ -356,6 +427,7 @@ public class GroupService
                 existing.AddedBy = user.Username;
                 existing.CreatedAtUtc = now;
                 existing.Verified = verified;
+                existing.LinkId = person?.LinkId;
                 storedDisplayName = existing.DisplayName;
             }
             else
@@ -371,6 +443,7 @@ public class GroupService
                     AddedBy = user.Username,
                     CreatedAtUtc = now,
                     Verified = verified,
+                    LinkId = person?.LinkId,
                 });
             }
             await db.SaveChangesAsync(ct);
@@ -475,6 +548,13 @@ public class GroupService
     /// A vault that was taken over (see <see cref="TakeOverPersonalVaultAsync"/>)
     /// has become an ordinary group under that id, so the next one takes the
     /// next derived id.
+    /// <para>
+    /// For someone from an OpenID Connect provider the id is derived from their link
+    /// instead. Another person may have had the same username at a site this one had not
+    /// heard from; their two vaults must not become one, and must be told apart (see
+    /// <see cref="SignInLinkService"/>). It is the link they signed in with, not one that
+    /// has the username now: that one may have just arrived, for somebody else.
+    /// </para>
     /// </summary>
     public async Task<Group> EnsurePersonalVaultAsync(UserContext user, CancellationToken ct = default)
     {
@@ -498,7 +578,7 @@ public class GroupService
         var now = _time.GetUtcNow().UtcDateTime;
         var group = new Group
         {
-            Id = await NextPersonalVaultIdAsync(db, user.Username, ct),
+            Id = await NextPersonalVaultIdAsync(db, user.LinkId is { } link ? SeedOf(link) : user.Username, ct),
             Name = PersonalVaultName,
             Description = "",
             CreatedBy = user.Username,
@@ -516,18 +596,47 @@ public class GroupService
             AddedBy = user.Username,
             CreatedAtUtc = now,
             Verified = true, // the owner's own sign-in
+            LinkId = user.LinkId,
         });
         await db.SaveChangesAsync(ct);
         return group;
     }
 
-    private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string username, CancellationToken ct)
+    /// <summary>The ids of the vaults that were made for each link, those taken over included.</summary>
+    internal static async Task<Dictionary<Guid, List<Guid>>> VaultIdsOfLinksAsync(HarpoDbContext db, IReadOnlyCollection<Guid> linkIds, CancellationToken ct)
     {
-        for (var generation = 1; ; generation++)
+        var used = linkIds.ToDictionary(id => id, _ => new List<Guid>());
+        for (var asking = linkIds.ToList(); asking.Count > 0;)
         {
-            var id = generation == 1
-                ? DeterministicGuid.For("personal", username)
-                : DeterministicGuid.For("personal", username, generation.ToString());
+            var next = asking.ToDictionary(link => link, link => PersonalVaultId(SeedOf(link), used[link].Count));
+            var ids = next.Values.ToList();
+            var there = (await db.Groups.Where(g => ids.Contains(g.Id)).Select(g => g.Id).ToListAsync(ct)).ToHashSet();
+            asking.RemoveAll(link => !there.Contains(next[link]));
+            asking.ForEach(link => used[link].Add(next[link]));
+        }
+        return used;
+    }
+
+    /// <summary>Those of the usernames that a vault was made for without a link, whatever became of it.</summary>
+    internal static async Task<HashSet<string>> NamesWithVaultAsync(HarpoDbContext db, IReadOnlyCollection<string> usernames, CancellationToken ct)
+    {
+        var first = usernames.ToDictionary(name => PersonalVaultId(name, 0));
+        return (await db.Groups.Where(g => first.Keys.Contains(g.Id)).Select(g => g.Id).ToListAsync(ct)).Select(id => first[id]).ToHashSet();
+    }
+
+    // Not to be taken for a username: longer than a directory's can be, and with a space no other can have.
+    private static string SeedOf(Guid linkId) => $"link {linkId:N}";
+
+    /// <param name="before">How many vaults the person has had before this one.</param>
+    private static Guid PersonalVaultId(string seed, int before) => before == 0
+        ? DeterministicGuid.For("personal", seed)
+        : DeterministicGuid.For("personal", seed, (before + 1).ToString());
+
+    private static async Task<Guid> NextPersonalVaultIdAsync(HarpoDbContext db, string seed, CancellationToken ct)
+    {
+        for (var before = 0; ; before++)
+        {
+            var id = PersonalVaultId(seed, before);
             if (!await db.Groups.AnyAsync(g => g.Id == id, ct))
             {
                 return id;
@@ -622,6 +731,7 @@ public class GroupService
                     AddedBy = user.Username,
                     CreatedAtUtc = now,
                     Verified = true, // the site admin's own sign-in
+                    LinkId = user.LinkId,
                 });
             }
             else
@@ -631,6 +741,7 @@ public class GroupService
                 membership.AddedBy = user.Username;
                 membership.CreatedAtUtc = now;
                 membership.Verified = true;
+                membership.LinkId = user.LinkId;
             }
             await db.SaveChangesAsync(ct);
         }

@@ -231,6 +231,7 @@ public class AccountReplicationTests : IDisposable
         // First from a peer that only passes on the other tables, as one on 0.9 would.
         await PullAsOldVersionAsync(rebuilt, _branch);
         await rebuilt.PullFromAsync(_branch);
+        await _branch.PullFromAsync(rebuilt); // sent again under a new name: see OwnRows
         Assert.Equal(await DumpAsync(_branch), await DumpAsync(rebuilt));
 
         await AddAccountAsync(rebuilt, "cat");

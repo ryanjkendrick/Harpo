@@ -147,7 +147,17 @@ public class IconService
         }
 
         var imported = 0;
-        foreach (var file in Directory.EnumerateFiles(path).OrderBy(f => f, StringComparer.Ordinal))
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Could not read the icon folder {Path}: {Reason}", path, ex.Message);
+            return 0;
+        }
+        foreach (var file in files.Order(StringComparer.Ordinal))
         {
             var extension = Path.GetExtension(file);
             if (!ExtensionTypes.TryGetValue(extension, out var contentType))
@@ -180,7 +190,7 @@ public class IconService
             {
                 _logger.LogWarning("Skipping icon file {File}: {Reason}", Path.GetFileName(file), ex.Message);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning("Skipping unreadable icon file {File}: {Reason}", Path.GetFileName(file), ex.Message);
             }

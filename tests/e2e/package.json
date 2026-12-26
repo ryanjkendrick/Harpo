@@ -8,10 +8,11 @@
     "test:disable": "node offline-disable.e2e.js",
     "test:session": "node session.e2e.js",
     "test:accounts": "node accounts.e2e.js",
+    "test:sso": "node single-sign-on.e2e.js",
     "shots": "node manual-screenshots.js",
-    "test:all": "node offline-vault.e2e.js && node ui.e2e.js && node session.e2e.js && node accounts.e2e.js"
+    "test:all": "node offline-vault.e2e.js && node ui.e2e.js && node session.e2e.js && node accounts.e2e.js && node single-sign-on.e2e.js"
   },
   "dependencies": {
-    "puppeteer": "^25.9.0"
+    "puppeteer": "^26.3.0"
   }
 }

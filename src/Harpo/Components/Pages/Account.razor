@@ -2,6 +2,8 @@
 @attribute [Authorize]
 @inject AccountService Accounts
 @inject SecondFactorService Codes
+@inject SignInLinkService Links
+@inject OidcOptions Provider
 
 <PageTitle>Your account · Harpo</PageTitle>
 
@@ -15,7 +17,7 @@
         </p>
     </section>
 
-    @if (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removals.Count > 0)
+    @if (_user.LinkId is null && (Codes.Policy != SecondFactorPolicy.Off || _codes is not null || _removals.Count > 0))
     {
         <section class="panel" id="codes">
             <h2>One-time codes</h2>
@@ -88,11 +90,56 @@
         <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-notice"></form>
     }
 
+    @if (_loaded && _linked.All(n => n.Seen))
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="dismiss-link"></form>
+    }
+
+    @if (_linked.Count > 0)
+    {
+        <section class="panel" id="linked">
+            <h2>Single sign-on</h2>
+            @{
+                var newLinks = _linked.Where(n => !n.Seen).ToList();
+                var oldLinks = _linked.Where(n => n.Seen).Take(10).ToList();
+            }
+            @if (newLinks.Count > 0)
+            {
+                <div class="alert alert-warning linked-detail">
+                    @foreach (var notice in newLinks)
+                    {
+                        <div><strong>@notice.LinkedBy</strong> linked your username to @notice.Person on @When(notice.LinkedAtUtc).</div>
+                    }
+                    That person can sign in as you, your personal vault included. If it is not you, tell a site administrator at once.
+                    <EditForm Model="Linked" OnSubmit="DismissLinkedAsync" FormName="dismiss-link">
+                        <input type="hidden" name="Linked.Shown" value="@string.Join(',', newLinks.Select(n => n.Id))" />
+                        <button type="submit" class="btn btn-ghost btn-sm">I have read this</button>
+                    </EditForm>
+                </div>
+            }
+            @if (oldLinks.Count > 0)
+            {
+                <div class="alert alert-quiet linked-history">
+                    Earlier links to your username. If you did not mark one as read yourself, someone else was signed in as you.
+                    <ul>
+                        @foreach (var notice in oldLinks)
+                        {
+                            <li>by <strong>@notice.LinkedBy</strong> to @notice.Person on @When(notice.LinkedAtUtc), marked as read on @When(notice.UpdatedAtUtc)</li>
+                        }
+                    </ul>
+                </div>
+            }
+        </section>
+    }
+
     @if (_mine is null)
     {
         <section class="panel" id="password">
             <h2>Password</h2>
-            <p class="muted">Your password is not kept in Harpo. Change it where you do for your other work accounts.</p>
+            <p class="muted">
+                @(_user.LinkId is null ? "Your password is not kept in Harpo. Change it where you do for your other work accounts."
+                    : $"You sign in with {Provider.DisplayName}. Your password and any codes are looked after there, not in Harpo.")
+            </p>
         </section>
     }
     else
@@ -166,7 +213,10 @@
     [SupplyParameterFromForm(FormName = "dismiss-notice")] private ReadModel? Read { get; set; }
     [SupplyParameterFromForm(FormName = "dismiss-removal")] private ReadModel? Removals { get; set; }
 
+    [SupplyParameterFromForm(FormName = "dismiss-link")] private ReadModel? Linked { get; set; }
+
     private UserContext? _user;
+    private List<LinkNotice> _linked = [];
     private MyAccount? _mine;
     private SecondFactorSummary? _codes;
     private List<CodeRemoval> _removals = [];
@@ -179,10 +229,12 @@
         Model ??= new ChangeModel();
         Read ??= new ReadModel();
         Removals ??= new ReadModel();
+        Linked ??= new ReadModel();
         _user = UserContext.FromPrincipal((await AuthState).User);
         _mine = await Accounts.GetMineAsync(_user);
         _codes = await Codes.GetMineAsync(_user);
         _removals = await Codes.GetRemovalsAsync(_user);
+        _linked = await Links.GetNoticesAsync(_user);
         _loaded = true;
     }
 
@@ -213,6 +265,12 @@
     {
         await Codes.DismissRemovalsAsync(_user!, Ids(Removals!));
         _removals = await Codes.GetRemovalsAsync(_user!);
+    }
+
+    private async Task DismissLinkedAsync()
+    {
+        await Links.DismissNoticesAsync(_user!, Ids(Linked!));
+        _linked = await Links.GetNoticesAsync(_user!);
     }
 
     private static List<Guid> Ids(ReadModel read) =>

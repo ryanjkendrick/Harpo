@@ -276,11 +276,6 @@
                 _error = "That file has no entries in it — only a header row, or nothing at all.";
                 return;
             }
-            if (table.Rows.Count > ImportReader.MaxRows)
-            {
-                _error = $"That file has {table.Rows.Count} rows; one import takes at most {ImportReader.MaxRows}. Split it and import the parts.";
-                return;
-            }
             _table = table;
             _fileName = file.Name;
             _format = table.Format;

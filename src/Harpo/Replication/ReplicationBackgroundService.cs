@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using Harpo.Services;
 using Microsoft.Extensions.Options;
 
 namespace Harpo.Replication;
@@ -18,6 +19,7 @@ public class ReplicationBackgroundService : BackgroundService
     private readonly ReplicationOptions _options;
     private readonly ReplicationStatusTracker _tracker;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly SessionService _sessions;
     private readonly ILogger<ReplicationBackgroundService> _logger;
 
     public ReplicationBackgroundService(
@@ -25,12 +27,14 @@ public class ReplicationBackgroundService : BackgroundService
         IOptions<ReplicationOptions> options,
         ReplicationStatusTracker tracker,
         IHttpClientFactory httpClientFactory,
+        SessionService sessions,
         ILogger<ReplicationBackgroundService> logger)
     {
         _engine = engine;
         _options = options.Value;
         _tracker = tracker;
         _httpClientFactory = httpClientFactory;
+        _sessions = sessions;
         _logger = logger;
     }
 
@@ -88,16 +92,17 @@ public class ReplicationBackgroundService : BackgroundService
 
         var pulledThisCycle = 0;
         var knowsAccounts = false;
+        var knowsLinks = false;
         for (var round = 0; round < MaxRoundsPerCycle; round++)
         {
-            var request = await _engine.BuildRequestAsync(ct);
+            var request = await _engine.BuildRequestAsync(peer.Name, ct);
             using var httpResponse = await client.PostAsJsonAsync("api/replication/pull", request, ct);
             httpResponse.EnsureSuccessStatusCode();
             var response = await httpResponse.Content.ReadFromJsonAsync<PullResponse>(ct)
                 ?? throw new InvalidOperationException("Peer returned an empty response.");
 
-            _tracker.NoteSite(response.SiteId, response.KnowsAccounts);
-            knowsAccounts = response.KnowsAccounts;
+            (knowsAccounts, knowsLinks) = (response.KnowsAccounts, response.Streams.Contains(ReplicatedTables.Links));
+            _tracker.NoteSite(response.SiteId, knowsAccounts, knowsLinks);
             if (response.UtcNow != default)
             {
                 status.ClockSkew = response.UtcNow - DateTime.UtcNow;
@@ -105,7 +110,12 @@ public class ReplicationBackgroundService : BackgroundService
 
             if (response.RowCount > 0)
             {
-                await _engine.ApplyAsync(response, ct);
+                await _engine.ApplyAsync(response, peer.Name, ct);
+                if (response.MayEndSessions)
+                {
+                    // Not at the next sweep: until these end, two people may share what belongs to one username.
+                    await _sessions.EndOutdatedAsync(ct);
+                }
                 pulledThisCycle += response.RowCount;
             }
             if (!response.HasMore)
@@ -114,13 +124,14 @@ public class ReplicationBackgroundService : BackgroundService
             }
         }
 
-        if (status.LastSuccessUtc is null || status.KnowsAccounts != knowsAccounts)
+        if (status.LastSuccessUtc is null || status.KnowsAccounts != knowsAccounts || status.KnowsLinks != knowsLinks)
         {
-            await _engine.RememberPeerAsync(peer.Name, knowsAccounts, ct);
+            await _engine.RememberPeerAsync(peer.Name, knowsAccounts, knowsLinks, ct);
         }
         // Only now, with everything merged: setup takes the two together to mean
         // that this peer's accounts, if it has any, are here.
         status.KnowsAccounts = knowsAccounts;
+        status.KnowsLinks = knowsLinks;
         status.LastSuccessUtc = DateTime.UtcNow;
         status.LastError = null;
         status.LastPulledRows = pulledThisCycle;

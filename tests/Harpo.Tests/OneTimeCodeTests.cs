@@ -21,7 +21,7 @@ public class OneTimeCodeTests : IDisposable
         FakeDirectory? directory = null, bool onDisk = false, bool localAccounts = true, bool lockout = true,
         CommandHook? hook = null)
     {
-        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout, hook is null ? [] : [hook]);
+        var site = new LocalSite(siteId, _clock, directory, localAccounts, onDisk, policy, lockout, interceptors: hook is null ? [] : [hook]);
         _sites.Add(site);
         return site;
     }
@@ -1034,6 +1034,22 @@ public class OneTimeCodeTests : IDisposable
         Assert.Null(outcome.Pending);
         Assert.Contains("Your username is also that of an account", outcome.Error);
         Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameTaken), await AuditAsync(branch));
+    }
+
+    [Fact]
+    public async Task Whoever_shares_a_username_with_somebody_from_single_sign_on_is_told_so()
+    {
+        var site = NewSite(directory: new FakeDirectory(), localAccounts: false);
+        await using (var db = site.Site.Db.CreateDbContext())
+        {
+            db.SignInLinks.Add(new SignInLink { Id = Guid.NewGuid(), Provider = "https://sso.example", Subject = "1", Username = "bob", LinkedAtUtc = _clock.GetUtcNow().UtcDateTime });
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await PasswordAsync(site, "bob", "bob");
+
+        Assert.Contains("Your username is that of somebody who uses single sign-on, which this site does not have", outcome.Error);
+        Assert.Contains((AuditActions.LoginFailure, "sign-in", EndedSessions.NameLinked), await AuditAsync(site));
     }
 
     [Theory]
