@@ -1,0 +1,56 @@
+name: Something doesn't work
+description: Harpo does something wrong, or stops
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Leave out passwords, master keys, and names and addresses from your organisation.
+        Is it a security problem? [Report it privately](https://github.com/ryanjkendrick/Harpo/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+      placeholder: |
+        1. Open a vault
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The image tag in your compose file. For `latest`, say when you last pulled it.
+      placeholder: "0.11.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: signin
+    attributes:
+      label: How do people sign in?
+      multiple: true
+      options:
+        - Accounts kept in Harpo
+        - Active Directory
+        - Single sign-on (OpenID Connect)
+    validations:
+      required: true
+  - type: dropdown
+    id: sites
+    attributes:
+      label: How many sites?
+      options:
+        - One
+        - Several that replicate
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Lines from `docker compose logs harpo` around that time, if there are any. They can hold usernames and addresses, so read them first.
+      render: text

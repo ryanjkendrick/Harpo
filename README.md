@@ -144,6 +144,24 @@ made after about 2009). Any Arm64 machine will do.
 Your people are in Active Directory? Fill in that block of `docker-compose.yml`
 before step 3. There is then no setup code: see "Active Directory settings".
 
+### What the server needs
+
+| | CPU | Memory | Free disk (SSD) |
+| --- | --- | --- | --- |
+| Up to about 40 people at the same time | 1 core | 1 GB | 5 GB |
+| Recommended | 2 cores | 2 GB | 10 GB |
+| 100 at the same time, in vaults with thousands of entries | 4 cores | 4 GB | 10 GB |
+
+That is for one site, with Linux and Docker on the same server. It is people with Harpo open that
+count, not accounts, because every open page takes memory. In a test on one core, 40 people
+opening vaults and revealing passwords took Harpo to 450 MB. Half of the vaults opened within 0.12
+seconds, and one in twenty took 2.3 seconds or longer. In the last row's test a site took 1.3 GB.
+Both ran on a fast computer, so expect an old server to be slower.
+
+The database itself is small: 5,000 entries take about 8 MB. Encrypting it, or changing its
+key, needs room for a second copy for a moment. The x64 processors that work are described
+[above](#quick-start).
+
 ## Before others use it
 
 - **HTTPS.** The container serves plain HTTP, and the compose file lets only the same
@@ -1300,6 +1318,8 @@ All settings can be given as environment variables (`Section__Key` form).
 
 ## Security model (read this)
 
+Found a way around any of this? Please [report it privately](SECURITY.md), not as an issue.
+
 - Passwords, 2FA secrets and entry notes are encrypted with AES-256-GCM before
   hitting the database; the master key comes from configuration/environment
   only. Anyone with both the
@@ -1485,6 +1505,8 @@ docker exec harpo-samba-ad samba-tool user create casey 'Passw0rd!' --given-name
 
 ## Development
 
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change.
+
 Needs the .NET 11 SDK (`global.json` asks for 11.0.100 or a later 11.0
 feature band).
 
@@ -1513,6 +1535,10 @@ model has no changes missing a migration, and the browser end-to-end suites
 from that commit on the runner. It also follows the quick start above with the
 shipped `docker-compose.yml`. It needs no secrets, so pull requests from
 forks run it too. The multi-architecture image is built only when releasing.
+
+Every Monday `.github/workflows/weekly-check.yml` looks for known vulnerabilities in the
+published image and in the packages of the released code, and for a newer .NET than the
+image has. A failed run usually means that it is time for a patch release.
 
 ### Releasing
 
