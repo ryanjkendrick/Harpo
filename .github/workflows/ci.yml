@@ -152,7 +152,7 @@ jobs:
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         run: tests/e2e/db-file-lock.sh harpo:latest
 
-      - name: Backups (29 checks)
+      - name: Backups (33 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         run: tests/e2e/backups.sh harpo:latest
 

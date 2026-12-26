@@ -39,8 +39,14 @@ needs a safe place that isn't the server.
    password, note, one-time code secret and account in it. If a few can't be decrypted in the
    database either (they came from a site with another key), it says so and keeps the backup.
 3. It moves the copy to the backup folder, reads it back to compare, and only then gives it its
-   final name: `harpo-<site>-20261230T020000Z.backup`.
-4. Old backups are deleted, and only after a new one has passed.
+   final name: `harpo-<site>-7f3a9c-20261230T020000Z.backup`.
+4. Old backups are deleted, after the new one has passed. Only if there is no room for a new one do
+   those past their time go first.
+
+The six characters in the name belong to the database. Every new one gets its own and keeps it, also
+after a restore. Two Harpos may well have the same site name, and this way they don't take each other's
+backups for their own. **A copy of a whole site** has the same six characters, so a test site made
+from a backup must not write to the same folder.
 
 The temporary file is there because SQLite can't be trusted to write directly to a network share.
 
@@ -60,11 +66,12 @@ starts. A site admin can also make one with a button.
 while it still has the old format. That makes it possible to go back to the version before, which
 an upgrade often rules out today. If the copy can't be made, Harpo says so in the log and on the
 Administration page, and starts anyway: a full disk shouldn't lock a team out of its passwords.
+If the master key is wrong, on the other hand, Harpo refuses to start before it changes anything.
 
 **How many are kept:** everything from the last 24 hours, one for each of the last 7 days, one for
 each of the last 4 weeks, and the newest from before each upgrade for 4 weeks. About 12 files, or around 100 MB with 5,000 passwords.
-The newest good backup is never deleted, however old it is. Harpo only deletes files with its own
-site's name, so several sites can share a folder.
+The newest three are never deleted, however old they are, so a clock that is wrong once can't cost
+all of them. Harpo only deletes its own database's files, so several sites can share a folder.
 
 ## Settings
 
@@ -100,7 +107,9 @@ out from the master key, so there is no new secret to look after. This applies w
 site encrypts its own database.
 
 - **After changing the master key,** older backups still need the old one. Keep it as long as you
-  keep those backups. Restoring accepts it as `Harpo__PreviousMasterKeys__0`.
+  keep those backups. Restoring accepts it as `Harpo__PreviousMasterKeys__0`. A backup made during
+  the change, such as the one before an upgrade, can need both keys. It says so inside, and Harpo
+  says so in the log.
 - **Losing `Harpo__DatabaseKey`** is no longer the end: a backup opens without it.
 - **The other side of that:** today a site that sets a database key needs both keys to read names,
   usernames and the audit log from a stolen volume. From a backup, the master key is enough.
@@ -124,7 +133,7 @@ site encrypts its own database.
 
 ```bash
 docker compose stop harpo
-docker compose run --rm harpo restore /data/backups/harpo-main-20261230T020000Z.backup
+docker compose run --rm harpo restore /data/backups/harpo-main-7f3a9c-20261230T020000Z.backup
 docker compose up -d
 ```
 

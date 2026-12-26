@@ -381,7 +381,7 @@ public static class KeyRotation
         db.SiteSettings.Add(new SiteSetting { Id = CanaryId, Value = crypto.Encrypt(CanaryPlaintext) });
     }
 
-    private static InvalidOperationException WrongKey(CryptoService crypto) => new(
+    internal static InvalidOperationException WrongKey(CryptoService crypto) => new(
         "Harpo:MasterKey does not match the data in this database"
         + (crypto.HasPreviousKeys ? ", and no Harpo:PreviousMasterKeys entry matches either." : ".")
         + " If you are rotating the master key, set the NEW key as Harpo:MasterKey and keep the OLD key in "

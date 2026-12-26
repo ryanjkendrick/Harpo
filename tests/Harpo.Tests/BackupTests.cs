@@ -20,6 +20,9 @@ public class BackupTests : IDisposable
     private readonly ManualTime _time = new();
     private readonly List<string> _log = [];
 
+    /// <summary>What tells the test's database from others in the names of its backups.</summary>
+    private const string Id = "7f3a9c";
+
     private string DbPath => Path.Combine(_dir, "harpo.db");
     private string BackupDir => Path.Combine(_dir, "backups");
 
@@ -57,6 +60,7 @@ public class BackupTests : IDisposable
         await using var db = Context(DbPath, databaseKey);
         await db.Database.MigrateAsync(TestContext.Current.CancellationToken);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL", TestContext.Current.CancellationToken);
+        db.SiteSettings.Add(new SiteSetting { Id = BackupService.DatabaseIdSetting, Value = Id });
         await AddEntryAsync(db, "router");
     }
 
@@ -102,7 +106,7 @@ public class BackupTests : IDisposable
 
         var file = await Service(databaseKey: databaseKey).MakeAsync(ct: Ct);
 
-        Assert.Equal("harpo-london-20260101T000000Z.backup", file.Name);
+        Assert.Equal("harpo-london-7f3a9c-20260101T000000Z.backup", file.Name);
         Assert.Equal([file.Name], Files());
         NothingLeftBehind();
         Assert.False(await DbEncryption.IsPlaintextAsync(Path.Combine(BackupDir, file.Name)));
@@ -134,8 +138,11 @@ public class BackupTests : IDisposable
     {
         await SeedAsync();
         await using var site = Context(DbPath, null);
+        // Big enough for people to get something done while it is copied.
+        await site.Database.ExecuteSqlRawAsync(
+            "CREATE TABLE Filler (x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) INSERT INTO Filler SELECT randomblob(2000) FROM n", Ct);
         using var stop = new CancellationTokenSource();
-        var written = 0;
+        int written = 0, before = 0, during = 0;
         var writing = Task.Run(async () =>
         {
             while (!stop.IsCancellationRequested)
@@ -148,12 +155,24 @@ public class BackupTests : IDisposable
         var made = new List<BackupFile>();
         for (var i = 0; i < 5; i++)
         {
-            made.Add(await Service().MakeAsync(ct: Ct));
+            var service = Service();
+            service.Reached = step =>
+            {
+                if (step == "copying")
+                {
+                    before = Volatile.Read(ref written);
+                }
+                else if (step == "copied")
+                {
+                    during += Volatile.Read(ref written) - before;
+                }
+            };
+            made.Add(await service.MakeAsync(ct: Ct));
         }
         await stop.CancelAsync();
         await writing;
 
-        Assert.True(written > 0);
+        Assert.True(during > 0, "Nothing was saved while the database was being copied.");
         Assert.Equal(made.Count, made.Select(m => m.Name).Distinct().Count()); // although all in the same second
         foreach (var file in made)
         {
@@ -190,13 +209,21 @@ public class BackupTests : IDisposable
         Assert.Contains(_log, l => l.StartsWith("Warning: 3 secrets in the backup"));
     }
 
+    /// <summary>
+    /// Its file opens with the new key, but what is in it needs the old one until the start has
+    /// re-encrypted the database, which it does after the backup that comes before an upgrade.
+    /// </summary>
     [Fact]
-    public async Task While_the_master_key_is_being_changed_backups_work_and_have_the_new_key()
+    public async Task A_backup_made_while_the_master_key_is_being_changed_says_that_it_needs_both()
     {
         await SeedAsync();
         var file = await Service(masterKey: "the new key", previousKeys: [TestSite.MasterKey]).MakeAsync(ct: Ct);
         await using var backup = Open(file, "the new key");
-        Assert.Equal(1, await backup.PasswordEntries.CountAsync(Ct));
+        Assert.Equal("yes", await backup.Database.SqlQueryRaw<string>("SELECT Value FROM HarpoBackup WHERE Name = 'needs-previous-key'").SingleAsync(Ct));
+        Assert.Contains(_log, l => l.StartsWith("Warning") && l.Contains("takes the previous master key"));
+
+        _log.Clear();
+        await Service().MakeAsync(ct: Ct);
         Assert.DoesNotContain(_log, l => l.StartsWith("Warning"));
     }
 
@@ -243,7 +270,7 @@ public class BackupTests : IDisposable
         Assert.Equal([old.Name], Files());
         NothingLeftBehind();
         var made = await Service().MakeAsync(ct: Ct);
-        Assert.Equal([made.Name], Files());
+        Assert.Equal(new[] { old.Name, made.Name }.Order(), Files());
     }
 
     [Fact]
@@ -252,8 +279,12 @@ public class BackupTests : IDisposable
         await SeedAsync();
         Directory.CreateDirectory(BackupDir);
         await File.WriteAllTextAsync(DbPath + ".backup-tmp", "half a copy", Ct);
-        string[] others = ["harpo-paris-20250101T000000Z.backup", "harpo-paris-20250101T000000Z.backup.part", "notes.txt", "harpo-london-old.backup"];
-        foreach (var name in others.Append("harpo-london-20250101T000000Z.backup.part"))
+        string[] others =
+        [
+            "harpo-paris-7f3a9c-20250101T000000Z.backup", "harpo-paris-7f3a9c-20250101T000000Z.backup.part", "notes.txt", "harpo-london-old.backup",
+            "harpo-london-000000-20250101T000000Z.backup", "harpo-london-000000-20250101T000000Z.backup.part", // the same name, but not the same Harpo
+        ];
+        foreach (var name in others.Append("harpo-london-7f3a9c-20250101T000000Z.backup.part"))
         {
             await File.WriteAllTextAsync(Path.Combine(BackupDir, name), "x", Ct);
         }
@@ -322,17 +353,153 @@ public class BackupTests : IDisposable
         Assert.Single(Files());
     }
 
+    private const long Spare = 20 * 1024 * 1024;
+
+    /// <summary>Harpo's own folder shares the volume with the database, which then holds two copies for a moment.</summary>
     [Fact]
     public async Task A_backup_does_not_take_the_last_of_the_disk()
     {
         await SeedAsync();
-        var service = Service();
-        service.FreeSpace = _ => 20 * 1024 * 1024;
+        await Service().MakeAsync(ct: Ct);
+        var size = new FileInfo(Path.Combine(BackupDir, Files().Single())).Length;
+
+        foreach (var (free, enough) in new[] { (Spare, false), (Spare + size * 3 / 2, false), (Spare + size * 5 / 2, true) })
+        {
+            var before = Files();
+            var service = Service();
+            service.FreeSpace = _ => free;
+            if (enough)
+            {
+                await service.MakeAsync(ct: Ct);
+                Assert.Equal(before.Length + 1, Files().Length);
+                continue;
+            }
+            Assert.Contains("not enough free disk space", (await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct))).Message);
+            Assert.Equal(before, Files());
+        }
+    }
+
+    /// <summary>A folder that was named may be on the database's volume too, where the first copy has taken its share by now.</summary>
+    [Fact]
+    public async Task There_has_to_be_room_for_the_second_copy_once_the_first_is_there()
+    {
+        await SeedAsync();
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "mine")).FullName;
+        var service = Service(new BackupOptions { Path = folder });
+        service.FreeSpace = _ => File.Exists(DbPath + ".backup-tmp") ? Spare : Spare + 1024 * 1024;
 
         var ex = await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct));
 
         Assert.Contains("not enough free disk space", ex.Message);
+        Assert.Empty(Files(folder));
+        NothingLeftBehind();
+    }
+
+    [Fact]
+    public async Task Backups_past_their_time_make_room_for_the_next()
+    {
+        await SeedAsync();
+        for (var i = 0; i < 6; i++)
+        {
+            await Service(new BackupOptions { KeepDays = 30 }).MakeAsync(ct: Ct);
+            _time.Advance(TimeSpan.FromDays(1));
+        }
+        Assert.Equal(6, Files().Length);
+        var service = Service(new BackupOptions { KeepDays = 1, KeepWeeks = 0 });
+        service.FreeSpace = _ => Files().Length > 3 ? 0 : null;
+
+        await service.MakeAsync(ct: Ct);
+
+        Assert.Equal(3, Files().Length);
+        Assert.Contains(Files(), f => f.Contains("20260107T"));
+    }
+
+    [Fact]
+    public async Task A_folder_that_does_not_answer_is_given_up_on()
+    {
+        await SeedAsync();
+        using var answer = new ManualResetEventSlim();
+        var service = Service();
+        service.FolderPatience = TimeSpan.FromMilliseconds(200);
+        service.FreeSpace = _ => { answer.Wait(); return null; };
+
+        Assert.Contains("does not answer", (await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct))).Message);
+        // Trying again does not leave another call waiting.
+        service.FolderPatience = TimeSpan.FromMinutes(5);
+        Assert.Contains("does not answer", (await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct))).Message);
+
+        answer.Set();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            try
+            {
+                await service.MakeAsync(ct: Ct);
+                break;
+            }
+            catch (BackupException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50, Ct);
+            }
+        }
+        Assert.Single(Files());
+    }
+
+    [Fact]
+    public async Task A_database_with_nothing_in_it_is_no_backup()
+    {
+        await File.WriteAllBytesAsync(DbPath, [], Ct);
+        Assert.Contains("nothing of Harpo's", (await Assert.ThrowsAsync<BackupException>(() => Service().MakeAsync(ct: Ct))).Message);
         Assert.Empty(Files());
+    }
+
+    // ---- several databases, and one put back ----
+
+    [Fact]
+    public async Task Two_harpos_with_the_same_name_can_share_a_folder()
+    {
+        await SeedAsync();
+        await using (var db = Context(DbPath, null))
+        {
+            await db.SiteSettings.Where(s => s.Id == BackupService.DatabaseIdSetting).ExecuteDeleteAsync(Ct);
+        }
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;
+        var other = Path.Combine(_dir, "other.db");
+        File.Copy(DbPath, other);
+        var options = new BackupOptions { Path = folder };
+        BackupService Other() => new(new BackupSettings(options, other, null), new CryptoService(TestSite.MasterKey),
+            Options.Create(new SiteOptions { SiteId = "london" }), _time, new ListLogger<BackupService>(_log)) { FreeSpace = _ => null };
+
+        for (var day = 0; day < 3; day++)
+        {
+            await Scheduler(Service(options)).MakeIfDueAsync(Ct); // each time as after a restart
+            await Scheduler(Other()).MakeIfDueAsync(Ct);
+            _time.Advance(TimeSpan.FromDays(1));
+        }
+
+        Assert.Equal(6, Files(folder).Length);
+        var ours = (await Service(options).ListAsync(Ct)).Select(f => f.Name).ToList();
+        Assert.Equal(3, ours.Count);
+        Assert.Empty(ours.Intersect((await Other().ListAsync(Ct)).Select(f => f.Name)));
+    }
+
+    /// <summary>With any SQLCipher tool, without Harpo's own command.</summary>
+    [Fact]
+    public async Task A_database_put_back_by_hand_goes_on_with_the_same_backups()
+    {
+        await SeedAsync();
+        var file = await Service().MakeAsync(ct: Ct);
+        SqliteConnection.ClearAllPools();
+        File.Delete(DbPath + "-wal");
+        File.Delete(DbPath + "-shm");
+        File.Copy(Path.Combine(BackupDir, file.Name), DbPath, overwrite: true);
+        _time.Advance(TimeSpan.FromDays(1));
+
+        var next = await Service(databaseKey: new CryptoService(TestSite.MasterKey).BackupKey).MakeAsync(ct: Ct);
+
+        Assert.StartsWith("harpo-london-7f3a9c-", next.Name);
+        await using var backup = Open(next);
+        Assert.StartsWith("2026-01-02", await backup.Database.SqlQueryRaw<string>("SELECT Value FROM HarpoBackup WHERE Name = 'made-at'").SingleAsync(Ct));
     }
 
     // ---- before an upgrade ----
@@ -350,12 +517,26 @@ public class BackupTests : IDisposable
         }
     }
 
+    /// <summary>The database of 0.7 that is in the fixture has no passwords; this adds one, and what proves the master key.</summary>
+    private async Task AddOldPasswordAsync(string? key, bool canary)
+    {
+        var crypto = new CryptoService(TestSite.MasterKey);
+        await using var db = Context(DbPath, key);
+        await db.Database.ExecuteSqlAsync(
+            $"INSERT INTO PasswordRevisions (Id, EntryId, EncryptedPassword, CreatedBy, CreatedAtUtc, UpdatedAtUtc, OriginSiteId, OriginSeq, IsDeleted) VALUES ({Guid.NewGuid()}, {Guid.NewGuid()}, {crypto.Encrypt("s3cret")}, 'x', '2026-01-01', '2026-01-01', 'x', 1, 0)", Ct);
+        if (canary)
+        {
+            await db.Database.ExecuteSqlAsync($"INSERT INTO SiteSettings (Id, Value) VALUES ({KeyRotation.CanaryId}, {crypto.Encrypt(KeyRotation.CanaryPlaintext)})", Ct);
+        }
+    }
+
     [Theory]
     [InlineData("plain", null)]
     [InlineData("encrypted-wal", "net10-fixture-database-key")]
     public async Task Before_an_upgrade_the_database_is_backed_up_as_the_version_before_had_it(string fixture, string? key)
     {
         CopyFixture(fixture);
+        await AddOldPasswordAsync(key, canary: true);
         var factory = new Factory(() => Context(DbPath, key));
         string last;
         await using (var before = Context(DbPath, key))
@@ -363,11 +544,11 @@ public class BackupTests : IDisposable
             last = (await before.Database.GetAppliedMigrationsAsync(Ct)).Last();
         }
 
-        await Service(databaseKey: key, masterKey: "whatever it was").BeforeUpgradeAsync(factory, Ct);
+        await Service(databaseKey: key).BeforeUpgradeAsync(factory, Ct);
 
-        var file = Assert.Single(Service().List());
+        var file = Assert.Single(await Service(databaseKey: key).ListAsync(Ct));
         Assert.Equal(last.Split('_')[0], file.UpgradedFrom);
-        await using (var backup = Open(file, "whatever it was"))
+        await using (var backup = Open(file))
         {
             Assert.Equal(last, (await backup.Database.GetAppliedMigrationsAsync(Ct)).Last());
         }
@@ -377,8 +558,57 @@ public class BackupTests : IDisposable
         {
             await db.Database.MigrateAsync(Ct);
         }
-        await Service(databaseKey: key, masterKey: "whatever it was").BeforeUpgradeAsync(factory, Ct);
+        await Service(databaseKey: key).BeforeUpgradeAsync(factory, Ct);
         Assert.Single(Files());
+    }
+
+    /// <summary>
+    /// The start would stop at the key anyway, but after the upgrade: too late to go back, and with the
+    /// right key there is nothing left to back up before.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task With_the_wrong_master_key_an_upgrade_does_not_begin(bool canary, bool backups)
+    {
+        CopyFixture("plain");
+        await AddOldPasswordAsync(null, canary);
+        SqliteConnection.ClearAllPools();
+        var before = await File.ReadAllBytesAsync(DbPath, Ct);
+        var factory = new Factory(() => Context(DbPath, null));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service(new BackupOptions { Enabled = backups }, masterKey: "mistyped").BeforeUpgradeAsync(factory, Ct));
+
+        Assert.Contains("Harpo:MasterKey does not match", ex.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(DbPath, Ct));
+        Assert.Empty(Files());
+        if (backups)
+        {
+            await Service().BeforeUpgradeAsync(factory, Ct);
+            Assert.Single(Files());
+        }
+    }
+
+    /// <summary>Its table for such things came later. The name the backup got has to be the one the database keeps.</summary>
+    [Fact]
+    public async Task A_database_too_old_to_keep_its_id_gets_it_after_the_upgrade()
+    {
+        await using (var db = Context(DbPath, null))
+        {
+            await Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions
+                .GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>(db.Database).MigrateAsync("AddTotp", Ct);
+        }
+        var service = Service();
+        await service.BeforeUpgradeAsync(new Factory(() => Context(DbPath, null)), Ct);
+        await using (var db = Context(DbPath, null))
+        {
+            await db.Database.MigrateAsync(Ct);
+        }
+        await service.MakeAsync(ct: Ct);
+
+        Assert.Equal(2, (await Service().ListAsync(Ct)).Count); // by a Harpo started later
     }
 
     [Fact]
@@ -404,7 +634,8 @@ public class BackupTests : IDisposable
 
     [Theory]
     [InlineData("london")]
-    [InlineData("a-20260101T000000Z")]
+    [InlineData("a-7f3a9c")]
+    [InlineData("a-7f3a9c-20260101T000000Z")]
     [InlineData("Zürich / HQ")]
     [InlineData("../../etc")]
     public void A_name_says_whose_backup_it_is_and_when_it_was_made(string site)
@@ -412,11 +643,12 @@ public class BackupTests : IDisposable
         var at = new DateTime(2026, 12, 30, 2, 0, 0, DateTimeKind.Utc);
         foreach (var from in new[] { null, "20261225050740" })
         {
-            var file = BackupFile.For(site, at.AddMilliseconds(5), from);
-            Assert.Equal(new BackupFile(file.Name, at, from), BackupFile.Parse(file.Name, site));
-            Assert.Null(BackupFile.Parse(file.Name, "a"));
-            Assert.Null(BackupFile.Parse(file.Name, "Zurich / HQ"));
-            Assert.Null(BackupFile.Parse(file.Name + ".part", site));
+            var file = BackupFile.For(site, Id, at.AddMilliseconds(5), from);
+            Assert.Equal(new BackupFile(file.Name, at, from), BackupFile.Parse(file.Name, site, Id));
+            Assert.Null(BackupFile.Parse(file.Name, site, "7f3a9d"));
+            Assert.Null(BackupFile.Parse(file.Name, "a", Id));
+            Assert.Null(BackupFile.Parse(file.Name, "Zurich / HQ", Id));
+            Assert.Null(BackupFile.Parse(file.Name + ".part", site, Id));
             Assert.Equal(file.Name, Path.GetFileName(file.Name));
         }
     }
@@ -433,7 +665,7 @@ public class BackupTests : IDisposable
         var end = now.AddDays(days);
         while ((now = BackupSchedule.Next(options, now, zone)) < end)
         {
-            files.Add(BackupFile.For("x", now, null));
+            files.Add(BackupFile.For("x", Id, now, null));
             files.RemoveAll(BackupFile.Expired(files, options, now, zone).Contains);
             each?.Invoke(files, now);
         }
@@ -470,22 +702,36 @@ public class BackupTests : IDisposable
     }
 
     [Fact]
-    public void The_newest_stays_however_old_it_is()
+    public void A_wrong_clock_does_not_cost_all_of_them()
     {
-        var old = BackupFile.For("x", new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), null);
-        var older = BackupFile.For("x", new DateTime(2019, 1, 1, 0, 0, 0, DateTimeKind.Utc), null);
-        Assert.Equal([older], BackupFile.Expired([older, old], new BackupOptions(), DateTime.UtcNow, TimeZoneInfo.Utc));
+        var options = new BackupOptions();
+        var files = After(60, options, TimeZoneInfo.Utc);
+        var real = files.OrderByDescending(f => f.MadeAtUtc).ToList();
+
+        // Ten years ahead for one night.
+        var wrong = real[0].MadeAtUtc.AddYears(10);
+        files.Add(BackupFile.For("x", Id, wrong, null));
+        files.RemoveAll(BackupFile.Expired(files, options, wrong, TimeZoneInfo.Utc).Contains);
+        Assert.Equal(real.Take(2), files.OrderByDescending(f => f.MadeAtUtc).Skip(1));
+
+        // Once it is right, the one from the future does not take the place of a real one.
+        var next = real[0].MadeAtUtc.AddDays(100);
+        files.Add(BackupFile.For("x", Id, next, null));
+        Assert.Empty(BackupFile.Expired(files, options, next, TimeZoneInfo.Utc));
+        files.Add(BackupFile.For("x", Id, next.AddDays(1), null));
+        Assert.Equal([real[1]], BackupFile.Expired(files, options, next.AddDays(1), TimeZoneInfo.Utc));
     }
 
     [Fact]
     public void Those_from_before_an_upgrade_stay_for_four_weeks_the_newest_of_each_version()
     {
         var now = new DateTime(2026, 12, 30, 2, 0, 0, DateTimeKind.Utc);
-        BackupFile Before(double daysAgo, string from) => BackupFile.For("x", now.AddDays(-daysAgo), from);
-        BackupFile first = Before(3, "20260101000000"), again = Before(2.9, "20260101000000"), halfway = Before(2.8, "20260202000000"),
-            old = Before(29, "20250101000000"), nightly = BackupFile.For("x", now, null);
+        BackupFile Before(double daysAgo, string from) => BackupFile.For("x", Id, now.AddDays(-daysAgo), from);
+        BackupFile first = Before(13, "20260101000000"), again = Before(12.9, "20260101000000"), halfway = Before(12.8, "20260202000000"),
+            old = Before(29, "20250101000000");
+        var nights = Enumerable.Range(0, 4).Select(d => BackupFile.For("x", Id, now.AddDays(-d), null));
 
-        var expired = BackupFile.Expired([first, again, halfway, old, nightly], new BackupOptions(), now, TimeZoneInfo.Utc);
+        var expired = BackupFile.Expired([first, again, halfway, old, .. nights], new BackupOptions(), now, TimeZoneInfo.Utc);
 
         Assert.Equal([first, old], expired);
     }
@@ -511,6 +757,33 @@ public class BackupTests : IDisposable
         Assert.Equal(Utc(1, 1, 14), BackupSchedule.Next(often, Utc(1, 1, 9), TimeZoneInfo.Utc));
         Assert.Equal(Utc(1, 1, 8), BackupSchedule.Latest(often, Utc(1, 1, 9), TimeZoneInfo.Utc));
         Assert.Equal(Utc(1, 2, 2), BackupSchedule.Next(often, Utc(1, 1, 20), TimeZoneInfo.Utc));
+    }
+
+    /// <summary>The one place whose clocks leave out two hours.</summary>
+    [Fact]
+    public void Two_hours_can_be_left_out()
+    {
+        var troll = TimeZoneInfo.FindSystemTimeZoneById("Antarctica/Troll");
+        var at = BackupSchedule.Next(new BackupOptions { At = "01:30" }, new DateTime(2026, 3, 28, 12, 0, 0, DateTimeKind.Utc), troll);
+        Assert.Equal(new DateTime(2026, 3, 29, 1, 30, 0, DateTimeKind.Utc), at);
+    }
+
+    [Fact]
+    public async Task Backups_go_on_when_the_clock_was_ahead_and_is_put_right()
+    {
+        await SeedAsync();
+        _time.Advance(TimeSpan.FromDays(300));
+        var scheduler = Scheduler(Service());
+        await scheduler.MakeIfDueAsync(Ct);
+        _time.Advance(TimeSpan.FromDays(-300));
+
+        await scheduler.MakeIfDueAsync(Ct); // still running
+        Assert.Equal(2, Files().Length);
+        _time.Advance(TimeSpan.FromDays(1));
+        await Scheduler(Service()).MakeIfDueAsync(Ct); // started again, and going by the folder
+        Assert.Equal(3, Files().Length);
+        await Scheduler(Service()).MakeIfDueAsync(Ct); // and once more: today's is there
+        Assert.Equal(3, Files().Length);
     }
 
     private BackupScheduler Scheduler(BackupService service) => new(service, _time, new ListLogger<BackupScheduler>(_log));

@@ -43,16 +43,20 @@ public sealed class BackupScheduler(BackupService backups, TimeProvider time, IL
     internal async Task MakeIfDueAsync(CancellationToken ct)
     {
         var now = time.GetUtcNow().UtcDateTime;
-        var due = BackupSchedule.Latest(backups.Settings.Options, now, time.LocalTimeZone);
-        if (IsMadeSince(due) || (_failedAt is { } failed && failed <= now && now - failed < _retryAfter))
+        if (_failedAt is { } failed && failed <= now && now - failed < _retryAfter)
         {
             return;
         }
-        try
+        try // all of it: what gets out of here stops the site
         {
+            var due = BackupSchedule.Latest(backups.Settings.Options, now, time.LocalTimeZone);
+            if (IsMadeSince(due))
+            {
+                return;
+            }
             // One made before an upgrade does not count: it has the older format. Nor does one from the
             // future, made while the clock was wrong.
-            _last = backups.List().FirstOrDefault(f => f.UpgradedFrom is null && f.MadeAtUtc <= now)?.MadeAtUtc;
+            _last = (await backups.ListAsync(ct)).FirstOrDefault(f => f.UpgradedFrom is null && f.MadeAtUtc <= now)?.MadeAtUtc;
             if (!IsMadeSince(due))
             {
                 _last = (await backups.MakeAsync(ct: ct)).MadeAtUtc;

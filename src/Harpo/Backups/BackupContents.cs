@@ -8,10 +8,12 @@ namespace Harpo.Backups;
 /// <summary>Why a backup could not be made or used, in words for the person who runs the site.</summary>
 public sealed class BackupException(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>What a backup was found to hold.</summary>
+/// <summary>What a database, or a backup of one, was found to hold.</summary>
 /// <param name="Values">How many encrypted values were looked at.</param>
 /// <param name="Unreadable">How many of them no configured master key decrypts.</param>
-public sealed record BackupContents(int Values, int Unreadable)
+/// <param name="NeedsPreviousKey">Whether some of it is still encrypted under a previous master key.</param>
+/// <param name="KeyMatches">False if the master key is not the one this belongs to: nothing in it can be decrypted.</param>
+public sealed record BackupContents(int Values, int Unreadable, bool NeedsPreviousKey, bool KeyMatches)
 {
     /// <summary>A table that only backups have. It says which site a backup is of, as a file can be renamed.</summary>
     internal const string InfoTable = "HarpoBackup";
@@ -26,8 +28,11 @@ public sealed record BackupContents(int Values, int Unreadable)
         ("SecondFactors", "EncryptedSecret"),
     ];
 
-    /// <summary>Writes into the copy whose it is and when it was made.</summary>
-    internal static async Task DescribeAsync(string path, string key, string siteId, DateTime madeAtUtc)
+    /// <summary>
+    /// Writes into the copy whose it is and when it was made, and whether opening it takes a previous
+    /// master key as well. A database put back by hand still has the table from its own backup.
+    /// </summary>
+    internal async Task DescribeAsync(string path, string key, string siteId, string databaseId, DateTime madeAtUtc)
     {
         await using var connection = new SqliteConnection(
             DbEncryption.KeyedConnectionString(path, key, b => { b.Mode = SqliteOpenMode.ReadWrite; b.Pooling = false; }));
@@ -35,68 +40,112 @@ public sealed record BackupContents(int Values, int Unreadable)
         await using var command = connection.CreateCommand();
         command.CommandText =
             $"""
+            DROP TABLE IF EXISTS {InfoTable};
             CREATE TABLE {InfoTable} (Name TEXT NOT NULL PRIMARY KEY, Value TEXT NOT NULL);
-            INSERT INTO {InfoTable} VALUES ('site', $site), ('made-at', $madeAt);
+            INSERT INTO {InfoTable} VALUES
+                ('site', $site), ('database', $database), ('made-at', $madeAt), ('needs-previous-key', $previous);
             """;
         command.Parameters.AddWithValue("$site", siteId);
+        command.Parameters.AddWithValue("$database", databaseId);
+        command.Parameters.AddWithValue("$previous", NeedsPreviousKey ? "yes" : "no");
         command.Parameters.AddWithValue("$madeAt", madeAtUtc.ToString("O", CultureInfo.InvariantCulture));
         await command.ExecuteNonQueryAsync();
     }
 
-    /// <summary>
-    /// Reads the whole file and decrypts every secret in it. Throws if the file is damaged, or if it
-    /// belongs to another master key. Goes by the tables that are there: a backup made before an
-    /// upgrade has the older ones.
-    /// </summary>
-    internal static async Task<BackupContents> CheckAsync(string path, string key, CryptoService crypto, CancellationToken ct)
+    /// <summary>Reads every page of a backup. Each carries a checksum under the key, which reading it checks too.</summary>
+    internal static async Task RequireIntactAsync(string path, string key, CancellationToken ct)
     {
         try
         {
-            await using var connection = new SqliteConnection(
-                DbEncryption.KeyedConnectionString(path, key, b => { b.Mode = SqliteOpenMode.ReadOnly; b.Pooling = false; }));
-            await connection.OpenAsync(ct);
+            await using var connection = await OpenAsync(path, key, ct);
             await using var command = connection.CreateCommand();
-
-            // Every page carries a checksum under the key, which reading it checks too.
             command.CommandText = "PRAGMA integrity_check(1)";
             if (await command.ExecuteScalarAsync(ct) is not "ok")
             {
                 throw new BackupException("The backup is damaged: SQLite's integrity check fails.");
             }
-
-            if (await HasAsync(connection, "SiteSettings", "Value", ct))
-            {
-                command.CommandText = $"SELECT Value FROM SiteSettings WHERE Id = '{KeyRotation.CanaryId}'";
-                if (await command.ExecuteScalarAsync(ct) is string canary && !crypto.TryDecrypt(canary, out _, out _))
-                {
-                    throw new BackupException("Harpo:MasterKey does not match the data in the backup.");
-                }
-            }
-
-            int values = 0, unreadable = 0;
-            foreach (var (table, column) in Secrets)
-            {
-                if (!await HasAsync(connection, table, column, ct))
-                {
-                    continue;
-                }
-                command.CommandText = $"SELECT {column} FROM {table} WHERE {column} <> ''"; // nor null
-                await using var reader = await command.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    values++;
-                    var stored = reader.GetString(0);
-                    if (!(column == "Notes" ? ProtectedNotes.TryRead(crypto, stored, out _) : crypto.TryDecrypt(stored, out _, out _)))
-                    {
-                        unreadable++;
-                    }
-                }
-            }
-            return new BackupContents(values, unreadable);
         }
         catch (SqliteException ex)
         {
             throw new BackupException($"The backup could not be read back ({ex.Message}).", ex);
+        }
+    }
+
+    /// <summary>
+    /// Decrypts every secret in a database file. Goes by the tables that are there: before an upgrade
+    /// it has the older ones. Throws if there are none of Harpo's, as in a file that was emptied.
+    /// </summary>
+    internal static async Task<BackupContents> ReadAsync(string path, string? key, CryptoService crypto, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(path, key, ct);
+        if (!await HasAsync(connection, "Groups", "Id", ct))
+        {
+            throw new BackupException("The database has nothing of Harpo's in it.");
+        }
+        await using var command = connection.CreateCommand();
+
+        bool? canaryOpens = null;
+        var needsPreviousKey = false;
+        if (await HasAsync(connection, "SiteSettings", "Value", ct))
+        {
+            command.CommandText = $"SELECT Value FROM SiteSettings WHERE Id = '{KeyRotation.CanaryId}'";
+            if (await command.ExecuteScalarAsync(ct) is string canary)
+            {
+                canaryOpens = crypto.TryDecrypt(canary, out _, out var active);
+                needsPreviousKey = canaryOpens.Value && !active;
+            }
+        }
+
+        int values = 0, unreadable = 0, decrypted = 0;
+        foreach (var (table, column) in Secrets)
+        {
+            if (!await HasAsync(connection, table, column, ct))
+            {
+                continue;
+            }
+            command.CommandText = $"SELECT {column} FROM {table} WHERE {column} <> ''"; // nor null
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                values++;
+                var stored = reader.GetString(0);
+                if (column == "Notes")
+                {
+                    if (!ProtectedNotes.IsProtected(stored))
+                    {
+                        continue; // from before notes were encrypted: readable, but says nothing about the key
+                    }
+                    stored = stored[ProtectedNotes.Marker.Length..];
+                }
+                if (crypto.TryDecrypt(stored, out _, out var active))
+                {
+                    decrypted++;
+                    needsPreviousKey |= !active;
+                }
+                else
+                {
+                    unreadable++;
+                }
+            }
+        }
+        // As at the start (KeyRotation): without a canary, anything that decrypts proves the key.
+        return new BackupContents(values, unreadable, needsPreviousKey, canaryOpens ?? (unreadable == 0 || decrypted > 0));
+    }
+
+    /// <summary>Only to read, but a database in WAL mode takes more than that to open.</summary>
+    private static async Task<SqliteConnection> OpenAsync(string path, string? key, CancellationToken ct)
+    {
+        var connection = new SqliteConnection(
+            DbEncryption.KeyedConnectionString(path, key, b => { b.Mode = SqliteOpenMode.ReadWrite; b.Pooling = false; }));
+        try
+        {
+            await connection.OpenAsync(ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
         }
     }
 

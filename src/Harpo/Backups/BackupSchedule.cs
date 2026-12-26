@@ -27,8 +27,8 @@ internal static class BackupSchedule
 
     private static DateTime ToUtc(DateTime local, TimeZoneInfo zone)
     {
-        // The hour that is left out when the clocks go forward.
-        if (zone.IsInvalidTime(local))
+        // The hour that is left out when the clocks go forward. At one Antarctic station it is two.
+        while (zone.IsInvalidTime(local))
         {
             local = local.AddHours(1);
         }
