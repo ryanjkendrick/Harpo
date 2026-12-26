@@ -1538,7 +1538,8 @@ forks run it too. The multi-architecture image is built only when releasing.
 
 Every Monday `.github/workflows/weekly-check.yml` looks for known vulnerabilities in the
 published image and in the packages of the released code, and for a newer .NET than the
-image has. A failed run usually means that it is time for a patch release.
+image has. A failed run usually means that it is time for a patch release: building the image
+again brings the newest .NET and Ubuntu's security updates.
 
 ### Releasing
 
