@@ -48,6 +48,9 @@ public sealed class VaultAccessDeniedException : Exception
     public VaultAccessDeniedException(string message) : base(message)
     {
     }
+
+    /// <summary>The caller has to sign in again, whatever they asked for (<see cref="Security.EndedSessionRedirect"/>).</summary>
+    public bool SessionEnded { get; init; }
 }
 
 public sealed class VaultNotFoundException : Exception

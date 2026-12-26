@@ -22,6 +22,7 @@ public class SessionTests : IDisposable
     {
         var ex = await Assert.ThrowsAsync<VaultAccessDeniedException>(call);
         Assert.Equal(SessionService.SessionEndedMessage, ex.Message);
+        Assert.True(ex.SessionEnded); // or the browser gets the error page, see EndedSessionRedirectTests
     }
 
     private async Task<(UserContext User, Guid GroupId, Guid EntryId)> AliceWithAnEntryAsync()

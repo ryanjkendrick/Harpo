@@ -388,7 +388,7 @@ public sealed class SessionService
         // anyway so a mismatch can only ever deny.
         if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin || session.LinkId != user.LinkId)
         {
-            throw new VaultAccessDeniedException(SessionEndedMessage);
+            throw new VaultAccessDeniedException(SessionEndedMessage) { SessionEnded = true };
         }
     }
 

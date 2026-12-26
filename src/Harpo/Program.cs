@@ -228,6 +228,7 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 
 // After the two re-executing handlers above, so error and not-found pages get the headers too.
 app.UseSecurityHeaders();
+app.UseSignInAfterEndedSession();
 
 app.UseAuthentication();
 app.UseAuthorization();
