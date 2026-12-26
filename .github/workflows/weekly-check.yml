@@ -1,0 +1,85 @@
+# Looks every Monday for known vulnerabilities in what people run now: the image
+# published as `latest`, and the packages of the code on `main`. CI checks changes;
+# this catches a problem found in something that has not changed.
+#
+#   Published image   grype on amd64 and arm64. Only what has a fix counts: nothing
+#                     can be done here about the rest.
+#   .NET in the image is it the one Microsoft ships now? If not, a new patch release
+#                     brings it, even without a change to the code.
+#   Packages          the NuGet packages Harpo is built from, and the npm packages of
+#                     the browser tests, which are not part of the image.
+#
+# Not covered: SQLite3 Multiple Ciphers, the native library that reads the database.
+# No scanner knows it. Its releases are at https://github.com/utelle/SQLite3MultipleCiphers
+#
+# When a run fails, GitHub emails whoever last changed the schedule below. GitHub turns
+# schedules off after 60 days without activity in a repository, and says so by email.
+#
+# Needs no secret and publishes nothing. Actions are pinned to commits, see release.yml.
+# The scanner is pinned to a digest; for a newer one, take the "Digest" line of
+#   docker buildx imagetools inspect anchore/grype:vX.Y.Z
+
+name: Weekly check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to check
+        default: latest
+  pull_request:
+    paths: [.github/workflows/weekly-check.yml]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ryanjkendrick/harpo:${{ inputs.tag || 'latest' }}
+  GRYPE: anchore/grype@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 # v0.124.0
+
+jobs:
+  image:
+    name: Published image (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Known vulnerabilities with a fix
+        run: docker run --rm "$GRYPE" "registry:$IMAGE" --platform linux/${{ matrix.arch }} --only-fixed --fail-on negligible
+
+  dotnet:
+    name: .NET in the image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Same as in Microsoft's current image
+        run: |
+          base=$(sed -n 's/^FROM \(mcr.microsoft.com\/dotnet\/aspnet:[^ ]*\).*/\1/p' Dockerfile)
+          runtimes() { docker run --rm --pull always --entrypoint dotnet "$1" --list-runtimes | cut -d' ' -f1,2; }
+          ours=$(runtimes "$IMAGE"); theirs=$(runtimes "$base")
+          printf '%s has:\n%s\n%s has:\n%s\n' "$IMAGE" "$ours" "$base" "$theirs"
+          [ -n "$ours" ] && [ "$ours" = "$theirs" ] || { echo "::error::The published image has another .NET than $base. A new patch release brings it up to date."; exit 1; }
+
+  packages:
+    name: Packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      # NU1901-NU1904 are vulnerabilities, low to critical. NU1900 and NU1905 mean that
+      # the list of them could not be read, which must not pass for "none".
+      - name: NuGet
+        run: dotnet restore Harpo.slnx -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low "-warnaserror:NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
+      - name: npm (tests only)
+        if: ${{ !cancelled() }}
+        working-directory: tests/e2e
+        run: npm audit

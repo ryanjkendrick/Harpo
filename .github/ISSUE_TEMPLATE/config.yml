@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/ryanjkendrick/Harpo/security/advisories/new
+    about: Report it privately here, not as an issue.
+  - name: User manual
+    url: https://github.com/ryanjkendrick/Harpo/blob/main/docs/user-manual.md
+    about: How to use Harpo. For running it, see the README.
