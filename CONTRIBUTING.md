@@ -1,0 +1,39 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. For a security problem, see
+[SECURITY.md](SECURITY.md) instead: please don't open an issue.
+
+## Before you write code
+
+Open an issue first for anything bigger than a small fix. Harpo is meant to stay simple to run,
+and it would be a pity to turn down work you have already done.
+
+## Setting up
+
+You need the .NET 11 SDK. This starts Harpo with made-up users (`alice`/`alice` is a site
+administrator, `bob`/`bob` is not) and a database file of its own:
+
+```bash
+dotnet run --project src/Harpo
+```
+
+The unit tests:
+
+```bash
+dotnet test
+```
+
+The browser tests need Docker and Node as well. [tests/e2e/README.md](tests/e2e/README.md) says
+how to run them. They create and delete data, so never point them at a Harpo you use.
+
+## Pull requests
+
+- Branch off `develop` as `feature/<name>`, and open the pull request into `develop`. `main` holds
+  released versions only.
+- Add a test that fails without your change.
+- Update the README or the [user manual](docs/user-manual.md) if people will notice the change.
+- A change to the database needs a migration. Sites are updated one at a time, so for a while the
+  new version replicates with the one before it: say in the pull request what happens then.
+- Two checks have to pass, "Unit tests" and "End to end". Together they take about 20 minutes.
+
+Your contribution is published under the project's [MIT licence](LICENSE).

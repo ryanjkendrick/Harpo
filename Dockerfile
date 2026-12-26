@@ -20,13 +20,18 @@ RUN cd /app/runtimes \
 # Ubuntu 26.04 rather than the default 24.04: the older base carries OS-package
 # CVEs (pcre2, gnutls, glibc, ...) that Ubuntu has not fixed there, and on 26.04
 # libldap uses OpenSSL instead of gnutls. Check it with `docker scout quickview`.
-FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute AS runtime
 LABEL org.opencontainers.image.source="https://github.com/ryanjkendrick/Harpo" \
       org.opencontainers.image.description="Harpo — self-hosted team password manager: own accounts or AD login, one-time codes, group-gated vaults, cross-site replication, offline PWA" \
       org.opencontainers.image.licenses="MIT"
 # libldap is the native library System.DirectoryServices.Protocols uses to talk
 # to Active Directory from Linux. (Package name differs across Debian releases.)
+# The upgrade brings Ubuntu's security updates that are newer than Microsoft's image.
+# Docker reuses this layer as long as the base stays the same, and with it the packages
+# of that day: `docker build --pull --no-cache-filter runtime .` fetches them again, and
+# release.yml does the same.
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && (apt-get install -y --no-install-recommends libldap2 || apt-get install -y --no-install-recommends libldap-2.5-0) \
     && rm -rf /var/lib/apt/lists/*
 
