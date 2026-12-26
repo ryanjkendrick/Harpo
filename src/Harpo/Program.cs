@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Harpo;
+using Harpo.Backups;
 using Harpo.Components;
 using Harpo.Data;
 using Harpo.Import;
@@ -66,6 +67,9 @@ builder.Services.AddSingleton<IconService>();
 builder.Services.AddSingleton<DatabaseScrubber>();
 builder.Services.AddHostedService<PurgeScrubService>();
 builder.Services.AddSingleton<PurgeService>();
+builder.Services.AddSingleton(BackupSettings.FromConfiguration(builder.Configuration, rawConnectionString, dbEncryption));
+builder.Services.AddSingleton<BackupService>();
+builder.Services.AddHostedService<BackupScheduler>();
 builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
@@ -178,6 +182,8 @@ using var databaseLock = await DbFileLock.AcquireAsync(rawConnectionString, app.
 
 // Encrypt / rekey / decrypt the database file to match configuration, then init.
 await DbEncryption.EnsureEncryptionStateAsync(rawConnectionString, dbEncryption, app.Logger);
+await app.Services.GetRequiredService<BackupService>().BeforeUpgradeAsync(
+    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>());
 await DbInitializer.InitializeAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), connectionString, app.Logger);
 await DbEncryption.ReportStateAsync(

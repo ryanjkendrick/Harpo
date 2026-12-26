@@ -35,9 +35,9 @@ needs a safe place that isn't the server.
 
 1. SQLite writes a copy of the database into a temporary file on the data volume (`VACUUM INTO`).
    It shows one moment in time, and people carry on working meanwhile.
-2. Harpo opens the copy and checks that the file is intact, that it has the database version it
-   should, and that the master key decrypts every password, note, one-time code secret and
-   account in it.
+2. Harpo opens the copy and checks that the file is intact, and that the master key decrypts every
+   password, note, one-time code secret and account in it. If a few can't be decrypted in the
+   database either (they came from a site with another key), it says so and keeps the backup.
 3. It moves the copy to the backup folder, reads it back to compare, and only then gives it its
    final name: `harpo-<site>-20261230T020000Z.backup`.
 4. Old backups are deleted, and only after a new one has passed.
@@ -61,8 +61,8 @@ while it still has the old format. That makes it possible to go back to the vers
 an upgrade often rules out today. If the copy can't be made, Harpo says so in the log and on the
 Administration page, and starts anyway: a full disk shouldn't lock a team out of its passwords.
 
-**How many are kept:** one for each of the last 7 days, one for each of the last 4 weeks, and the
-newest from before an upgrade for 4 weeks. About 12 files, or around 100 MB with 5,000 passwords.
+**How many are kept:** everything from the last 24 hours, one for each of the last 7 days, one for
+each of the last 4 weeks, and the newest from before each upgrade for 4 weeks. About 12 files, or around 100 MB with 5,000 passwords.
 The newest good backup is never deleted, however old it is. Harpo only deletes files with its own
 site's name, so several sites can share a folder.
 
@@ -163,7 +163,7 @@ has to go through those again.
 ## Purging
 
 A purge promises that a password is gone, but backups made earlier still contain it. With the
-defaults that lasts about five weeks. The purge dialog will say so, with the date. Harpo doesn't
+defaults that lasts up to four weeks. The purge dialog will say so, with the date. Harpo doesn't
 delete the backups, or one purge by an intruder could destroy every way back.
 
 ## Not in 0.12.0
@@ -202,7 +202,7 @@ Agreed on 2026-12-26:
 
 1. **Backups are on by default.** People who never set up backups are the ones who need them. The
    price is about 100 MB of disk for a typical team, and that purged passwords stay in the backups
-   for about five weeks, also at sites that never asked for backups.
+   for up to four weeks, also at sites that never asked for backups.
 2. **They go to a folder only.** A network share or an existing backup tool takes them elsewhere
    from there. Uploading to S3 or SFTP would be more convenient for some, but Harpo would have to
    hold the password to that storage, and there would be more to maintain and to secure. It can be

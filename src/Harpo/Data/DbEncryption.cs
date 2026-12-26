@@ -591,13 +591,14 @@ public static class DbEncryption
     /// <summary>
     /// Copies the database attached as <see cref="Source"/> to a file, encrypted with this
     /// key. Without one the copy gets the main database's, and that is the empty one in
-    /// memory, which has none: the copy is plaintext.
+    /// memory, which has none: the copy is plaintext. For a backup <paramref name="schema"/> is
+    /// "main", the running site's own database, and the copy always has a key.
     /// </summary>
-    internal static async Task CopyIntoAsync(SqliteConnection connection, string file, string? key)
+    internal static async Task CopyIntoAsync(SqliteConnection connection, string file, string? key, string schema = Source)
     {
         var keyParameter = key is null ? null : "&key=" + Uri.EscapeDataString(EngineKey(key));
         await using var copy = connection.CreateCommand();
-        copy.CommandText = $"VACUUM {Source} INTO " + Literal(EngineUri(file, keyParameter));
+        copy.CommandText = $"VACUUM {schema} INTO " + Literal(EngineUri(file, keyParameter));
         try
         {
             await copy.ExecuteNonQueryAsync();

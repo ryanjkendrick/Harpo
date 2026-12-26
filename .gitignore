@@ -6,6 +6,8 @@ node_modules/
 *.db-shm
 *.db-wal
 *.db.lock
+*.db.backup-tmp*
+backups/*.backup*
 .env
 .vs/
 .idea/
