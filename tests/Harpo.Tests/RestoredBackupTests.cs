@@ -1,7 +1,10 @@
+using Harpo.Backups;
 using Harpo.Data;
 using Harpo.Replication;
 using Harpo.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Harpo.Tests;
 
@@ -107,6 +110,33 @@ public sealed class RestoredBackupTests : IDisposable
         await WriteAsync(hq, "lost 1", "lost 2");
         await branch.PullFromAsync(hq);
         return (Site("hq", backup), branch);
+    }
+
+    /// <summary>With Harpo's own backup and the restore command, rather than a copy of the file.</summary>
+    [Fact]
+    public async Task What_a_site_restored_with_the_command_forgot_comes_back()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = Path.Combine(_dir, "hq.db");
+        var hq = Site("hq", file);
+        var branch = Site("branch");
+        await WriteAsync(hq, "a");
+        await SyncAsync(hq, branch);
+        var settings = new BackupSettings(new BackupOptions(), file, null);
+        var backup = await new BackupService(settings, hq.Crypto, Options.Create(new SiteOptions { SiteId = "hq" }), _clock,
+            NullLogger<BackupService>.Instance) { FreeSpace = _ => null }.MakeAsync(ct: ct);
+        await WriteAsync(hq, "lost 1", "lost 2");
+        await branch.PullFromAsync(hq);
+        hq.Dispose();
+        _sites.Remove(hq);
+
+        await new BackupRestore(settings, hq.Crypto, "hq", _clock, NullLogger.Instance).RestoreAsync(Path.Combine(settings.Folder, backup.Name), ct);
+        hq = Site("hq", file);
+        Assert.Equal("a", await GroupsAsync(hq));
+        await WriteAsync(hq, "new");
+        await SyncAsync(hq, branch);
+
+        await AssertSameAsync("a,lost 1,lost 2,new", hq, branch);
     }
 
     [Fact]

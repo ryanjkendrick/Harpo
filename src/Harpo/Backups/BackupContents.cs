@@ -53,11 +53,11 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
     }
 
     /// <summary>Reads every page of a backup. Each carries a checksum under the key, which reading it checks too.</summary>
-    internal static async Task RequireIntactAsync(string path, string key, CancellationToken ct)
+    internal static async Task RequireIntactAsync(string path, string? key, CancellationToken ct, bool finished = false)
     {
         try
         {
-            await using var connection = await OpenAsync(path, key, ct);
+            await using var connection = await OpenAsync(path, key, ct, finished);
             await using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA integrity_check(1)";
             if (await command.ExecuteScalarAsync(ct) is not "ok")
@@ -75,9 +75,10 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
     /// Decrypts every secret in a database file. Goes by the tables that are there: before an upgrade
     /// it has the older ones. Throws if there are none of Harpo's, as in a file that was emptied.
     /// </summary>
-    internal static async Task<BackupContents> ReadAsync(string path, string? key, CryptoService crypto, CancellationToken ct)
+    internal static async Task<BackupContents> ReadAsync(
+        string path, string? key, CryptoService crypto, CancellationToken ct, bool finished = false)
     {
-        await using var connection = await OpenAsync(path, key, ct);
+        await using var connection = await OpenAsync(path, key, ct, finished);
         if (!await HasAsync(connection, "Groups", "Id", ct))
         {
             throw new BackupException("The database has nothing of Harpo's in it.");
@@ -127,11 +128,19 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
         return new BackupContents(values, unreadable, needsPreviousKey, keyMatches);
     }
 
-    /// <summary>Only to read, but a database in WAL mode takes more than that to open.</summary>
-    private static async Task<SqliteConnection> OpenAsync(string path, string? key, CancellationToken ct)
+    /// <summary>
+    /// Only to read, but a database in WAL mode takes more than that to open. A finished backup is not in it,
+    /// and nobody writes to it any more, so it is opened without locks and without writing anything beside
+    /// it: it may be on a network share, or somewhere Harpo may only read.
+    /// </summary>
+    internal static async Task<SqliteConnection> OpenAsync(string path, string? key, CancellationToken ct, bool finished = false)
     {
-        var connection = new SqliteConnection(
-            DbEncryption.KeyedConnectionString(path, key, b => { b.Mode = SqliteOpenMode.ReadWrite; b.Pooling = false; }));
+        var connection = new SqliteConnection(DbEncryption.KeyedConnectionString(path, key, b =>
+        {
+            b.Mode = finished ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite;
+            b.DataSource += finished ? DbEncryption.Immutable : "";
+            b.Pooling = false;
+        }));
         try
         {
             await connection.OpenAsync(ct);

@@ -52,8 +52,12 @@ public sealed class CryptoService
         // master key), which replication and cross-site reuse detection require.
         using var hmac = new HMACSHA256(_key);
         _fingerprintKey = hmac.ComputeHash(Encoding.UTF8.GetBytes("Harpo.Fingerprint.v1"));
-        BackupKey = "raw:" + Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes("Harpo.Backup.v1")));
+        BackupKey = BackupKeyOf(_key);
+        PreviousBackupKeys = _previousKeys.Select(BackupKeyOf).ToArray();
     }
+
+    private static string BackupKeyOf(byte[] key) =>
+        "raw:" + Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes("Harpo.Backup.v1")));
 
     /// <summary>
     /// The database key of this site's backups (<see cref="Backups.BackupService"/>), as Harpo:DatabaseKey
@@ -61,6 +65,9 @@ public sealed class CryptoService
     /// so that whoever has the master key can open them. How is part of the format of a backup.
     /// </summary>
     internal string BackupKey { get; }
+
+    /// <summary>Those of backups from before the master key was changed.</summary>
+    internal IReadOnlyList<string> PreviousBackupKeys { get; }
 
     /// <summary>True while rotation keys are configured — the signal that a key rotation is underway.</summary>
     public bool HasPreviousKeys => _previousKeys.Length > 0;

@@ -154,7 +154,14 @@ The command:
 6. says what it did: the date of the backup, and the number of groups and passwords.
 
 If anything fails, the current database stays where it was. Two more commands, `backups` and
-`check <file>`, list the backups and check one without changing anything.
+`check <file>`, list the backups and check one without changing anything. For a backup in the backup
+folder, its name is enough.
+
+The backup may be somewhere that Harpo can only read, and on another server than the one it was made
+on. After a change of the master key it needs the previous one as well (see "The key").
+
+**Going back to the version before an upgrade** takes the backup from before it: restore that with
+the new version, which has the command, and then start the old one. It is still in the old format.
 
 **Restoring isn't offered in the browser.** Someone who got hold of a site admin's session could use
 it to undo a disabled account. It would also be out of reach when it is needed most, with a database

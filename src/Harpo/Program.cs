@@ -26,6 +26,12 @@ var builder = WebApplication.CreateBuilder(args);
 // <Key>__File=/run/secrets/... — see FileConfigurationSecrets.
 FileConfigurationSecrets.ApplyFileIndirection(builder.Configuration);
 
+// "restore", "check" and "backups" do their work and end, instead of starting the site.
+if (BackupCommands.IsCommand(args))
+{
+    return await BackupCommands.RunAsync(args, builder.Configuration, Console.Out, Console.Error);
+}
+
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddCascadingAuthenticationState();
@@ -299,3 +305,4 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
 }).AllowAnonymous();
 
 app.Run();
+return 0;

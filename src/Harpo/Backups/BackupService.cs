@@ -475,7 +475,7 @@ public sealed class BackupService(
     }
 
     /// <summary>Null if the volume does not say, as some network shares don't.</summary>
-    private static long? FreeSpaceAt(string folder)
+    internal static long? FreeSpaceAt(string folder)
     {
         try
         {

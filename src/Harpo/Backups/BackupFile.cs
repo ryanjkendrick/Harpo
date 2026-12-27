@@ -44,17 +44,21 @@ public sealed partial record BackupFile(string Name, DateTime MadeAtUtc, string?
             new DateTime(madeAtUtc.Ticks - madeAtUtc.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc), upgradedFrom);
 
     /// <summary>The backup a file is, or null if it is anything else or another database's: sites may share a folder.</summary>
-    public static BackupFile? Parse(string name, string siteId, string databaseId)
+    public static BackupFile? Parse(string name, string siteId, string databaseId) =>
+        ParseAny(name, siteId) is var (file, _, database) && database == databaseId ? file : null;
+
+    /// <summary>As <see cref="Parse"/>, but of any database, with the site and the database that the name says.</summary>
+    internal static (BackupFile File, string Site, string Database)? ParseAny(string name, string siteId)
     {
         if (Named().Match(name) is not { Success: true } match
-            || match.Groups["database"].Value != databaseId
             || !DateTime.TryParseExact(match.Groups["time"].Value, TimeFormat, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var madeAt))
         {
             return null;
         }
-        return new BackupFile(name, madeAt, match.Groups["from"] is { Success: true } from ? from.Value : null,
-            match.Groups["site"].Value != InFileName(siteId));
+        var site = match.Groups["site"].Value;
+        return (new BackupFile(name, madeAt, match.Groups["from"] is { Success: true } from ? from.Value : null, site != InFileName(siteId)),
+            site, match.Groups["database"].Value);
     }
 
     /// <summary>A site id can be any text. What cannot be in a file name is replaced, and a hash keeps two such sites apart.</summary>
