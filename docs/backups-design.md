@@ -48,6 +48,9 @@ after a restore. Two Harpos may well have the same site name, and this way they 
 backups for their own. **A copy of a whole site** has the same six characters, so a test site made
 from a backup must not write to the same folder.
 
+If a site is given another name, its earlier backups keep the old one. Harpo still lists them, and
+deletes them once they are 28 days old.
+
 The temporary file is there because SQLite can't be trusted to write directly to a network share.
 
 I tried steps 1 and 2 with the encrypted format on a laptop, writing to the database all the time:
@@ -66,12 +69,15 @@ starts. A site admin can also make one with a button.
 while it still has the old format. That makes it possible to go back to the version before, which
 an upgrade often rules out today. If the copy can't be made, Harpo says so in the log and on the
 Administration page, and starts anyway: a full disk shouldn't lock a team out of its passwords.
+For the same reason, a start waits a minute at most for a slow network share. The nightly backup
+gives it as much time as it needs, as long as something is getting through.
 If the master key is wrong, on the other hand, Harpo refuses to start before it changes anything.
 
 **How many are kept:** everything from the last 24 hours, one for each of the last 7 days, one for
 each of the last 4 weeks, and the newest from before each upgrade for 4 weeks. About 12 files, or around 100 MB with 5,000 passwords.
 The newest three are never deleted, however old they are, so a clock that is wrong once can't cost
-all of them. Harpo only deletes its own database's files, so several sites can share a folder.
+all of them. Backups made while the clock was ahead go once it has been right for four weeks.
+Harpo only deletes its own database's files, so several sites can share a folder.
 
 ## Settings
 

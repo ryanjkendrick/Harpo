@@ -12,7 +12,7 @@ public sealed class BackupException(string message, Exception? inner = null) : E
 /// <param name="Values">How many encrypted values were looked at.</param>
 /// <param name="Unreadable">How many of them no configured master key decrypts.</param>
 /// <param name="NeedsPreviousKey">Whether some of it is still encrypted under a previous master key.</param>
-/// <param name="KeyMatches">False if the master key is not the one this belongs to: nothing in it can be decrypted.</param>
+/// <param name="KeyMatches">False if the master key is not the one this belongs to: see <see cref="KeyRotation.KeyMatchesAsync"/>.</param>
 public sealed record BackupContents(int Values, int Unreadable, bool NeedsPreviousKey, bool KeyMatches)
 {
     /// <summary>A table that only backups have. It says which site a backup is of, as a file can be renamed.</summary>
@@ -84,19 +84,16 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
         }
         await using var command = connection.CreateCommand();
 
-        bool? canaryOpens = null;
+        // As the start sees it, or a site could run that never gets a backup.
+        var keyMatches = await KeyRotation.KeyMatchesAsync(connection, crypto, ct) is not false;
         var needsPreviousKey = false;
         if (await HasAsync(connection, "SiteSettings", "Value", ct))
         {
             command.CommandText = $"SELECT Value FROM SiteSettings WHERE Id = '{KeyRotation.CanaryId}'";
-            if (await command.ExecuteScalarAsync(ct) is string canary)
-            {
-                canaryOpens = crypto.TryDecrypt(canary, out _, out var active);
-                needsPreviousKey = canaryOpens.Value && !active;
-            }
+            needsPreviousKey = await command.ExecuteScalarAsync(ct) is string canary && crypto.TryDecrypt(canary, out _, out var active) && !active;
         }
 
-        int values = 0, unreadable = 0, decrypted = 0;
+        int values = 0, unreadable = 0;
         foreach (var (table, column) in Secrets)
         {
             if (!await HasAsync(connection, table, column, ct))
@@ -119,7 +116,6 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
                 }
                 if (crypto.TryDecrypt(stored, out _, out var active))
                 {
-                    decrypted++;
                     needsPreviousKey |= !active;
                 }
                 else
@@ -128,8 +124,7 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
                 }
             }
         }
-        // As at the start (KeyRotation): without a canary, anything that decrypts proves the key.
-        return new BackupContents(values, unreadable, needsPreviousKey, canaryOpens ?? (unreadable == 0 || decrypted > 0));
+        return new BackupContents(values, unreadable, needsPreviousKey, keyMatches);
     }
 
     /// <summary>Only to read, but a database in WAL mode takes more than that to open.</summary>
@@ -149,7 +144,7 @@ public sealed record BackupContents(int Values, int Unreadable, bool NeedsPrevio
         }
     }
 
-    private static async Task<bool> HasAsync(SqliteConnection connection, string table, string column, CancellationToken ct)
+    internal static async Task<bool> HasAsync(SqliteConnection connection, string table, string column, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT count(*) FROM pragma_table_info($table) WHERE name = $column";

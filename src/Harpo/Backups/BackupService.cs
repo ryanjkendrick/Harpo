@@ -31,6 +31,9 @@ public sealed class BackupService(
     /// <summary>Room left on a volume, so that a backup never takes the last of it from the database.</summary>
     internal const long SpareBytes = 20 * 1024 * 1024;
 
+    /// <summary>Or a slow share would take it all into memory first, and then not be heard of until everything is written.</summary>
+    private const int FlushEvery = 4 * 1024 * 1024;
+
     private readonly SemaphoreSlim _running = new(1, 1);
     private string? _databaseId;
     private Task? _unanswered;
@@ -46,7 +49,7 @@ public sealed class BackupService(
     /// <summary>For tests: how much room there is where a file is going, instead of asking.</summary>
     internal Func<string, long?> FreeSpace { get; set; } = FreeSpaceAt;
 
-    /// <summary>How long the folder may take to answer, besides the time for the backup itself at 1 MB a second.</summary>
+    /// <summary>How long the folder may go without anything getting done, and before an upgrade how long it may take in all.</summary>
     internal TimeSpan FolderPatience { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Makes a backup now, and then removes those that have served their time. Throws <see cref="BackupException"/>.</summary>
@@ -94,7 +97,10 @@ public sealed class BackupService(
                 }
                 from = (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault()?.Split('_')[0] ?? BackupFile.NoMigrations;
             }
-            keyMatches = (await BackupContents.ReadAsync(settings.DatabasePath, settings.DatabaseKey, crypto, ct)).KeyMatches;
+            await using (var connection = await OpenDatabaseAsync(ct))
+            {
+                keyMatches = await KeyRotation.KeyMatchesAsync(connection, crypto, ct) is not false;
+            }
             if (keyMatches && settings.Enabled)
             {
                 logger.LogInformation("This version changes the database. Backing it up first.");
@@ -116,7 +122,7 @@ public sealed class BackupService(
     public async Task<IReadOnlyList<BackupFile>> ListAsync(CancellationToken ct = default)
     {
         var id = await DatabaseIdAsync(ct);
-        return await InFolderAsync(_ => Task.FromResult(List(id)), 0, ct);
+        return await InFolderAsync(_ => Task.FromResult(List(id)), new FolderTime(FolderPatience, null), ct);
     }
 
     private async Task<BackupFile> MakeOneAsync(string? upgradedFrom, CancellationToken ct)
@@ -127,8 +133,10 @@ public sealed class BackupService(
         try
         {
             var id = await DatabaseIdAsync(ct);
+            // People wait for a start, and what watches over the container may think it has failed.
+            var folderTime = new FolderTime(FolderPatience, upgradedFrom is null ? null : FolderPatience);
             var needed = await DatabaseBytesAsync(ct) * 11 / 10; // encryption takes a little on every page
-            var file = await InFolderAsync(_ => Task.FromResult(Prepare(id, now, needed, upgradedFrom)), 0, ct);
+            var file = await InFolderAsync(_ => Task.FromResult(Prepare(id, now, needed, upgradedFrom)), folderTime, ct);
 
             await CopyDatabaseAsync(ct);
             Reached?.Invoke("copied");
@@ -142,11 +150,11 @@ public sealed class BackupService(
             Reached?.Invoke("checked");
 
             var size = new FileInfo(TempPath).Length;
-            await InFolderAsync(limited => StoreAsync(id, file, now, limited), size, ct);
+            await InFolderAsync(limited => StoreAsync(id, file, now, folderTime, limited), folderTime, ct);
             Report(file, contents, size, watch.ElapsedMilliseconds);
             try
             {
-                await InFolderAsync(_ => Task.FromResult(RemoveExpired(id, now)), 0, ct);
+                await InFolderAsync(_ => Task.FromResult(RemoveExpired(id, now)), folderTime, ct);
             }
             catch (BackupException ex)
             {
@@ -222,10 +230,14 @@ public sealed class BackupService(
             command.CommandText = $"SELECT Value FROM SiteSettings WHERE Id = '{DatabaseIdSetting}'";
             if (await command.ExecuteScalarAsync(ct) is not string id)
             {
-                id = _databaseId ?? NewId();
-                command.CommandText = $"INSERT INTO SiteSettings (Id, Value) VALUES ('{DatabaseIdSetting}', $id)";
-                command.Parameters.AddWithValue("$id", id);
-                await command.ExecuteNonQueryAsync(ct);
+                // Somebody else may be giving it one right now: whichever comes first counts.
+                command.CommandText =
+                    $"""
+                    INSERT OR IGNORE INTO SiteSettings (Id, Value) VALUES ('{DatabaseIdSetting}', $id);
+                    SELECT Value FROM SiteSettings WHERE Id = '{DatabaseIdSetting}';
+                    """;
+                command.Parameters.AddWithValue("$id", _databaseId ?? NewId());
+                id = (string)(await command.ExecuteScalarAsync(ct))!;
             }
             return _databaseId = id;
         }
@@ -287,12 +299,45 @@ public sealed class BackupService(
 
     // ---- the folder ----
 
+    /// <summary>Keeps the time for one backup's work in the folder.</summary>
+    /// <param name="patience">How long it may go without getting anywhere.</param>
+    /// <param name="inAll">How long it may take altogether, or null for as long as it needs.</param>
+    private sealed class FolderTime(TimeSpan patience, TimeSpan? inAll)
+    {
+        private readonly Stopwatch _used = new();
+        private long _moved;
+
+        public void Start()
+        {
+            Moved();
+            _used.Start();
+        }
+
+        public void Stop() => _used.Stop();
+
+        /// <summary>Something got done.</summary>
+        public void Moved() => Volatile.Write(ref _moved, Stopwatch.GetTimestamp());
+
+        public bool IsOver => inAll <= _used.Elapsed;
+
+        /// <summary>How much longer to wait before looking again. None if it is time to give up.</summary>
+        public TimeSpan Left
+        {
+            get
+            {
+                var left = patience - Stopwatch.GetElapsedTime(Volatile.Read(ref _moved));
+                return inAll - _used.Elapsed is { } rest && rest < left ? rest : left;
+            }
+        }
+    }
+
     /// <summary>
     /// Everything done in the folder goes through here. A share whose server is gone can keep a call
     /// waiting for good, and nothing can end that, so this stops waiting for it instead. Until the
-    /// call comes back, the folder is not tried again: each would leave another one waiting.
+    /// call comes back, the folder is not tried again: each would leave another one waiting. A share that
+    /// is only slow gets the time it needs, except before an upgrade.
     /// </summary>
-    private async Task<T> InFolderAsync<T>(Func<CancellationToken, Task<T>> work, long bytes, CancellationToken ct)
+    private async Task<T> InFolderAsync<T>(Func<CancellationToken, Task<T>> work, FolderTime folderTime, CancellationToken ct)
     {
         if (_unanswered is { IsCompleted: false })
         {
@@ -300,17 +345,29 @@ public sealed class BackupService(
         }
         // Not disposed: work left behind may still look at it.
         var limited = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        folderTime.Start();
         var task = Task.Run(() => work(limited.Token), CancellationToken.None);
         try
         {
-            return await task.WaitAsync(FolderPatience + TimeSpan.FromSeconds(bytes / (1024 * 1024)), ct);
+            while (folderTime.Left is var left && left > TimeSpan.Zero)
+            {
+                if (await Task.WhenAny(task, Task.Delay(left, ct)) == task)
+                {
+                    return await task;
+                }
+                ct.ThrowIfCancellationRequested();
+            }
         }
-        catch (TimeoutException) when (!task.IsCompleted)
+        finally
         {
-            _unanswered = task;
-            await limited.CancelAsync();
-            throw NoAnswer();
+            folderTime.Stop();
         }
+        _unanswered = task;
+        await limited.CancelAsync();
+        throw folderTime.IsOver
+            ? new BackupException(
+                $"The backup folder '{settings.Folder}' is too slow or does not answer. When Harpo starts, it waits {FolderPatience.TotalSeconds:0} seconds for it at most.")
+            : NoAnswer();
 
         BackupException NoAnswer() => new(
             $"The backup folder '{settings.Folder}' does not answer. If it is on a network share, check the connection to its server.");
@@ -364,7 +421,7 @@ public sealed class BackupService(
         {
             foreach (var part in Directory.EnumerateFiles(settings.Folder, "*" + BackupFile.PartSuffix).ToList())
             {
-                if (BackupFile.Parse(Path.GetFileNameWithoutExtension(part), SiteId, id) is not null)
+                if (BackupFile.Parse(Path.GetFileNameWithoutExtension(part), SiteId, id) is { OtherSite: false })
                 {
                     File.Delete(part);
                 }
@@ -435,7 +492,7 @@ public sealed class BackupService(
     /// Copies the checked file to the folder, reads it back, and gives it its name. Always a copy, not a
     /// move: whether the folder is on the same volume cannot be told, and moving would copy without saying so.
     /// </summary>
-    private async Task<bool> StoreAsync(string id, BackupFile file, DateTime now, CancellationToken ct)
+    private async Task<bool> StoreAsync(string id, BackupFile file, DateTime now, FolderTime folderTime, CancellationToken ct)
     {
         var target = Path.Combine(settings.Folder, file.Name);
         var part = target + BackupFile.PartSuffix;
@@ -444,25 +501,39 @@ public sealed class BackupService(
         try
         {
             byte[] written;
+            var buffer = new byte[128 * 1024];
+            int read;
             await using (var from = File.OpenRead(TempPath))
             await using (var to = new FileStream(part, FileMode.CreateNew, FileAccess.Write))
             {
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                var buffer = new byte[128 * 1024];
-                int read;
+                long unsaved = 0;
                 while ((read = await from.ReadAsync(buffer, ct)) > 0)
                 {
                     hash.AppendData(buffer, 0, read);
                     await to.WriteAsync(buffer.AsMemory(0, read), ct);
+                    if ((unsaved += read) >= FlushEvery)
+                    {
+                        to.Flush(flushToDisk: true);
+                        unsaved = 0;
+                    }
+                    Reached?.Invoke("writing");
+                    folderTime.Moved();
                 }
                 to.Flush(flushToDisk: true);
                 written = hash.GetHashAndReset();
             }
+            folderTime.Moved();
             Reached?.Invoke("written");
             await using (var back = File.OpenRead(part))
             {
-                var found = await SHA256.HashDataAsync(back, ct);
-                if (!found.SequenceEqual(written))
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                while ((read = await back.ReadAsync(buffer, ct)) > 0)
+                {
+                    hash.AppendData(buffer, 0, read);
+                    folderTime.Moved();
+                }
+                if (!hash.GetHashAndReset().SequenceEqual(written))
                 {
                     throw new BackupException($"What was written to the backup folder '{settings.Folder}' reads back differently.");
                 }

@@ -55,8 +55,8 @@ public sealed class BackupScheduler(BackupService backups, TimeProvider time, IL
                 return;
             }
             // One made before an upgrade does not count: it has the older format. Nor does one from the
-            // future, made while the clock was wrong.
-            _last = (await backups.ListAsync(ct)).FirstOrDefault(f => f.UpgradedFrom is null && f.MadeAtUtc <= now)?.MadeAtUtc;
+            // future, made while the clock was wrong, or one with another site's name, that may not be ours.
+            _last = (await backups.ListAsync(ct)).FirstOrDefault(f => f is { UpgradedFrom: null, OtherSite: false } && f.MadeAtUtc <= now)?.MadeAtUtc;
             if (!IsMadeSince(due))
             {
                 _last = (await backups.MakeAsync(ct: ct)).MadeAtUtc;

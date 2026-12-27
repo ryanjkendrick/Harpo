@@ -142,7 +142,8 @@ public class BackupTests : IDisposable
         await site.Database.ExecuteSqlRawAsync(
             "CREATE TABLE Filler (x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) INSERT INTO Filler SELECT randomblob(2000) FROM n", Ct);
         using var stop = new CancellationTokenSource();
-        int written = 0, before = 0, during = 0;
+        int written = 0, before = 0;
+        var during = new List<int>();
         var writing = Task.Run(async () =>
         {
             while (!stop.IsCancellationRequested)
@@ -164,7 +165,7 @@ public class BackupTests : IDisposable
                 }
                 else if (step == "copied")
                 {
-                    during += Volatile.Read(ref written) - before;
+                    during.Add(Volatile.Read(ref written) - before);
                 }
             };
             made.Add(await service.MakeAsync(ct: Ct));
@@ -172,7 +173,8 @@ public class BackupTests : IDisposable
         await stop.CancelAsync();
         await writing;
 
-        Assert.True(during > 0, "Nothing was saved while the database was being copied.");
+        // One or two could have been on their way already, or just before the copy ends.
+        Assert.True(during.Max() > 3, $"While the database was being copied, only this many entries were saved: {string.Join(", ", during)}.");
         Assert.Equal(made.Count, made.Select(m => m.Name).Distinct().Count()); // although all in the same second
         foreach (var file in made)
         {
@@ -445,6 +447,64 @@ public class BackupTests : IDisposable
         Assert.Single(Files());
     }
 
+    /// <summary>What was given up on comes back later, and must not turn into a backup that nobody knows of.</summary>
+    [Fact]
+    public async Task What_was_given_up_on_leaves_nothing_when_the_folder_answers_again()
+    {
+        await SeedAsync();
+        using var answer = new ManualResetEventSlim();
+        var service = Service();
+        service.FolderPatience = TimeSpan.FromSeconds(1);
+        service.Reached = step =>
+        {
+            if (step == "written")
+            {
+                answer.Wait();
+            }
+        };
+        Assert.Contains("does not answer", (await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct))).Message);
+        Assert.EndsWith(".part", Files().Single());
+
+        answer.Set();
+        for (var i = 0; i < 600 && Files().Any(f => f.EndsWith(".part")); i++)
+        {
+            await Task.Delay(50, Ct);
+        }
+        Assert.Empty(Files());
+    }
+
+    /// <summary>However long it takes in all. Only a start does not wait for that.</summary>
+    [Fact]
+    public async Task A_slow_folder_gets_the_time_it_needs_but_does_not_hold_up_a_start()
+    {
+        await SeedAsync();
+        await using (var db = Context(DbPath, null))
+        {
+            await db.Database.ExecuteSqlRawAsync("CREATE TABLE Filler (x); INSERT INTO Filler VALUES (randomblob(1500000))", Ct);
+        }
+        var service = Service();
+        service.FolderPatience = TimeSpan.FromSeconds(2);
+        service.Reached = step =>
+        {
+            if (step == "writing") // a dozen times
+            {
+                Thread.Sleep(250);
+            }
+        };
+
+        var ex = await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync("20260101000000", Ct));
+        Assert.Contains("When Harpo starts, it waits 2 seconds", ex.Message);
+        for (var i = 0; i < 600 && Files().Length > 0; i++)
+        {
+            await Task.Delay(50, Ct); // for what was given up on
+        }
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await service.MakeAsync(ct: Ct);
+        Assert.True(watch.Elapsed > service.FolderPatience, "The folder was not slow enough to show anything.");
+        Assert.Single(Files());
+    }
+
     [Fact]
     public async Task A_database_with_nothing_in_it_is_no_backup()
     {
@@ -481,6 +541,45 @@ public class BackupTests : IDisposable
         var ours = (await Service(options).ListAsync(Ct)).Select(f => f.Name).ToList();
         Assert.Equal(3, ours.Count);
         Assert.Empty(ours.Intersect((await Other().ListAsync(Ct)).Select(f => f.Name)));
+    }
+
+    [Fact]
+    public async Task A_new_database_gets_one_id_however_many_ask_at_once()
+    {
+        await SeedAsync();
+        for (var round = 0; round < 10; round++)
+        {
+            await using (var db = Context(DbPath, null))
+            {
+                await db.SiteSettings.Where(s => s.Id == BackupService.DatabaseIdSetting).ExecuteDeleteAsync(Ct);
+            }
+            var one = Service();
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => (i % 2 == 0 ? one : Service()).ListAsync(Ct))));
+
+            await one.MakeAsync(ct: Ct);
+            Assert.Equal(round + 1, Files().Length);
+            Assert.Single(await Service().ListAsync(Ct));
+        }
+    }
+
+    [Fact]
+    public async Task A_site_that_gets_another_name_still_has_its_backups()
+    {
+        await SeedAsync();
+        await Service().MakeAsync(ct: Ct);
+        _time.Advance(TimeSpan.FromHours(1));
+
+        var renamed = Service(site: "paris");
+        await Scheduler(renamed).MakeIfDueAsync(Ct); // the other could be a copy's
+
+        Assert.Equal([false, true], (await renamed.ListAsync(Ct)).Select(f => f.OtherSite));
+        for (var day = 0; day < 28; day++)
+        {
+            Assert.Contains(Files(), f => f.StartsWith("harpo-london"));
+            _time.Advance(TimeSpan.FromDays(1));
+            await Scheduler(renamed).MakeIfDueAsync(Ct);
+        }
+        Assert.DoesNotContain(Files(), f => f.StartsWith("harpo-london"));
     }
 
     /// <summary>With any SQLCipher tool, without Harpo's own command.</summary>
@@ -591,6 +690,31 @@ public class BackupTests : IDisposable
         }
     }
 
+    /// <summary>The start goes by the newest passwords. What it would not notice must not keep a site from starting either.</summary>
+    [Fact]
+    public async Task What_the_start_does_not_mind_does_not_stop_an_upgrade()
+    {
+        CopyFixture("plain");
+        await using (var db = Context(DbPath, null))
+        {
+            var note = ProtectedNotes.Protect(new CryptoService("another master key"), "a note");
+            await db.Database.ExecuteSqlAsync(
+                $"INSERT INTO PasswordEntries (Id, GroupId, Name, Icon, Url, Username, Notes, CreatedBy, CreatedAtUtc, UpdatedBy, OriginSiteId, OriginSeq, UpdatedAtUtc, IsDeleted) VALUES ({Guid.NewGuid()}, {Guid.NewGuid()}, 'router', '', '', '', {note}, 'x', '2026-01-01', 'x', 'x', 1, '2026-01-01', 0)", Ct);
+        }
+        var factory = new Factory(() => Context(DbPath, null));
+
+        await Service().BeforeUpgradeAsync(factory, Ct);
+
+        Assert.Single(Files());
+        Assert.Contains(_log, l => l.StartsWith("Warning") && l.Contains("cannot be decrypted with the master key"));
+        await using (var db = Context(DbPath, null))
+        {
+            await db.Database.MigrateAsync(Ct);
+        }
+        Assert.Null(await Record.ExceptionAsync(() => KeyRotation.EnsureMasterKeyStateAsync(
+            factory, new CryptoService(TestSite.MasterKey), null!, new ListLogger<BackupService>(_log), Ct)));
+    }
+
     /// <summary>Its table for such things came later. The name the backup got has to be the one the database keeps.</summary>
     [Fact]
     public async Task A_database_too_old_to_keep_its_id_gets_it_after_the_upgrade()
@@ -646,8 +770,8 @@ public class BackupTests : IDisposable
             var file = BackupFile.For(site, Id, at.AddMilliseconds(5), from);
             Assert.Equal(new BackupFile(file.Name, at, from), BackupFile.Parse(file.Name, site, Id));
             Assert.Null(BackupFile.Parse(file.Name, site, "7f3a9d"));
-            Assert.Null(BackupFile.Parse(file.Name, "a", Id));
-            Assert.Null(BackupFile.Parse(file.Name, "Zurich / HQ", Id));
+            Assert.Equal(new BackupFile(file.Name, at, from, OtherSite: true), BackupFile.Parse(file.Name, "a", Id));
+            Assert.True(BackupFile.Parse(file.Name, "Zurich / HQ", Id)!.OtherSite);
             Assert.Null(BackupFile.Parse(file.Name + ".part", site, Id));
             Assert.Equal(file.Name, Path.GetFileName(file.Name));
         }
@@ -715,12 +839,73 @@ public class BackupTests : IDisposable
         Assert.Equal(real.Take(2), files.OrderByDescending(f => f.MadeAtUtc).Skip(1));
 
         // Once it is right, the one from the future does not take the place of a real one.
+        var soon = real[0].MadeAtUtc.AddDays(1);
+        Assert.Empty(BackupFile.Expired([.. files, BackupFile.For("x", Id, soon, null)], options, soon, TimeZoneInfo.Utc));
         var next = real[0].MadeAtUtc.AddDays(100);
         files.Add(BackupFile.For("x", Id, next, null));
-        Assert.Empty(BackupFile.Expired(files, options, next, TimeZoneInfo.Utc));
+        Assert.Equal([wrong], BackupFile.Expired(files, options, next, TimeZoneInfo.Utc).Select(f => f.MadeAtUtc));
+        files.RemoveAll(f => f.MadeAtUtc == wrong);
         files.Add(BackupFile.For("x", Id, next.AddDays(1), null));
         Assert.Equal([real[1]], BackupFile.Expired(files, options, next.AddDays(1), TimeZoneInfo.Utc));
     }
+
+    /// <summary>Or a purged password would stay in them for good.</summary>
+    [Theory]
+    [InlineData(7, 4)]
+    [InlineData(1, 0)]
+    [InlineData(40, 1)]
+    public void Backups_from_the_future_go_once_the_clock_has_been_right_for_as_long_as_backups_are_kept(int days, int weeks)
+    {
+        var options = new BackupOptions { KeepDays = days, KeepWeeks = weeks };
+        var files = Enumerable.Range(0, 60).Select(d => BackupFile.For("x", Id, Night(3650 + d), d == 9 ? "20260101000000" : null)).ToList();
+        var gone = 0;
+        for (var night = 0; gone == 0; night++)
+        {
+            files.Add(BackupFile.For("x", Id, Night(night), null));
+            files.RemoveAll(BackupFile.Expired(files, options, Night(night), TimeZoneInfo.Utc).Contains);
+            var left = files.Count(f => f.MadeAtUtc > Night(night));
+            Assert.True(left is 60 or 0);
+            gone = left == 0 ? night : 0;
+        }
+        Assert.InRange(gone, Math.Max(2, Math.Max(days - 1, 7 * weeks - 6)), Math.Max(2, Math.Max(days, 7 * weeks)));
+    }
+
+    /// <summary>A clock that starts again in the past, as without a battery, makes all of them look as if they came from the future.</summary>
+    [Fact]
+    public void A_clock_that_is_behind_costs_nothing_for_weeks()
+    {
+        var options = new BackupOptions();
+        var real = After(60, options, TimeZoneInfo.Utc);
+        var files = real.ToList();
+        for (var night = 0; night < 21; night++)
+        {
+            files.Add(BackupFile.For("x", Id, Night(night - 3000), null));
+            files.RemoveAll(BackupFile.Expired(files, options, Night(night - 3000), TimeZoneInfo.Utc).Contains);
+        }
+        Assert.Empty(real.Except(files));
+    }
+
+    /// <summary>A copy of a whole site that got a name of its own may share the folder. It leaves the other's alone while they are of use.</summary>
+    [Fact]
+    public void Backups_with_another_sites_name_go_only_when_they_are_past_any_time()
+    {
+        var options = new BackupOptions();
+        List<BackupFile> ours = [], theirs = [];
+        for (var night = 0; night < 100; night++)
+        {
+            var now = Night(night);
+            ours.Add(BackupFile.For("x", Id, now, null));
+            var expired = BackupFile.Expired([.. ours, .. theirs.Select(f => f with { OtherSite = true })], options, now, TimeZoneInfo.Utc);
+            ours.RemoveAll(expired.Contains);
+            // The other is a minute later, and would remove no fewer itself.
+            theirs.Add(BackupFile.For("y", Id, now.AddMinutes(1), null));
+            var theirOwn = BackupFile.Expired(theirs, options, now.AddMinutes(1), TimeZoneInfo.Utc);
+            Assert.Empty(expired.Where(f => f.OtherSite).Select(f => f.Name).Except(theirOwn.Select(f => f.Name)));
+            theirs.RemoveAll(theirOwn.Contains);
+        }
+    }
+
+    private static DateTime Night(int number) => new DateTime(2026, 12, 30, 2, 0, 0, DateTimeKind.Utc).AddDays(number);
 
     [Fact]
     public void Those_from_before_an_upgrade_stay_for_four_weeks_the_newest_of_each_version()
