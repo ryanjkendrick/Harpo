@@ -33,6 +33,18 @@ public class SessionTests : IDisposable
         return (alice, group.Id, entry.Id);
     }
 
+    // ---- what counts as activity ----
+
+    [Theory]
+    [InlineData("/", true)]
+    [InlineData("/vault/3f2c", true)]
+    [InlineData("/api/offline/snapshot", true)]
+    [InlineData("/_blazor", false)]
+    [InlineData("/_blazor/negotiate", false)]
+    [InlineData("/_blazor/refresh", false)]
+    public void An_open_page_keeping_its_connection_is_not_activity(string path, bool activity) =>
+        Assert.Equal(activity, SessionService.IsActivity(path));
+
     // ---- sign-out ----
 
     [Fact]
