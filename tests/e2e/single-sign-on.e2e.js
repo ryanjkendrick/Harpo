@@ -91,7 +91,9 @@ const person = async (username) => (await admin("GET", `/users?exact=true&userna
 const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
 const at = (page) => new URL(page.url()).pathname;
 // Replacing a container changes the computer's network for a moment. Chrome then drops what it is just loading, and the page
-// gets the offline vault, as it should. So nobody loads anything meanwhile.
+// gets the offline vault, as it should. So nobody loads anything meanwhile. Linux takes up to two seconds after the start
+// to settle the new interface's IPv6 address, which is another such change.
+const OFFLINE = /<title>(.*)<\/title>/.exec(fs.readFileSync(path.join(__dirname, "../../src/Harpo/wwwroot/offline.html"), "utf8"))[1];
 let loading = 0, quiet = Promise.resolve();
 async function load(what) {
     await quiet;
@@ -104,7 +106,7 @@ async function whileNobodyLoads(change) {
     try {
         do { await sleep(50); } while (loading);
         change();
-        await sleep(1500);
+        await sleep(5000);
     } finally { done(); }
 }
 const open = (page, address) => load(() => page.goto(address, { waitUntil: "networkidle2" }));
@@ -179,13 +181,18 @@ async function store(page, name) {
     }
 
     // From Harpo's page to Keycloak's, and back. Keycloak asks only if it does not know the browser yet.
-    async function signIn(page, site, username, password) {
+    async function signIn(page, site, username, password, again = true) {
         await open(page, `${site}/login`);
         await follow(page, ".provider-sign-in");
         if (page.url().startsWith(KEYCLOAK)) {
             await page.type("#username", username);
             await page.type("#password", password);
             await follow(page, "#kc-login");
+        }
+        if (again && await page.title() === OFFLINE) {
+            // The browser lost its connection, whatever Harpo did. Not hidden, as it should be rare.
+            console.log(`NOTE  the offline vault came up at ${page.url()}: signing in once more`);
+            return signIn(page, site, username, password, false);
         }
         return page.url().startsWith(site) && at(page) === "/";
     }
@@ -387,7 +394,7 @@ async function store(page, name) {
         check("cannot give them another person's name", true);
         await link(ada, "robert");
         await until("the list to be empty", async () => !(await ada.$(".refused-table")) && !(await ada.$(".modal-panel")));
-        check("but gives them another, and they sign in with it", await signIn(other, HQ, "ben", "other") && await username(other, HQ) === "robert", other.url());
+        check("but gives them another, and they sign in with it", await signIn(other, HQ, "ben", "other") && await username(other, HQ) === "robert", other.url() + await text(other));
 
         // ---- people who used Harpo before, at the site with accounts of its own ----
         check("nobody is asked about an earlier account where there are none", await signIn(ada, BRANCH, "ada", "ada"), ada.url());
