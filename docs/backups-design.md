@@ -93,7 +93,7 @@ Nothing has to be set.
 
 The default folder is on the same volume as the database. It helps against a damaged database, a
 mistake or a bad upgrade, but **not when the disk or the server is lost**. So the Administration page
-says so until the folder is somewhere else, for example on a network share:
+says so until the folder is on another disk, for example on a network share:
 
 ```yaml
     environment:
@@ -126,15 +126,17 @@ site encrypts its own database.
 
 - **Administration gets a Backups section:** the last good one, the next one, the list with sizes,
   the folder, and a **Back up now** button. It goes on if the page is closed.
-- **A warning at the top of the Administration page** if the last try failed, or if nothing has been
-  tried for twice the interval. It says why: the disk is full or the folder can't be written to. It
+- **A warning at the top of the Administration page** if the last try failed, or if Harpo has not got
+  round to it for twice the interval, and a day at least. It says why: the disk is full or the folder can't be written to. It
   stays until a backup has worked again. A milder one shows if there is no backup from before the
   last upgrade, or if some passwords in the last backup can't be decrypted. Those can't be read in
-  Harpo either, so the backup is as good as the database. Harpo looks into the folder every hour, so
+  Harpo either, so the backup is as good as the database. Harpo remembers these warnings until it is
+  restarted. The audit log keeps the failures, and whatever is still wrong shows again with the next
+  backup. Harpo looks into the folder every hour, so
   a share that is gone is noticed during the day too, and files that somebody deleted are made up for.
 - **`/healthz/backup`** answers 200 or 503, for monitoring such as Uptime Kuma, because Harpo sends
   no email. It gives no details, and never waits for the folder. 503 means that the last try failed,
-  that nothing has been tried for twice the interval, or that backups are turned off: whoever watches
+  that Harpo has not got round to one, or that backups are turned off: whoever watches
   this address wants to hear of that. Just after a start it says 200 until the first try, within a
   minute or so. `/healthz` stays as it is, or Docker would call a working site unhealthy.
 - **The audit log** records failures (the first, not each further try), backups made with the button,
@@ -200,7 +202,8 @@ has to go through those again.
 
 A purge promises that a password is gone, but backups made earlier still contain it. With the
 defaults that lasts up to four weeks. The purge dialog says so, with the date by which this site will
-have deleted them. Other sites have backups of their own, which it mentions too. Harpo doesn't
+have deleted them. Other sites have backups of their own, which it mentions too. If backups have been
+turned off, it says that older ones stay. Harpo doesn't
 delete the backups, or one purge by an intruder could destroy every way back.
 
 ## Not in 0.12.0

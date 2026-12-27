@@ -10,7 +10,8 @@ public sealed record BackupFailure(string Reason, DateTime AtUtc, DateTime? Next
 /// </summary>
 public sealed class BackupStatus(BackupSettings settings, TimeProvider time)
 {
-    private readonly DateTime _startedAt = time.GetUtcNow().UtcDateTime;
+    /// <summary>Not by the clock, which can be set, and goes on while a virtual machine is paused.</summary>
+    private long _aliveAt = time.GetTimestamp();
     private readonly Lock _lock = new();
     private DateTime? _lastUtc;
     private BackupFailure? _failure;
@@ -51,17 +52,19 @@ public sealed class BackupStatus(BackupSettings settings, TimeProvider time)
                 {
                     return _failure.Reason;
                 }
-                // Every failure is noted, so this only shows if nothing is tried at all. It counts from the
-                // start at the earliest, as a server that was off for days needs a moment to catch up.
-                var since = _lastUtc > _startedAt ? _lastUtc.Value : _startedAt;
-                return time.GetUtcNow().UtcDateTime - since > 2 * TimeSpan.FromHours(settings.Options.EveryHours)
-                    ? "No backup has been made for longer than it should take. Restart Harpo, and look in its log." : null;
+                // Every failure is noted, so this only shows if Harpo no longer gets to it at all. A day at
+                // least, as a big database can take hours, and restarting Harpo would stop that.
+                return time.GetElapsedTime(Interlocked.Read(ref _aliveAt)) > TimeSpan.FromHours(Math.Max(2 * settings.Options.EveryHours, 24))
+                    ? "Harpo has not got round to a backup for longer than it should take. Look in its log, and restart it." : null;
             }
         }
     }
 
     /// <summary>For monitoring: whether there are backups, as there should be.</summary>
     public bool IsWell => settings.Enabled && Problem is null;
+
+    /// <summary>The scheduler has been round, whether or not anything was due.</summary>
+    internal void Alive() => Interlocked.Exchange(ref _aliveAt, time.GetTimestamp());
 
     internal void Seen(DateTime? lastUtc)
     {

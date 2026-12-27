@@ -1113,28 +1113,143 @@ public class BackupTests : IDisposable
         Assert.False(service.Status.IsWell);
     }
 
-    [Fact]
-    public async Task Nothing_being_tried_at_all_shows_after_twice_the_time()
+    [Theory]
+    [InlineData(24, 48)]
+    [InlineData(1, 24)] // a big database can take longer than two hours
+    public async Task Harpo_not_getting_round_to_it_at_all_shows(int everyHours, int hours)
     {
         await SeedAsync();
-        await Service().MakeAsync(ct: Ct);
-        _time.Advance(TimeSpan.FromDays(30)); // off for a month
+        var service = Service(new BackupOptions { EveryHours = everyHours });
+        var scheduler = Scheduler(service);
+        await scheduler.MakeIfDueAsync(Ct);
 
-        var service = Service();
-        await service.LookAsync(Ct);
-        Assert.True(service.Status.IsWell); // it has only just started
-        _time.Advance(TimeSpan.FromHours(48));
+        _time.SetClock(TimeSpan.FromDays(30)); // set, or the virtual machine was paused
+        Assert.True(service.Status.IsWell);
+        _time.Advance(TimeSpan.FromHours(hours));
         Assert.True(service.Status.IsWell);
         _time.Advance(TimeSpan.FromSeconds(1));
         Assert.False(service.Status.IsWell);
-        Assert.Contains("Restart Harpo", service.Status.Problem);
+        Assert.Contains("restart it", service.Status.Problem);
+
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.True(service.Status.IsWell);
+    }
+
+    [Fact]
+    public async Task Making_up_for_deleted_files_is_no_problem()
+    {
+        await SeedAsync();
+        var service = Service();
+        var scheduler = Scheduler(service);
+        for (var hour = 0; hour < 240; hour++)
+        {
+            await scheduler.MakeIfDueAsync(Ct);
+            _time.Advance(TimeSpan.FromHours(1));
+        }
+        Directory.Delete(BackupDir, recursive: true);
+
+        await service.LookAsync(Ct); // the page may notice first
+        Assert.True(service.Status.IsWell);
+        var meanwhile = new List<string?>();
+        service.Reached = _ => meanwhile.Add(service.Status.Problem);
+        await scheduler.MakeIfDueAsync(Ct);
+
+        Assert.NotEmpty(meanwhile);
+        Assert.All(meanwhile, Assert.Null);
+        Assert.Single(Files());
+    }
+
+    /// <summary>Harpo waits longer and longer after its own failures. One that worked meanwhile ends that.</summary>
+    [Fact]
+    public async Task After_the_button_worked_harpo_does_not_go_on_waiting()
+    {
+        await SeedAsync();
+        var folder = Path.Combine(_dir, "share");
+        var service = Service(new BackupOptions { Path = folder });
+        var scheduler = Scheduler(service);
+        for (var minute = 0; minute < 6 * 60; minute++) // the next try would be hours away
+        {
+            await scheduler.MakeIfDueAsync(Ct);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        Directory.CreateDirectory(folder);
+        await Administration(service).MakeNowAsync(TestSite.User("alice", siteAdmin: true));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Single(Files(folder));
+
+        Directory.Move(folder, folder + "-away");
+        _time.Advance(TimeSpan.FromHours(1));
+        await scheduler.MakeIfDueAsync(Ct);
+
+        Assert.False(service.Status.IsWell);
+        Assert.Equal(_time.GetUtcNow().UtcDateTime.AddMinutes(15), service.Status.Failure!.NextTryUtc);
+        Assert.Equal(2, (await AuditedAsync()).Count(a => a == "server backup.failure backup"));
+    }
+
+    [Fact]
+    public async Task Harpo_makes_none_of_its_own_while_the_button_is_making_one()
+    {
+        await SeedAsync();
+        var service = Service();
+        var scheduler = Scheduler(service);
+        Task? own = null;
+        service.Reached = step => own ??= step == "copied" ? scheduler.MakeIfDueAsync(Ct) : null;
 
         await service.MakeAsync(ct: Ct);
-        Assert.True(service.Status.IsWell);
-        _time.Advance(TimeSpan.FromHours(47));
-        Assert.True(service.Status.IsWell);
-        _time.Advance(TimeSpan.FromHours(2));
-        Assert.False(service.Status.IsWell);
+        await own!;
+
+        Assert.Single(Files());
+    }
+
+    [Fact]
+    public async Task Only_the_button_shows_that_somebody_is_there_and_not_the_page_looking_by_itself()
+    {
+        await SeedAsync();
+        var sessions = Sessions();
+        var id = await sessions.CreateAsync(new AuthResult("alice", "Alice", true), ct: Ct);
+        var alice = TestSite.User("alice", siteAdmin: true) with { SessionId = id };
+        var administration = Administration(Service());
+        async Task<DateTime> SeenAsync()
+        {
+            await using var db = Context(DbPath, null);
+            return (await db.UserSessions.SingleAsync(Ct)).LastSeenAtUtc;
+        }
+        var signedIn = await SeenAsync();
+        _time.Advance(TimeSpan.FromHours(1));
+
+        await administration.LookAsync(alice, Ct);
+        Assert.Equal(signedIn, await SeenAsync());
+        await administration.MakeNowAsync(alice);
+        Assert.Equal(_time.GetUtcNow().UtcDateTime, await SeenAsync());
+    }
+
+    [Theory]
+    [InlineData("/data/backups", true)]
+    [InlineData("/data/named", true)]
+    [InlineData("/other-volume", true)] // of Docker's, on the same disk
+    [InlineData("/data/backups-elsewhere/x", false)]
+    [InlineData("/data/backups-elsewhere", false)]
+    [InlineData("/data/back", true)]
+    [InlineData("/mnt/my share/harpo", false)]
+    [InlineData("/our share/harpo", true)]
+    [InlineData("/database", false)] // not in /data
+    [InlineData("/not mounted", false)] // inside the container
+    [InlineData("/twice", false)]
+    public void Folders_on_one_disk_are_told_from_others(string folder, bool same)
+    {
+        string[] mounts =
+        [
+            "374 285 0:84 / / rw,relatime - overlay overlay rw",
+            "383 374 254:1 /docker/volumes/a/_data /data rw,relatime master:1 - ext4 /dev/vda1 rw",
+            "384 374 254:1 /docker/volumes/b/_data /other-volume rw,relatime master:1 - ext4 /dev/vda1 rw",
+            "385 383 8:17 / /data/backups-elsewhere rw,relatime - ext4 /dev/sdb1 rw",
+            @"386 374 0:97 / /mnt/my\040share rw,relatime - nfs4 nas:/x rw",
+            @"389 374 254:1 / /our\040share rw,relatime - ext4 /dev/vda1 rw",
+            "387 374 254:1 / /twice rw,relatime - ext4 /dev/vda1 rw",
+            "388 387 0:99 / /twice rw,relatime - nfs4 nas:/y rw",
+        ];
+        Assert.Equal(same, Disks.DiskOf(mounts, folder) == Disks.DiskOf(mounts, "/data"));
+        Assert.True(Disks.AreSame(_dir, _dir)); // whatever this runs on
     }
 
     [Fact]

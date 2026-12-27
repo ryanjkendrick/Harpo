@@ -54,6 +54,15 @@ public sealed class BackupScheduler(BackupService backups, AuditService audit, T
             _upgradeNoted = true;
             await audit.RecordAsync(UserContext.Server, AuditActions.BackupFailure, "backup before the upgrade", problem);
         }
+        if (backups.IsRunning)
+        {
+            return; // a site admin's, which may be all that is needed
+        }
+        backups.Status.Alive();
+        if (backups.Status.Failure is null)
+        {
+            _failedAt = null; // a site admin has made one since
+        }
         var now = time.GetUtcNow().UtcDateTime;
         if (_failedAt is { } failed && failed <= now && now - failed < _retryAfter)
         {
@@ -73,7 +82,6 @@ public sealed class BackupScheduler(BackupService backups, AuditService audit, T
             {
                 await backups.MakeAsync(ct: ct);
             }
-            _failedAt = null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

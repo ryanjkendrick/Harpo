@@ -8,7 +8,8 @@
     {
         <p class="muted backups-off">
             Harpo makes no backups of this site: they are turned off. To turn them on, remove
-            <span class="mono">Harpo__Backup__Enabled=false</span> and restart Harpo.
+            <span class="mono">Harpo__Backup__Enabled</span> from its settings, and run <span class="mono">docker compose up -d</span>.
+            Any backups made before are still in <span class="mono">@Backups.Settings.Folder</span>: Harpo no longer deletes them.
         </p>
     }
     else
@@ -77,10 +78,10 @@
                 so keep both for as long as you keep this backup.
             </div>
         }
-        @if (Backups.Settings.MayCreateFolder)
+        @if (_onDatabaseDisk)
         {
             <div class="alert alert-quiet gap-top backups-same-disk">
-                The backups are on the same volume as the database, so they are lost with it if the disk or the server is.
+                The backups are on the same disk as the database, so they are lost with it if the disk or the server is.
                 Set <span class="mono">Harpo__Backup__Path</span> to a folder somewhere else, such as a network share, or let another
                 backup program collect them.
             </div>
@@ -138,7 +139,8 @@
             </div>
             <Pager Page="_page" PageSize="PageSize" Total="_files.Count" Label="Pages of backups" OnPage="p => _page = p" ScrollTo="#backups" />
             <p class="muted small">
-                Restoring one is done on the server, not here: stop Harpo, and run <span class="mono">docker compose run --rm harpo restore</span> with the name of the file.
+                Restoring one is done on the server, not here: stop Harpo, run <span class="mono">docker compose run --rm harpo restore</span>
+                with the name of the file, and start Harpo again.
             </p>
         }
     }
@@ -152,6 +154,8 @@
     private const int PageSize = 25;
     private IReadOnlyList<StoredBackup>? _files;
     private DateTime? _lastShown;
+    private long _lookedAt;
+    private bool _onDatabaseDisk;
     private string? _folderProblem;
     private string? _result;
     private bool _busy;
@@ -181,11 +185,14 @@
     private static string At(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
     private static string Megabytes(long bytes) => (bytes / (1024d * 1024d)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
 
+    protected override void OnInitialized() => _onDatabaseDisk = Backups.Settings.Enabled && Backups.OnDatabaseDisk();
+
     // Only once the page is there: a folder that does not answer can take a minute.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        // The page draws this again every few seconds, so one made meanwhile gets into the list.
-        if (Backups.Settings.Enabled && !_looking && (firstRender || !_busy && Status.LastUtc != _lastShown))
+        // The page draws this again every few seconds, so one made meanwhile gets into the list, and a folder that is back shows.
+        if (Backups.Settings.Enabled && !_looking && (firstRender || !_busy && (Status.LastUtc != _lastShown
+            || _folderProblem is not null && Time.GetElapsedTime(_lookedAt) > TimeSpan.FromSeconds(30))))
         {
             await LookAsync();
             StateHasChanged();
@@ -206,7 +213,7 @@
         }
         finally
         {
-            _lastShown = Status.LastUtc;
+            (_lastShown, _lookedAt) = (Status.LastUtc, Time.GetTimestamp());
             _looking = false;
         }
     }

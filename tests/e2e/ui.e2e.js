@@ -688,16 +688,17 @@ async function groupId(page) {
         check("deleted groups list is capped", admin.deletedShown <= 5, `shown: ${admin.deletedShown}`);
 
         // ---- 6a. Backups: a button for one now, and the list ----
-        const backupsBefore = await page.evaluate(() => document.querySelectorAll(".backups-table tbody tr").length);
+        const backupsBefore = await page.evaluate(() => parseInt(document.querySelector(".backups-count")?.textContent ?? "0", 10));
         for (let i = 0; i < 10 && !(await page.$(".backups-result, .backups-busy")); i++) {
             await page.evaluate(() => document.querySelector(".backup-now")?.click());
             await sleep(500);
         }
         await page.waitForSelector(".backups-result", { timeout: 60000 });
-        await page.waitForFunction((n) => document.querySelectorAll(".backups-table tbody tr").length > n, { timeout: 15000 }, backupsBefore).catch(() => { });
+        await page.waitForFunction((n) => parseInt(document.querySelector(".backups-count")?.textContent ?? "0", 10) > n, { timeout: 15000 }, backupsBefore).catch(() => { });
         const backups = await page.evaluate(() => ({
             result: document.querySelector(".backups-result").textContent.trim(),
             files: [...document.querySelectorAll(".backups-table tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent.trim())),
+            count: parseInt(document.querySelector(".backups-count").textContent, 10),
             last: document.querySelector(".backups-last")?.textContent.trim(),
             sameDisk: !!document.querySelector(".backups-same-disk"),
             warnings: document.querySelectorAll(".backups-warning, .backups-problem").length,
@@ -705,9 +706,21 @@ async function groupId(page) {
         }));
         const madeFile = /^Made (harpo-\S+\.backup), and checked it\.$/.exec(backups.result)?.[1];
         check("Back up now makes a backup, lists it first with its size, and is audited",
-            !!madeFile && backups.files.length === backupsBefore + 1 && backups.files[0][2] === madeFile && backups.files[0][0] === backups.last
+            !!madeFile && backups.count > backupsBefore && backups.files[0][2] === madeFile && backups.files[0][0] === backups.last
             && /^\d+\.\d MB$/.test(backups.files[0][1]) && backups.audited.some((t) => t.includes(USER) && t.includes(madeFile)), JSON.stringify(backups));
-        check("the page says that the backups are on the database's volume, and warns of nothing", backups.sameDisk && backups.warnings === 0, JSON.stringify(backups));
+        check("the page says that the backups are on the database's disk, and warns of nothing", backups.sameDisk && backups.warnings === 0, JSON.stringify(backups));
+
+        // The service worker takes a 503 for an unreachable server and shows the offline vault, but this address answers so itself.
+        const worker = await (await fetch(`${BASE}/sw.js`)).text();
+        const handled = (path) => {
+            const listeners = {};
+            const self = { location: new URL(BASE), addEventListener: (name, listener) => { listeners[name] = listener; } };
+            require("vm").runInNewContext(worker, { self, URL, caches: { match: async () => null }, fetch: async () => new Response(), console });
+            let answered = false;
+            listeners.fetch({ request: { url: BASE + path, method: "GET", mode: "navigate" }, respondWith: () => { answered = true; } });
+            return answered;
+        };
+        check("the service worker leaves the addresses for monitoring alone", handled("/vault") && !handled("/healthz") && !handled("/healthz/backup"));
 
         // ---- 6b. Export all groups (switched on in the demo and CI stacks) ----
         await openDialog(page, "#export .export-all-open", "Export all groups");

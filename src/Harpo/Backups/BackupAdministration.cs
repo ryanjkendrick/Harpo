@@ -11,10 +11,16 @@ public sealed class BackupAdministration(
     public BackupStatus Status => backups.Status;
     public bool IsRunning => backups.IsRunning;
 
-    /// <summary>This site's backups, the newest first. Can take a minute, if the folder does not answer.</summary>
+    /// <summary>Whether the backups are lost together with the database if a disk is.</summary>
+    public bool OnDatabaseDisk() => Disks.AreSame(Settings.Folder, Settings.DatabaseFolder);
+
+    /// <summary>
+    /// This site's backups, the newest first. Can take a minute, if the folder does not answer. The page asks
+    /// by itself, so this does not count as somebody being there.
+    /// </summary>
     public async Task<IReadOnlyList<StoredBackup>> LookAsync(UserContext user, CancellationToken ct = default)
     {
-        await RequireSiteAdminAsync(user);
+        await RequireSiteAdminAsync(user, activity: false);
         return await backups.LookAsync(ct);
     }
 
@@ -40,12 +46,12 @@ public sealed class BackupAdministration(
         }
     }
 
-    private async Task RequireSiteAdminAsync(UserContext user)
+    private async Task RequireSiteAdminAsync(UserContext user, bool activity = true)
     {
         if (!user.IsSiteAdmin)
         {
             throw new VaultAccessDeniedException("Only site administrators can see and make backups.");
         }
-        await sessions.RequireLiveAsync(user);
+        await sessions.RequireLiveAsync(user, activity: activity);
     }
 }

@@ -211,7 +211,7 @@ await KeyRotation.EnsureMasterKeyStateAsync(
     app.Logger);
 
 await RestoreRecord.RecordAsync(
-    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), app.Services.GetRequiredService<AuditService>());
+    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), app.Services.GetRequiredService<AuditService>(), app.Logger);
 
 // Finish any purge this site received but could not carry out yet (while on an
 // earlier version), and remove from the file what an interrupted purge left.

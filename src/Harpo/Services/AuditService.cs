@@ -61,25 +61,37 @@ public class AuditService
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync();
-            db.AuditEvents.Add(new AuditEvent
-            {
-                Id = Guid.NewGuid(),
-                OccurredAtUtc = occurredAtUtc ?? _time.GetUtcNow().UtcDateTime,
-                Username = user.Username,
-                Action = action,
-                GroupId = groupId,
-                EntryId = entryId,
-                Target = target,
-                Detail = detail,
-                ClientAddress = LoginThrottle.NormalizeAddress(
-                    _httpContextAccessor?.HttpContext?.Connection.RemoteIpAddress) ?? "",
-            });
+            Add(db, user, action, target, detail, groupId, entryId, occurredAtUtc);
             await db.SaveChangesAsync();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to record audit event {Action} for {User}", action, user.Username);
         }
+    }
+
+    /// <summary>As <see cref="RecordAsync"/>, for the caller to save together with something else.</summary>
+    internal void Add(
+        HarpoDbContext db, UserContext user, string action, string target,
+        string detail = "", Guid? groupId = null, Guid? entryId = null, DateTime? occurredAtUtc = null)
+    {
+        if (!_options.Enabled)
+        {
+            return;
+        }
+        db.AuditEvents.Add(new AuditEvent
+        {
+            Id = Guid.NewGuid(),
+            OccurredAtUtc = occurredAtUtc ?? _time.GetUtcNow().UtcDateTime,
+            Username = user.Username,
+            Action = action,
+            GroupId = groupId,
+            EntryId = entryId,
+            Target = target,
+            Detail = detail,
+            ClientAddress = LoginThrottle.NormalizeAddress(
+                _httpContextAccessor?.HttpContext?.Connection.RemoteIpAddress) ?? "",
+        });
     }
 
     /// <summary>Newest-first page of the trail; site admins only.</summary>

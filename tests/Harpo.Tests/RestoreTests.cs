@@ -151,8 +151,17 @@ public sealed class RestoreTests : IDisposable
         var audit = new AuditService(factory, Options.Create(new AuditOptions()), _time, NullLogger<AuditService>.Instance,
             new SessionService(factory, new DevAuthenticator(Options.Create(new DevAuthOptions())), new SignInMethods(false, false, true),
                 Options.Create(new AuthSessionOptions()), _time, NullLogger<SessionService>.Instance));
-        await RestoreRecord.RecordAsync(factory, audit, Ct);
-        await RestoreRecord.RecordAsync(factory, audit, Ct);
+        await using (var broken = Context(DbPath, null))
+        {
+            await broken.Database.ExecuteSqlRawAsync("CREATE TRIGGER Broken BEFORE INSERT ON AuditEvents BEGIN SELECT RAISE(ABORT, 'no'); END", Ct);
+        }
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct); // the start goes on, and the next one tries it again
+        await using (var broken = Context(DbPath, null))
+        {
+            await broken.Database.ExecuteSqlRawAsync("DROP TRIGGER Broken", Ct);
+        }
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct);
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct);
 
         await using var db = Context(DbPath, null);
         var entry = await db.AuditEvents.SingleAsync(Ct);

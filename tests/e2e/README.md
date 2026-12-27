@@ -131,7 +131,7 @@ leaves the data behind.
 ```bash
 npm install
 npm test          # offline vault — expect 28/28 checks passed
-npm run test:ui   # interactive UI — expect 83/83 checks passed
+npm run test:ui   # interactive UI — expect 84/84 checks passed
 npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 13/13 checks passed
 npm run test:accounts  # accounts kept in Harpo, on two sites of its own — expect 67/67 checks passed
 npm run test:all  # all four
