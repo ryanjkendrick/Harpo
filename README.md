@@ -72,6 +72,9 @@ running it? Read the **[user manual](docs/user-manual.md)**.
 - **Audit log** — who signed in, and who revealed, copied, or deleted what, when, from where;
   append-only, replicated to every site, browsable by site admins, with
   configurable retention — and an admin kill switch.
+- **Backups that are checked** — every night, and before an upgrade that changes the
+  database, Harpo makes an encrypted backup and decrypts every password in it to be
+  sure that it works. Restoring is one command.
 - **2FA codes (TOTP)** — entries can hold an authenticator secret and show the
   live 6-digit code with a countdown, so shared accounts with 2FA are fully
   usable by exactly the people in the group. Works in the offline vault too.
@@ -158,8 +161,9 @@ opening vaults and revealing passwords took Harpo to 450 MB. Half of the vaults 
 seconds, and one in twenty took 2.3 seconds or longer. In the last row's test a site took 1.3 GB.
 Both ran on a fast computer, so expect an old server to be slower.
 
-The database itself is small: 5,000 entries take about 8 MB. Encrypting it, or changing its
-key, needs room for a second copy for a moment. The x64 processors that work are described
+The database itself is small: 5,000 entries take about 8 MB, and the backups of it about
+100 MB. Making a backup, encrypting the database or changing its key needs room for one or two
+more copies for a moment. The x64 processors that work are described
 [above](#quick-start).
 
 ## Before others use it
@@ -172,8 +176,9 @@ key, needs room for a second copy for a moment. The x64 processors that work are
   requests on to port 8080, including WebSockets. The compose file sets
   `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, so redirects, secure cookies, the
   sign-in limits and the audit log go by what the proxy says about the visitor.
-- **Backups.** Two things are needed: the `/data` volume (database and cookie keys)
-  and the master key. Keep them apart, since together they open everything.
+- **Backups.** Harpo makes one every night, but on the same disk. Three things are left
+  to you: keep the master key and your compose file somewhere else, get the backups onto
+  another disk, and restore one for practice. See the [backup guide](docs/backups.md).
 - **One-time codes.** Set them up for your own account at least: see "One-time codes".
 - **A second site administrator**, so that a lost password is not a lost site.
 - **Updates.** `docker compose pull && docker compose up -d` brings fixes for the
@@ -610,6 +615,34 @@ takes that full minute to fall back. Caddy answers 502 at once. On iOS,
 the OS may evict PWA storage under disk pressure; treat the offline copy as
 disposable (it re-syncs on the next online visit).
 
+## Backups
+
+Harpo backs itself up every night at 02:00, and before an upgrade that changes the
+database. Nothing has to be set up. Each backup is one encrypted file in `/data/backups`, and
+Harpo checks it by decrypting every password in it. The [backup guide](docs/backups.md)
+has everything about them. In short:
+
+- **The master key opens them, and nothing else does.** Without it they are worthless.
+  It isn't in them, so keep a copy that isn't on this server, and your compose file with it.
+- **They are on the same disk as the database** until you name a folder elsewhere with
+  `Harpo__Backup__Path`, such as a network share, or have a tool of yours collect them.
+- **About 12 are kept**, going back four weeks.
+- **`/healthz/backup`** answers 503 when they stop working, for your monitoring. The
+  Administration page warns as well. `/healthz` is for the site itself.
+- **To restore**, stop Harpo, run the command with the name of a backup, and start Harpo again:
+
+  ```bash
+  docker compose stop harpo
+  docker compose run --rm harpo backups    # lists them
+  docker compose run --rm harpo restore harpo-main-7f3a9c-20261230T020000Z.backup
+  docker compose up -d
+  ```
+
+- **Replication is no backup**, because a mistake reaches every site within seconds.
+
+Don't copy `harpo.db` yourself while Harpo runs, as such a copy can be damaged. Take the
+files in the backup folder, which are complete at any time.
+
 ## Cross-site replication
 
 Each site runs its own container and database, so every site keeps working when
@@ -667,7 +700,7 @@ Operational notes:
   site's clock is rejected wholesale and retried next cycle: a far-future
   timestamp would otherwise win last-writer-wins over every honest edit until
   the clock caught up. A correctly-synced cluster never approaches this.
-- **After restoring a backup** of a site there is nothing to do. It gets back what the
+- **After [restoring a backup](docs/backups.md#with-several-sites)** of a site there is nothing to do. It gets back what the
   other sites know of its changes since the backup, and what people do there before it has
   reached them isn't lost either. Only changes no other site had received yet are gone.
   The log then says that this site numbers its changes under a new name, such as
@@ -698,7 +731,7 @@ Operational notes:
 
 Passwords, 2FA secrets and notes are always AES-256-GCM encrypted, but the rest
 of the SQLite file (entry and group names, URLs, usernames, membership, the audit log) is plaintext by default —
-protect it with disk encryption and encrypted backups, or turn on **full-file
+protect it with disk encryption, or turn on **full-file
 encryption** (in the SQLCipher 4 format):
 
 ```yaml
@@ -745,7 +778,7 @@ Harpo__DatabaseKey: "…per-site secret…"
   seconds for it, then stops with a message saying why, without touching the file. So
   a rolling update that starts the new container before stopping the old one won't
   come up. The lock file stays there and is safe to leave; the lock goes when Harpo
-  stops, however it stops. Don't delete it while Harpo runs: a backup or restore script
+  stops, however it stops. Don't delete it while Harpo runs: a script of yours
   that removes `harpo.db*` should stop Harpo first, or a second one could start beside
   it. Older versions don't take this lock, and some filesystems ignore it, such as a
   Docker Desktop bind mount or some network shares. Harpo logs a warning when it can
@@ -757,7 +790,10 @@ Harpo__DatabaseKey: "…per-site secret…"
   longer there and lose it all.
 
 Be clear about what this buys: it protects *copied files* — stolen volumes,
-disk images, careless backups. An attacker on the live host can read the key
+disk images, copies of the database made by other tools. Harpo's own
+[backups](#backups) are always encrypted, with a key worked out from the master key: they
+don't need this key, and whoever has the master key can read names, usernames and the audit
+log in them. An attacker on the live host can read the key
 from the container environment, exactly like the master key. It covers the
 database file only, not the cookie keys in `/data/keys` next to it (those are
 encrypted under the master key). It is defence in
@@ -821,6 +857,8 @@ Details worth knowing:
   new key during the sweep. 2FA secrets and notes are re-encrypted the same way.
 - The sweep never touches replication stamps: rotation generates **zero
   replication traffic** (just one `key.rotate` audit event per site).
+- **Backups made before the change still need the old key.** Keep it for as long as you
+  keep them, but not in the configuration. To restore one, set it as a previous key again.
 - Offline devices are unaffected — snapshots are protected by each user's
   offline passphrase, not the master key, and refresh on their normal schedule.
 - The rotation is audited (`key.rotate`, with counts — never key material).
@@ -850,6 +888,9 @@ record captures:
 | `member.add` / `member.remove` / `member.role` | group access changes |
 | `personal.takeover` | a site admin converts someone's personal vault into a group |
 | `icon.add` / `icon.delete` | the custom icon catalogue changes |
+| `backup.make` | a site admin makes a backup with the button (the nightly ones are only in the container log) |
+| `backup.failure` | a backup fails (only the first time, until one has worked again), or there is none from before an upgrade; with the reason |
+| `backup.restore` | the site starts for the first time after a backup was restored |
 | `account.codes` | someone's one-time codes for signing in are set up, moved to another app, turned off or removed, or get new recovery codes; or a wrong code or password is given to do that |
 | `login.success` / `logout` | someone signs in or out (the detail says if a one-time or recovery code was used) |
 | `login.failure` | a name and password are refused: wrong, or right but the account is outside `SearchBase` (the name is stored only if it is an account Harpo knows — see below); or the password is right and the one-time code wrong |
@@ -1007,10 +1048,13 @@ emptying a recycle bin (target the vault, detail the count), and
 purged, so an earlier event that named the entry — its deletion, in a shared
 group — still names it.
 
-**What a purge cannot reach.** Copies that left Harpo: exported files,
-backups and volume snapshots of the server, and the offline copy on a device
-that has not refreshed since the entry was deleted (offline copies hold only
-live entries, so the next refresh drops it).
+**What a purge cannot reach.** Backups made before it still contain what was purged,
+until Harpo deletes them: with the default settings after about four weeks. The dialog
+names the date for this site; other sites have backups of their own. Harpo doesn't delete them
+early, or one purge by an intruder could destroy every way back. A purge doesn't reach copies that left Harpo
+either: exported files, backups that you or a tool have taken elsewhere, volume snapshots, and
+the offline copy on a device that has not refreshed since the entry was deleted (offline
+copies hold only live entries, so the next refresh drops it).
 
 **Mixed versions (upgrading from 0.6.0 or earlier).** A site still on an older
 version keeps replicating: it ignores the purge flag it does not know, and
@@ -1276,6 +1320,11 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__Health__StalePasswordDays` | `365` | Age at which an unchanged password counts as stale |
 | `Harpo__Icons__ImportPath` | *(image: `/data/icons`)* | Folder of images imported into the icon catalogue at startup |
 | `Harpo__Audit__RetentionDays` | `365` | Hard-delete audit events older than this (0 = keep forever) |
+| `Harpo__Backup__Enabled` | `true` | Make backups — see "Backups". `false` leaves those that are there, and Harpo no longer deletes them |
+| `Harpo__Backup__Path` | *(empty: `backups` beside the database, in the image `/data/backups`)* | The folder for backups. One that you name has to exist, and user `1654` has to be able to write there |
+| `Harpo__Backup__At` | `02:00` | Time of day for backups, in the container's time zone (UTC unless `TZ` is set) |
+| `Harpo__Backup__EveryHours` | `24` | Hours between backups, counted from `At`: 1, 2, 3, 4, 6, 8, 12 or 24 |
+| `Harpo__Backup__KeepDays` / `KeepWeeks` | `7` / `4` | For how many days one a day is kept, and for how many weeks one a week and those from before an upgrade |
 | `Harpo__Offline__Enabled` | `true` | Allow devices to keep an encrypted offline copy of their user's passwords |
 | `Harpo__Offline__SnapshotMaxAgeDays` | `7` | Max age of an offline copy before it must refresh from the server |
 | `Harpo__Export__Enabled` | `true` | Allow group admins (and personal-vault owners) to export a vault as a plain-text file — see "Import and export" |
@@ -1326,8 +1375,9 @@ Found a way around any of this? Please [report it privately](SECURITY.md), not a
   database *and* the key can read secrets — protect the key like a domain admin
   password (Docker secrets, a vault, or locked-down env files). Optionally the
   whole database file can be SQLCipher-encrypted too (`Harpo__DatabaseKey`) so
-  copied files and backups expose no metadata either — see "Encrypting the
-  database file". Both keys can be rotated — see "Rotating the master key".
+  copied files expose no metadata either — see "Encrypting the
+  database file". Backups that Harpo makes are encrypted as a whole in any case, and the
+  master key alone opens them. Both keys can be rotated — see "Rotating the master key".
 - Notes are for the things people really keep there — recovery codes, security
   answers — so they get the same treatment as passwords at rest and between
   sites. Unlike a password they are part of what a member sees when opening a
@@ -1349,7 +1399,8 @@ Found a way around any of this? Please [report it privately](SECURITY.md), not a
 - **Deleting is not erasing; purging is.** A deleted entry keeps its history
   and can be restored. A purge erases it on every site and rewrites each
   site's database file so the bytes are gone too — but it cannot reach
-  exports, backups, or a site still on an older version (see "Purging").
+  exports or a site still on an older version, and backups made before it keep what was
+  purged for up to four weeks (see "Purging").
 - **Personal vaults are private from colleagues and site admins, not from the
   operator.** The owner-only rule is an access check like group membership;
   the entries are encrypted under the same master key as everything else.
@@ -1568,6 +1619,15 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.11 to 0.12: Harpo starts making backups**, the first within a minute of the
+  start. Nothing has to be set, and nothing else changes. Four things to know:
+  - They take disk space on the volume with the database: about 12 times its size.
+  - Purged passwords stay in them for up to four weeks.
+  - The master key alone opens them, also at a site that encrypts its database with a key of its own.
+  - If you don't want them, set `Harpo__Backup__Enabled` to `false` before the upgrade.
+
+  The database doesn't change, so you can go back to 0.11 by changing the tag. That version leaves
+  `/data/backups` as it is, and doesn't delete old backups.
 - **Upgrading from 0.10 to 0.11:** nothing changes unless you turn single sign-on on.
   Upgrade every site first: until then nobody new can sign in through the provider. Accounts
   kept in Harpo and people from Active Directory can be carried over. A

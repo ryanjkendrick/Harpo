@@ -98,6 +98,16 @@ services:
       # How long a device may keep using its copy without refreshing from the server:
       Harpo__Offline__SnapshotMaxAgeDays: "7"
 
+      # --- Backups ---
+      # Harpo makes one every night in /data/backups: on the same disk as the database.
+      # Get them onto another one, and keep a copy of the master key and of this file
+      # somewhere else, because a backup is worthless without the key. See
+      # docs/backups.md in the repository.
+      # With a folder of your own, uncomment its line under "volumes:" as well:
+      # Harpo__Backup__Path: "/backups"
+      # They are made at 02:00 UTC, or in your own time zone with:
+      # TZ: "Europe/London"
+
       # --- Cross-site replication (optional) ---
       # Uncomment on every site, same key everywhere, and point peers at each other.
       # Replication__Key: "${HARPO_REPLICATION_KEY}"
@@ -105,6 +115,9 @@ services:
       # Replication__Peers__0__Url: "https://harpo.branch.example.com"
     volumes:
       - harpo-data:/data
+      # The folder for backups, such as a mounted network share. User 1654 has to be able
+      # to write there: sudo chown 1654:1654 /mnt/nas/harpo
+      # - /mnt/nas/harpo:/backups
       # Optional server-level icon catalogue: mount a folder of small images
       # (≤64 KB; "gitlab.com.png" auto-attributes to that host) and Harpo
       # imports them into the org-wide catalogue at startup.
