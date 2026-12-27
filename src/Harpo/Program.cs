@@ -27,9 +27,9 @@ var builder = WebApplication.CreateBuilder(args);
 FileConfigurationSecrets.ApplyFileIndirection(builder.Configuration);
 
 // "restore", "check" and "backups" do their work and end, instead of starting the site.
-if (BackupCommands.IsCommand(args))
+if (BackupCommands.In(args) is { } command)
 {
-    return await BackupCommands.RunAsync(args, builder.Configuration, Console.Out, Console.Error);
+    return await BackupCommands.RunAsync(command, builder.Configuration, Console.Out, Console.Error);
 }
 
 builder.Services.AddRazorComponents()
@@ -185,6 +185,8 @@ if (devAuth)
 
 // Before anything touches the database file, and held until the process ends.
 using var databaseLock = await DbFileLock.AcquireAsync(rawConnectionString, app.Logger);
+
+BackupRestore.UndoInterrupted(DbEncryption.FilePath(rawConnectionString), app.Logger);
 
 // Encrypt / rekey / decrypt the database file to match configuration, then init.
 await DbEncryption.EnsureEncryptionStateAsync(rawConnectionString, dbEncryption, app.Logger);

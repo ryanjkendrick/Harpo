@@ -22,8 +22,40 @@ public static class BackupCommands
         <file> is the name of a backup in the backup folder, or the path of any other.
         """;
 
-    /// <summary>Settings can be given as arguments too, such as --urls or Harpo:SiteId=london. A mistyped command must not start a site.</summary>
-    public static bool IsCommand(string[] args) => args.Length > 0 && args[0].Length > 0 && args[0][0] is not ('-' or '/') && !args[0].Contains('=');
+    private static readonly string[] Names = ["restore", "check", "backups", "help", "h", "?"];
+
+    /// <summary>
+    /// The command in the arguments, if there is one, without the settings that can be given there too, such as --urls http://+:80 or
+    /// Harpo:SiteId=london. Whatever else is there makes it one that Harpo does not know: a mistyped command must not start a site.
+    /// </summary>
+    public static string[]? In(string[] args)
+    {
+        List<string> words = [], settings = [];
+        for (var i = 0; i < args.Length; i++)
+        {
+            var name = args[i].TrimStart('-');
+            if (args[i].Length == 0)
+            {
+                continue;
+            }
+            if (words.Count == 0 && args[i].LastIndexOf('/') == 0) // a setting, as on Windows; after a command it is a file
+            {
+                name = args[i][1..];
+            }
+            if (Names.Contains(name) || name == args[i] && !name.Contains('='))
+            {
+                words.Add(name);
+                continue;
+            }
+            settings.Add(name);
+            if (!name.Contains('='))
+            {
+                i++; // its value
+            }
+        }
+        // One that is none of Harpo's settings was meant for the command.
+        return words.Count == 0 ? null : [.. words, .. settings.Where(s => !s.Contains(':')).Select(s => "--" + s)];
+    }
 
     /// <summary>Returns the exit code: 0 if it worked, 1 if not, and 2 if it was called wrongly.</summary>
     public static async Task<int> RunAsync(
@@ -48,16 +80,21 @@ public static class BackupCommands
                     var settings = Settings(configuration);
                     var restored = await Restore(settings).RestoreAsync(Find(file, settings));
                     Describe(restored.Backup, output);
-                    Report(restored, settings, output);
+                    Report(restored, settings, DbEncryptionOptions.FromConfiguration(configuration), output);
                     return 0;
                 }
-                case ["help"]:
+                case ["help" or "h" or "?"]:
                     output.WriteLine(Usage);
                     return 0;
                 default:
                     errors.WriteLine($"Harpo does not know the command '{string.Join(' ', args)}'.\n\n{Usage}");
                     return 2;
             }
+        }
+        catch (RestoreUnfinishedException ex)
+        {
+            errors.WriteLine(ex.Message);
+            return 1;
         }
         catch (Exception ex) when (ex is BackupException or InvalidOperationException) // the latter for settings
         {
@@ -134,12 +171,27 @@ public static class BackupCommands
         }
     }
 
-    private static void Report(Restored restored, BackupSettings settings, TextWriter output)
+    private static void Report(Restored restored, BackupSettings settings, DbEncryptionOptions encryption, TextWriter output)
     {
         output.WriteLine($"It is now the database at '{settings.DatabasePath}'. Everybody has to sign in again. You can start Harpo.");
-        if (restored.SetAside is not null)
+        output.WriteLine(settings.DatabaseKey is not null ? "The file is encrypted with Harpo:DatabaseKey."
+            : encryption.RemoveEncryption ? "The file is not encrypted, as Harpo:RemoveDatabaseEncryption is set."
+            : encryption.KeyLeftBlank ? "WARNING: the file is NOT encrypted. Harpo:DatabaseKey was given, but is blank: check the variable or secret it comes from."
+            : restored.WasEncrypted ? "WARNING: the file is NOT encrypted, as no Harpo:DatabaseKey is set. The one before was, unless it was damaged."
+            : "The file is not encrypted, as no Harpo:DatabaseKey is set.");
+        if (settings.DatabaseKey is null && !encryption.RemoveEncryption && (encryption.KeyLeftBlank || restored.WasEncrypted))
         {
-            output.WriteLine($"The database from before is kept as '{restored.SetAside}'. Harpo never deletes it: do so once you are sure that you don't need it.");
+            output.WriteLine("If it should be, set the key before you start Harpo: it encrypts the file then.");
+        }
+        if (restored.SetAside.Count > 0)
+        {
+            output.WriteLine($"The database from before is kept as {string.Join(" and ", restored.SetAside.Select(f => $"'{f}'"))}. " +
+                (restored.SetAside.Count > 1 ? "These belong together. " : "") + "Harpo never deletes it: do so once you are sure that you don't need it.");
+        }
+        else
+        {
+            output.WriteLine($"There was no database at '{settings.DatabasePath}' before. If there should have been one, check that the right volume " +
+                "is mounted there, or this one is not where Harpo looks.");
         }
         output.WriteLine("What was done since the backup is undone, also changed passwords, disabled accounts and removed members. " +
             "A site that replicates gets it back from the others.");

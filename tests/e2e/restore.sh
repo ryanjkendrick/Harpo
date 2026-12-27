@@ -88,6 +88,14 @@ keyed() {
   NEW=(-e Harpo__MasterKey=changed-since -e Harpo__PreviousMasterKeys__0=restore-test-key -e Harpo__DatabaseKey=second)
   command moved new "${NEW[@]}" -v "$RUN-copy:/copy:ro" -- restore /copy/a.backup; echo $? >"$OUT/moved.code"
   site new new "${NEW[@]}"
+  # As root, because only root can read the backup, in place of a database and on an empty volume.
+  docker run --rm -v "$RUN-copy:/copy" alpine:3.22 sh -c 'cp /copy/a.backup /copy/root.backup; chmod 400 /copy/root.backup'
+  docker volume create "$RUN-empty" >/dev/null; docker stop -t 10 "$RUN-new" >/dev/null
+  for v in new empty; do
+    command "root-$v" "$v" -u 0 "${NEW[@]}" -v "$RUN-copy:/copy:ro" -- restore /copy/root.backup; echo $? >"$OUT/root-$v.code"
+    docker run --rm -v "$RUN-$v:/data" alpine:3.22 sh -c 'stat -c "%u %n" /data/harpo.db*' >"$OUT/root-$v.files"
+    site "root-$v" "$v" "${NEW[@]}"
+  done
 }
 # A big one, whose restore is killed over and over, a little later each time after it began to write.
 killed() {
@@ -136,17 +144,27 @@ check "and does not take it for a new one" bash -c '! docker logs "$1" 2>&1 | gr
 echo "Another server, with a new master key and database key"
 check "restore works from where it may only read" code moved 0
 check "it says to keep the previous key for now" says moved "previous master key"
-check "the site starts" running new
+check "it says that there was no database" says moved "There was no database at"
+check "the site starts" grep -q "Now listening" <(docker logs "$RUN-new" 2>&1)
 check "with its new database key" bash -c 'docker logs "$1" 2>&1 | grep -q "database file is encrypted"' _ "$RUN-new"
 check "with everything under the new master key" bash -c 'docker logs "$1" 2>&1 | grep -q "re-encrypted 1 password"' _ "$RUN-new"
 check "without errors" quiet new
 
+echo "As root"
+for v in new empty; do
+  check "restore works ($v volume)" code "root-$v" 0
+  check "nothing is left that Harpo may not write ($v volume)" bash -c '! grep "harpo.db" "$1" | grep -v "\.lock$" | grep -qv "^1654 "' _ "$OUT/root-$v.files"
+  check "the site starts ($v volume)" running "root-$v"
+  check "without errors ($v volume)" quiet "root-$v"
+done
+
 echo "Killed while restoring"
 check "there was a whole database every time" [ "$(cat "$OUT/killed.bad")" = 0 ]
-check "some were in the middle" grep -q "recrypt-tmp" "$OUT/killed"
+check "some were in the middle" grep -qx "harpo.db.recrypt-tmp" "$OUT/killed"
 check "it works in the end" code after-kills 0
 check "the site starts" running big-after
 check "nothing half done is left" bash -c '! grep -q "recrypt-tmp" "$1"' _ "$OUT/big-files"
+check "nor the note about it" bash -c '! grep -q "restoring" "$1"' _ "$OUT/big-files"
 check "the database from before is kept" grep -q "before-restore" "$OUT/big-files"
 
 [ "$failed" = 0 ] || tail -n +1 "$OUT"/*
