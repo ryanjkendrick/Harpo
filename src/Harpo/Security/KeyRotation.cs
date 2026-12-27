@@ -1,5 +1,7 @@
+using Harpo.Backups;
 using Harpo.Data;
 using Harpo.Services;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace Harpo.Security;
@@ -37,6 +39,45 @@ public static class KeyRotation
 
     private static readonly UserContext ServerUser = new("server", "Server", IsSiteAdmin: true);
 
+    /// <summary>
+    /// Whether the configured key, or a previous one, is this database's: by the canary, or without one
+    /// by some of the newest passwords and account secrets. Null if there is nothing to tell by. Goes by the
+    /// tables that are there, because it is also asked before an upgrade.
+    /// </summary>
+    internal static async Task<bool?> KeyMatchesAsync(SqliteConnection connection, CryptoService crypto, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        if (await BackupContents.HasAsync(connection, "SiteSettings", "Value", ct))
+        {
+            command.CommandText = $"SELECT Value FROM SiteSettings WHERE Id = '{CanaryId}'";
+            if (await command.ExecuteScalarAsync(ct) is string canary)
+            {
+                return crypto.TryDecrypt(canary, out var plain, out _) && plain == CanaryPlaintext;
+            }
+        }
+        bool? matches = null;
+        // A site can have accounts before it has a single password in its vault.
+        foreach (var (table, column, time) in new[]
+        {
+            ("PasswordRevisions", "EncryptedPassword", "CreatedAtUtc"),
+            ("AccountPasswords", "EncryptedHash", "UpdatedAtUtc"),
+            ("SecondFactors", "EncryptedSecret", "UpdatedAtUtc"),
+        })
+        {
+            if (!await BackupContents.HasAsync(connection, table, column, ct))
+            {
+                continue;
+            }
+            command.CommandText = $"SELECT {column} FROM {table} WHERE {column} <> '' ORDER BY {time} DESC LIMIT 5";
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                matches = matches is true || crypto.TryDecrypt(reader.GetString(0), out _, out _);
+            }
+        }
+        return matches;
+    }
+
     public static async Task EnsureMasterKeyStateAsync(
         IDbContextFactory<HarpoDbContext> factory,
         CryptoService crypto,
@@ -49,23 +90,19 @@ public static class KeyRotation
         // stamps, or rotation would masquerade as fresh edits to the mesh.
         db.SuppressReplicationStamping = true;
 
+        await db.Database.OpenConnectionAsync(ct);
+        var matches = await KeyMatchesAsync((SqliteConnection)db.Database.GetDbConnection(), crypto, ct);
+        await db.Database.CloseConnectionAsync();
+        if (matches is false)
+        {
+            throw WrongKey(crypto);
+        }
         var canary = await db.SiteSettings.SingleOrDefaultAsync(x => x.Id == CanaryId, ct);
         if (canary is null)
         {
             // Databases from before this feature (or brand-new ones) have no
-            // canary yet. Before trusting the configured key, validate it
-            // against real data if there is any.
-            var samples = await db.PasswordRevisions.AsNoTracking()
-                .OrderByDescending(x => x.CreatedAtUtc)
-                .Take(5)
-                .Select(x => x.EncryptedPassword)
-                .ToListAsync(ct);
-            // A site can have accounts before it has a single password in its vault.
-            samples.AddRange(await db.AccountPasswords.Where(x => x.EncryptedHash != "")
-                .OrderByDescending(x => x.UpdatedAtUtc).Take(5).Select(x => x.EncryptedHash).ToListAsync(ct));
-            samples.AddRange(await db.SecondFactors.Where(x => x.EncryptedSecret != "")
-                .OrderByDescending(x => x.UpdatedAtUtc).Take(5).Select(x => x.EncryptedSecret).ToListAsync(ct));
-            if (samples.Count == 0)
+            // canary yet.
+            if (matches is null)
             {
                 // An empty vault proves nothing about the configured key. Planting
                 // a canary now would bless whatever was set — a typo included — and
@@ -77,16 +114,8 @@ public static class KeyRotation
                 // peer's data (see ValidateFirstSyncAsync). Nothing to sweep either.
                 return;
             }
-            if (!samples.Any(s => crypto.TryDecrypt(s, out _, out _)))
-            {
-                throw WrongKey(crypto);
-            }
             db.SiteSettings.Add(new SiteSetting { Id = CanaryId, Value = crypto.Encrypt(CanaryPlaintext) });
             await db.SaveChangesAsync(ct);
-        }
-        else if (!crypto.TryDecrypt(canary.Value, out var canaryPlain, out _) || canaryPlain != CanaryPlaintext)
-        {
-            throw WrongKey(crypto);
         }
 
         // The key is proven from here on, so it is safe to encrypt with it. Notes
@@ -381,7 +410,7 @@ public static class KeyRotation
         db.SiteSettings.Add(new SiteSetting { Id = CanaryId, Value = crypto.Encrypt(CanaryPlaintext) });
     }
 
-    private static InvalidOperationException WrongKey(CryptoService crypto) => new(
+    internal static InvalidOperationException WrongKey(CryptoService crypto) => new(
         "Harpo:MasterKey does not match the data in this database"
         + (crypto.HasPreviousKeys ? ", and no Harpo:PreviousMasterKeys entry matches either." : ".")
         + " If you are rotating the master key, set the NEW key as Harpo:MasterKey and keep the OLD key in "
