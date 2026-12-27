@@ -110,7 +110,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         {
             var sessions = context.HttpContext.RequestServices.GetRequiredService<SessionService>();
             var sessionId = context.Principal?.FindFirstValue(HarpoClaims.SessionId);
-            if (!await sessions.IsLiveAsync(sessionId, touch: true, context.HttpContext.RequestAborted))
+            if (!await sessions.IsLiveAsync(sessionId, touch: SessionService.IsActivity(context.Request.Path), context.HttpContext.RequestAborted))
             {
                 context.RejectPrincipal();
                 await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);

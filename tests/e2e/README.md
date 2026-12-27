@@ -45,6 +45,10 @@ afterwards.
   directory account is not covered here (Development-mode users cannot be
   disabled without a restart): the unit tests cover it with a controllable
   clock, and it was checked by hand against the Samba AD lab.
+- **`idle-tab.e2e.js`** — an open tab that nobody uses is signed out in time,
+  and one that somebody uses is not. Takes three minutes, as a sign-in can't
+  last much shorter than the two it sets. Starts and removes a site of its own
+  on port 8098 from the image in `HARPO_IMAGE` (default `harpo:latest`).
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing
@@ -131,8 +135,9 @@ npm install
 npm test          # offline vault — expect 28/28 checks passed
 npm run test:ui   # interactive UI — expect 81/81 checks passed
 npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 12/12 checks passed
-npm run test:accounts  # accounts kept in Harpo, on two sites of its own — expect 38/38 checks passed
-npm run test:all  # all four
+npm run test:idle  # an unused tab is signed out, a used one is not — expect 4/4 checks passed
+npm run test:accounts  # accounts kept in Harpo, on two sites of its own — expect 67/67 checks passed
+npm run test:all  # all of them but the offline switch
 ```
 
 Environment overrides: `HARPO_BASE_URL`, `HARPO_CONTAINER`, `HARPO_USER`
