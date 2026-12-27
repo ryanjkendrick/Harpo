@@ -25,36 +25,41 @@ public static class BackupCommands
     private static readonly string[] Names = ["restore", "check", "backups", "help", "h", "?"];
 
     /// <summary>
-    /// The command in the arguments, if there is one, without the settings that can be given there too, such as --urls http://+:80 or
-    /// Harpo:SiteId=london. Whatever else is there makes it one that Harpo does not know: a mistyped command must not start a site.
+    /// Takes the command in the arguments, if there is one, apart from the settings that can be given there too, such as --urls http://+:80
+    /// or Harpo:SiteId=london. The configuration must only get those: it takes "/data/x.backup" for the name of a setting, and
+    /// what follows for its value. Whatever is neither makes it a command that Harpo does not know: a mistyped one must not
+    /// start a site, and a mistyped setting must not be passed over.
     /// </summary>
-    public static string[]? In(string[] args)
+    public static (string[]? Command, string[] Settings) Split(string[] args)
     {
-        List<string> words = [], settings = [];
+        List<string> words = [], settings = [], unknown = [];
         for (var i = 0; i < args.Length; i++)
         {
-            var name = args[i].TrimStart('-');
-            if (args[i].Length == 0)
+            var arg = args[i];
+            if (arg.Length == 0)
             {
                 continue;
             }
-            if (words.Count == 0 && args[i].LastIndexOf('/') == 0) // a setting, as on Windows; after a command it is a file
-            {
-                name = args[i][1..];
-            }
-            if (Names.Contains(name) || name == args[i] && !name.Contains('='))
+            var name = words.Count == 0 && arg.LastIndexOf('/') == 0 // a setting, as on Windows; after a command it is a file
+                ? arg[1..] : arg.TrimStart('-');
+            var key = name.Split('=')[0];
+            if (Names.Contains(name) || name == arg && key == name)
             {
                 words.Add(name);
                 continue;
             }
-            settings.Add(name);
-            if (!name.Contains('='))
+            var hasValue = key != name || i + 1 < args.Length;
+            if (!key.Contains(':') || !hasValue || arg.StartsWith('-') && !arg.StartsWith("--")) // the last is passed over by .NET
             {
-                i++; // its value
+                unknown.Add(arg);
+            }
+            settings.Add(arg);
+            if (key == name && hasValue)
+            {
+                settings.Add(args[++i]);
             }
         }
-        // One that is none of Harpo's settings was meant for the command.
-        return words.Count == 0 ? null : [.. words, .. settings.Where(s => !s.Contains(':')).Select(s => "--" + s)];
+        return words.Count == 0 ? (null, args) : ([.. words, .. unknown], [.. settings]);
     }
 
     /// <summary>Returns the exit code: 0 if it worked, 1 if not, and 2 if it was called wrongly.</summary>
@@ -182,6 +187,11 @@ public static class BackupCommands
         if (settings.DatabaseKey is null && !encryption.RemoveEncryption && (encryption.KeyLeftBlank || restored.WasEncrypted))
         {
             output.WriteLine("If it should be, set the key before you start Harpo: it encrypts the file then.");
+        }
+        if (restored.BelongsToRoot)
+        {
+            output.WriteLine($"WARNING: the file belongs to root, as its folder does. If Harpo doesn't run as root, it cannot open it: give both to " +
+                "the user that it runs as first (chown). In Docker that is 1654:1654.");
         }
         if (restored.SetAside.Count > 0)
         {

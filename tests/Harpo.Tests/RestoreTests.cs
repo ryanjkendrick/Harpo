@@ -296,15 +296,6 @@ public sealed class RestoreTests : IDisposable
             Assert.Equal("first,latest", await GroupsAsync(path, "the right key"));
             Assert.DoesNotContain(Directory.GetFiles(there), f => f.Contains("before-restore") || f.EndsWith(".restoring"));
         }
-
-        // One that went on without knowing, such as an older Harpo, is not given the old WAL.
-        var late = Path.Combine(killed[^1], "harpo.db");
-        await File.WriteAllTextAsync(late + ".restoring", "harpo.db.before-restore-x\n1 1\n", Ct);
-        await File.WriteAllTextAsync(late + ".before-restore-x-wal", "old", Ct);
-        BackupRestore.UndoInterrupted(late, NullLogger.Instance);
-        Assert.Equal("first,latest", await GroupsAsync(late, "the right key"));
-        Assert.False(File.Exists(late + ".restoring"));
-        Assert.True(File.Exists(late + ".before-restore-x-wal"));
     }
 
     /// <summary>The files beside the database as a Harpo killed now would leave them, in a folder of their own.</summary>
@@ -313,27 +304,176 @@ public sealed class RestoreTests : IDisposable
         var there = Directory.CreateDirectory(Path.Combine(_dir, "killed at " + step)).FullName;
         foreach (var file in Directory.GetFiles(_dir, "harpo.db*").Where(f => !f.EndsWith(".lock")))
         {
-            var copy = Path.Combine(there, Path.GetFileName(file));
-            File.Copy(file, copy);
-            File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(file));
+            File.WriteAllBytes(Path.Combine(there, Path.GetFileName(file)), File.ReadAllBytes(file));
         }
         return there;
     }
 
+    private const string Aside = ".before-restore-x";
+
+    private string Note(string of) => $"harpo.db{Aside}\n{(of == "none" ? of : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(of))))}\n";
+
+    /// <summary>
+    /// What a restore killed somewhere can have left, and what others did to it since. "=" is a second name of the
+    /// database. Only what is there twice may be gone afterwards, and no WAL may get to another database than its own.
+    /// </summary>
     [Theory]
-    [InlineData("", "the latest")] // SQLite has just deleted it, or emptied it
-    [InlineData("in use", "in use")]
-    public async Task Undoing_does_not_put_an_older_wal_over_one_that_is_there(string there, string after)
+    // database, its WAL, set aside: database, WAL | the same afterwards | what is said
+    [InlineData("old", null, "=", "latest", "old", "latest", null, null, "is as it was")]
+    [InlineData("old", "", "=", "latest", "old", "latest", null, null, "is as it was")] // SQLite has just emptied it
+    [InlineData("old", null, "old", "latest", "old", "latest", null, null, "is as it was")] // no second names here
+    [InlineData("old", "latest", "=", "latest", "old", "latest", null, null, "is as it was")]
+    [InlineData("old", "latest", null, null, "old", "latest", null, null, "is as it was")]
+    [InlineData("old", "newer", "=", "latest", "old", "newer", "old", "latest", "kept as")] // an older Harpo went on, and was killed
+    [InlineData("old", "newer", null, "latest", "old", "newer", "old", "latest", "kept as")]
+    [InlineData("changed", null, "=", "latest", "changed", null, null, "latest", "it may be in")] // it went on, and stopped
+    [InlineData("changed", null, null, "latest", "changed", null, null, "latest", "it may be in")]
+    [InlineData("changed", "newer", "old", "latest", "changed", "newer", "old", "latest", "kept as")]
+    [InlineData("changed", null, null, null, "changed", null, null, null, "nothing to put back")]
+    [InlineData("restored", null, "old", "latest", "restored", null, "old", "latest", "kept as")] // it was done, but for the note
+    [InlineData("restored", null, "old", null, "restored", null, "old", null, "kept as")]
+    public async Task Undoing_keeps_everything_that_is_not_there_twice(
+        string db, string? wal, string? asideDb, string? asideWal, string dbAfter, string? walAfter, string? asideAfter, string? asideWalAfter, string says)
     {
+        string? Read(string suffix) => File.Exists(DbPath + suffix) ? File.ReadAllText(DbPath + suffix) : null;
+        foreach (var (suffix, content) in new[] { ("", db), ("-wal", wal), (Aside, asideDb == "=" ? null : asideDb), (Aside + "-wal", asideWal) })
+        {
+            if (content is not null)
+            {
+                await File.WriteAllTextAsync(DbPath + suffix, content, Ct);
+            }
+        }
+        if (asideDb == "=")
+        {
+            File.CreateHardLink(DbPath + Aside, DbPath);
+        }
+        await File.WriteAllTextAsync(DbPath + Aside + "-wal.part", "half", Ct);
+        await File.WriteAllTextAsync(DbPath + ".restoring", Note("old"), Ct);
+        var log = new ListLogger();
+
+        BackupRestore.UndoInterrupted(DbPath, log);
+        BackupRestore.UndoInterrupted(DbPath, log); // and that was it
+
+        Assert.Equal((dbAfter, walAfter, asideAfter, asideWalAfter), (Read(""), Read("-wal"), Read(Aside), Read(Aside + "-wal")));
+        Assert.DoesNotContain(Files(), f => f.EndsWith(".part") || f.EndsWith(".restoring"));
+        Assert.Contains(says, Assert.Single(log.Lines));
+        // Whoever opens the one must not change the other.
+        await File.AppendAllTextAsync(DbPath, "+", Ct);
+        Assert.Equal(asideAfter, Read(Aside));
+    }
+
+    /// <summary>A kill in the middle of the undoing leaves the note, and the next start goes on.</summary>
+    [Fact]
+    public async Task Undoing_can_be_repeated()
+    {
+        await File.WriteAllTextAsync(DbPath, "old", Ct);
+        await File.WriteAllTextAsync(DbPath + "-wal", "newer", Ct);
+        await File.WriteAllTextAsync(DbPath + Aside + "-wal", "latest", Ct);
+        for (var i = 0; i < 2; i++)
+        {
+            await File.WriteAllTextAsync(DbPath + ".restoring", Note("old"), Ct);
+            BackupRestore.UndoInterrupted(DbPath, NullLogger.Instance);
+            Assert.Equal(["harpo.db", "harpo.db-wal", "harpo.db" + Aside, "harpo.db" + Aside + "-wal"], Files());
+        }
+    }
+
+    /// <summary>On an empty volume there is nothing to go back to, and a note that makes no sense is not followed.</summary>
+    [Theory]
+    [InlineData("none", "where there was no database before")]
+    [InlineData("", "not known")]
+    [InlineData("../elsewhere\nx", "not known")]
+    public async Task Undoing_says_what_it_does_not_know(string note, string says)
+    {
+        await File.WriteAllTextAsync(DbPath, "restored", Ct);
+        await File.WriteAllTextAsync(DbPath + ".restoring", note == "none" ? Note(note) : note, Ct);
+        var log = new ListLogger();
+
+        BackupRestore.UndoInterrupted(DbPath, log);
+
+        Assert.Contains(says, Assert.Single(log.Lines));
+        Assert.Equal(["harpo.db"], Files());
+    }
+
+    /// <summary>A site that never restored anything must start, also where Harpo may use its folder but not list it.</summary>
+    [Fact]
+    public async Task Without_a_note_nothing_is_looked_for()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
         await File.WriteAllTextAsync(DbPath, "a database", Ct);
-        await File.WriteAllTextAsync(DbPath + "-wal", there, Ct);
-        await File.WriteAllTextAsync(DbPath + ".before-restore-x-wal", "the latest", Ct);
-        await File.WriteAllTextAsync(DbPath + ".restoring", $"harpo.db.before-restore-x\n10 {File.GetLastWriteTimeUtc(DbPath).Ticks}\n", Ct);
+        var mode = File.GetUnixFileMode(_dir);
+        File.SetUnixFileMode(_dir, UnixFileMode.UserExecute);
+        try
+        {
+            BackupRestore.UndoInterrupted(DbPath, NullLogger.Instance);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, mode);
+        }
+        BackupRestore.UndoInterrupted(Path.Combine(_dir, "no such folder", "harpo.db"), NullLogger.Instance);
+    }
 
-        BackupRestore.UndoInterrupted(DbPath, NullLogger.Instance);
+    /// <summary>As on a network share, where a step can work and report an error all the same.</summary>
+    [Fact]
+    public async Task If_the_backup_got_there_in_spite_of_an_error_it_says_so_and_keeps_both()
+    {
+        await WriteAsync("before");
+        var backup = await BackUpAsync();
+        await WriteAsync("after");
+        var restore = Restore();
+        restore.Reached = step =>
+        {
+            if (step == "replacing")
+            {
+                File.Move(DbPath + ".recrypt-tmp", DbPath, overwrite: true); // so doing it again fails
+            }
+        };
 
-        Assert.Equal(["harpo.db", "harpo.db-wal"], Files());
-        Assert.Equal(after, await File.ReadAllTextAsync(DbPath + "-wal", Ct));
+        var ex = await Assert.ThrowsAsync<RestoreUnfinishedException>(() => restore.RestoreAsync(backup, Ct));
+
+        Assert.Contains("is another one now", ex.Message);
+        Assert.Equal("before", await GroupsAsync(DbPath));
+        Assert.Equal("after,before", await GroupsAsync(DbPath + ".before-restore-20260101T000000Z"));
+        Assert.DoesNotContain("harpo.db.restoring", Files());
+    }
+
+    /// <summary>SQLite can write some of the WAL into a damaged database before it gives up.</summary>
+    [Fact]
+    public async Task A_damaged_database_that_was_changed_by_opening_it_gets_its_wal_back()
+    {
+        await WriteAsync("before");
+        var backup = await BackUpAsync();
+        SqliteConnection.ClearAllPools();
+        await File.WriteAllBytesAsync(DbPath, [.. (await File.ReadAllBytesAsync(DbPath, Ct))[..16], .. new byte[5000]], Ct);
+        await File.WriteAllTextAsync(DbPath + "-wal", "the latest", Ct);
+        var restore = Restore();
+        restore.Reached = step =>
+        {
+            if (step == "opened")
+            {
+                File.AppendAllText(DbPath, "changed");
+            }
+            if (step == "replacing")
+            {
+                var path = Path.Combine(AsItIs(step), "harpo.db");
+                BackupRestore.UndoInterrupted(path, NullLogger.Instance);
+                Assert.Equal("the latest", File.ReadAllText(path + "-wal"));
+            }
+        };
+
+        Assert.Equal(2, (await restore.RestoreAsync(backup, Ct)).SetAside.Count);
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
     }
 
     /// <summary>As when a failing disk becomes read-only in the middle of it.</summary>
@@ -556,32 +696,52 @@ public sealed class RestoreTests : IDisposable
         Assert.Contains("restore <file>", errors);
     }
 
-    [Fact]
-    public void Settings_as_arguments_still_start_the_site()
+    [Theory]
+    [InlineData("")]
+    [InlineData("--urls http://+:80")]
+    [InlineData("/urls http://+:80")]
+    [InlineData("Harpo:SiteId=london --Harpo:Backup:KeepDays=5")]
+    [InlineData("--Harpo:SiteId backups")] // called that
+    public void Settings_as_arguments_still_start_the_site(string args)
     {
-        Assert.Null(BackupCommands.In([]));
-        Assert.Null(BackupCommands.In([""]));
-        Assert.Null(BackupCommands.In(["--urls", "http://+:80"]));
-        Assert.Null(BackupCommands.In(["/urls", "http://+:80"]));
-        Assert.Null(BackupCommands.In(["Harpo:SiteId=london", "--Harpo:Backup:KeepDays=5"]));
-        Assert.Null(BackupCommands.In(["--Harpo:SiteId", "backups"])); // called that
+        var (command, settings) = BackupCommands.Split(args.Split(' '));
+        Assert.Null(command);
+        Assert.Equal(args.Split(' '), settings);
     }
 
-    /// <summary>With settings around it, or dashes in front, a command is still one, and must not start a site.</summary>
+    /// <summary>
+    /// With settings around it, or dashes in front, a command is still one, and must not start a site. A setting counts wherever it
+    /// is, or else the command is refused: passed over, it could leave a database unencrypted.
+    /// </summary>
     [Theory]
-    [InlineData("restore x", "restore", "x")]
-    [InlineData("restore /x", "restore", "/x")]
-    [InlineData("--restore x", "restore", "x")]
-    [InlineData("--Harpo:Backup:KeepDays=5 restore x", "restore", "x")]
-    [InlineData("--Harpo:SiteId london restore Harpo:Backup:KeepDays=5 x", "restore", "x")]
+    [InlineData("restore x", "restore x")]
+    [InlineData("restore /x", "restore /x")]
+    [InlineData("restore /x --Harpo:SiteId=paris", "restore /x", "paris")]
+    [InlineData("restore /x --Harpo:SiteId paris", "restore /x", "paris")]
+    [InlineData("restore /x Harpo:SiteId=paris", "restore /x", "paris")]
+    [InlineData("restore /x Harpo:SiteId=a/b", "restore /x", "a/b")]
+    [InlineData("restore --Harpo:SiteId paris /data/x", "restore /data/x", "paris")]
+    [InlineData("/Harpo:SiteId paris restore /x", "restore /x", "paris")]
+    [InlineData("--Harpo:SiteId=paris restore x", "restore x", "paris")]
+    [InlineData("--restore x", "restore x")]
+    [InlineData("restore /data/a=b", "restore /data/a=b")]
     [InlineData("--help", "help")]
     [InlineData("-h", "h")]
-    [InlineData("resotre x", "resotre", "x")]
-    [InlineData("restore x --dry-run", "restore", "x", "--dry-run")] // which Harpo does not have
-    [InlineData("--dry-run restore x", "x", "--dry-run")]
+    [InlineData("resotre x", "resotre x")]
     [InlineData("/data/backups/x.backup", "/data/backups/x.backup")]
-    public void A_command_is_found_among_the_arguments(string args, params string[] command) =>
-        Assert.Equal(command, BackupCommands.In(args.Split(' ')));
+    // What nobody would notice otherwise
+    [InlineData("restore x --dry-run", "restore x --dry-run")]
+    [InlineData("--dry-run restore x", "x --dry-run")]
+    [InlineData("restore /x /Harpo:SiteId paris", "restore /x /Harpo:SiteId paris")]
+    [InlineData("restore /x --Harpo:SiteId", "restore /x --Harpo:SiteId")]
+    [InlineData("restore /x -Harpo:SiteId paris", "restore /x -Harpo:SiteId", null)]
+    [InlineData("restore /x HarpoSiteId=paris", "restore /x HarpoSiteId=paris")]
+    public void A_command_is_found_among_the_arguments(string args, string command, string? siteId = null)
+    {
+        var (words, settings) = BackupCommands.Split(args.Split(' '));
+        Assert.Equal(command.Split(' '), words);
+        Assert.Equal(siteId, new ConfigurationBuilder().AddCommandLine(settings).Build()["Harpo:SiteId"]);
+    }
 
     /// <summary>A backup from before an upgrade goes back in the format it has, so that the version before can go on with it.</summary>
     [Fact]

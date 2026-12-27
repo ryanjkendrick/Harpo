@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using Harpo.Data;
 using Harpo.Security;
 using Microsoft.Data.Sqlite;
@@ -16,9 +17,10 @@ public sealed record CheckedBackup(
 
 /// <param name="SetAside">Where the database from before is now, with the files that belong to it; empty if there was none.</param>
 /// <param name="WasEncrypted">Whether the database from before was encrypted, as far as can be told: a damaged one looks the same.</param>
-public sealed record Restored(CheckedBackup Backup, IReadOnlyList<string> SetAside, bool WasEncrypted);
+/// <param name="BelongsToRoot">Whether root restored it, and there was nobody else to give it to.</param>
+public sealed record Restored(CheckedBackup Backup, IReadOnlyList<string> SetAside, bool WasEncrypted, bool BelongsToRoot);
 
-/// <summary>A restore failed, and undoing it did too. The next start or restore does that.</summary>
+/// <summary>A restore failed, and the database is not simply as it was before. The message says how it is.</summary>
 public sealed class RestoreUnfinishedException(string message, Exception inner) : Exception(message, inner);
 
 /// <summary>
@@ -31,7 +33,7 @@ public sealed class RestoreUnfinishedException(string message, Exception inner) 
 /// </summary>
 public sealed class BackupRestore(BackupSettings settings, CryptoService crypto, string siteId, TimeProvider time, ILogger logger)
 {
-    private static readonly string[] Companions = ["-wal", "-shm", "-journal"];
+    private static readonly string[] Companions = ["-wal", "-journal"];
     private const string AsideSuffix = ".before-restore-";
 
     private string DatabasePath => settings.DatabasePath;
@@ -196,7 +198,7 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
             var wasEncrypted = new FileInfo(DatabasePath) is { Exists: true, Length: > 0 } && !await DbEncryption.IsPlaintextAsync(DatabasePath);
             var aside = NameForOld();
             await SwapAsync(aside);
-            return new Restored(backup, Companions.Prepend("").Select(c => aside + c).Where(File.Exists).ToList(), wasEncrypted);
+            return new Restored(backup, SetAside(aside), wasEncrypted, OwnerForNew(DatabasePath) is { } owner && IsRoot(owner));
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
@@ -220,17 +222,21 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         }
         catch (Exception ex)
         {
+            (bool AsBefore, string Now) undone;
             try
             {
-                PutBack(DatabasePath, aside);
-                File.Delete(NoteOf(DatabasePath));
+                undone = Undo(DatabasePath);
             }
-            catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+            catch (Exception again) when (again is IOException or UnauthorizedAccessException or BackupException)
             {
                 throw new RestoreUnfinishedException(
                     $"The backup could not be put in place of the database at '{DatabasePath}' ({ex.Message}), and the files there could not " +
                     $"be put back as they were ({again.Message}). Nothing is lost: some of the latest changes may be in files called '{aside}…' " +
                     "for now. Make sure that this folder can be written to. Then start Harpo or restore again, and either of them puts the files back first.", ex);
+            }
+            if (!undone.AsBefore)
+            {
+                throw new RestoreUnfinishedException($"Restoring the backup failed ({ex.Message}). {undone.Now}", ex);
             }
             throw;
         }
@@ -240,7 +246,7 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // It is done. The next start sees that the note is about another file, and removes it.
+            // It is done. The next start sees that this is another database than in the note, and removes that.
         }
     }
 
@@ -275,7 +281,7 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
     /// </summary>
     private async Task CopyAsync(CheckedBackup backup, CancellationToken ct)
     {
-        CreatePrivate(TempPath);
+        CreatePrivate(TempPath, DatabasePath);
         // The main database is an empty one in memory, or a copy without a key would get the backup's: see AttachExclusiveAsync.
         await using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = "file::memory:", Pooling = false }.ToString());
         await source.OpenAsync(ct);
@@ -367,6 +373,7 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
             Reached?.Invoke("set aside");
         }
         // SQLite would apply what is in these to the new database.
+        File.Delete(DatabasePath + "-shm"); // only an index of the WAL, which SQLite makes again
         foreach (var companion in Companions.Where(c => File.Exists(DatabasePath + c)))
         {
             if (File.Exists(aside + companion)) // the WAL, by FoldAsync
@@ -395,19 +402,21 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         }
     }
 
-    private void Copy(string file, string name)
+    private void Copy(string file, string name) => Copy(file, name, DatabasePath);
+
+    private static void Copy(string file, string name, string databasePath)
     {
         var part = name + BackupFile.PartSuffix; // stopped halfway, it must not look like a database
         try
         {
-            CreatePrivate(part);
+            CreatePrivate(part, databasePath);
             using (var from = File.OpenRead(file))
             using (var to = new FileStream(part, FileMode.Open, FileAccess.Write))
             {
                 from.CopyTo(to);
                 to.Flush(flushToDisk: true);
             }
-            File.Move(part, name);
+            File.Move(part, name, overwrite: true);
         }
         catch
         {
@@ -420,21 +429,32 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
 
     // While the current database is set aside, its latest changes may be in a WAL that has another name already. Harpo
     // could be killed right then, so a note beside the database says so until this is over: which name, and
-    // what the database looked like, to tell whether it is still that one.
+    // the hash of the database, to tell whether it is still that one.
 
     private static string NoteOf(string databasePath) => databasePath + ".restoring";
 
     private void WriteNote(string aside)
     {
         var note = NoteOf(DatabasePath);
-        File.WriteAllText(note + BackupFile.PartSuffix, $"{Path.GetFileName(aside)}\n{LookOf(DatabasePath)}\n");
+        File.WriteAllText(note + BackupFile.PartSuffix, $"{Path.GetFileName(aside)}\n{HashOf(DatabasePath)}\n");
         DbEncryption.SyncToDisk(note + BackupFile.PartSuffix);
-        GiveToHarpo(note + BackupFile.PartSuffix);
+        GiveToHarpo(note + BackupFile.PartSuffix, DatabasePath);
         File.Move(note + BackupFile.PartSuffix, note, overwrite: true);
     }
 
-    private static string LookOf(string file) =>
-        new FileInfo(file) is { Exists: true } info ? $"{info.Length} {info.LastWriteTimeUtc.Ticks}" : "none";
+    private const string NoFile = "none";
+
+    private static string HashOf(string file)
+    {
+        if (!File.Exists(file))
+        {
+            return NoFile;
+        }
+        using var content = File.OpenRead(file);
+        return Convert.ToHexString(SHA256.HashData(content));
+    }
+
+    private static List<string> SetAside(string aside) => Companions.Prepend("").Select(c => aside + c).Where(File.Exists).ToList();
 
     /// <summary>
     /// Undoes a restore that was stopped halfway, so that the database goes on as if there had been none. Called with the
@@ -443,65 +463,92 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
     /// </summary>
     public static void UndoInterrupted(string databasePath, ILogger logger)
     {
-        if (databasePath is "" or ":memory:" || Path.GetDirectoryName(Path.GetFullPath(databasePath)) is not { } folder || !Directory.Exists(folder))
+        if (databasePath is "" or ":memory:")
         {
             return;
         }
-        var note = NoteOf(databasePath);
         try
         {
-            foreach (var part in Directory.GetFiles(folder, Path.GetFileName(databasePath) + AsideSuffix + "*" + BackupFile.PartSuffix)
-                .Append(note + BackupFile.PartSuffix))
-            {
-                File.Delete(part);
-            }
-            if (!File.Exists(note))
-            {
-                return;
-            }
-            var lines = File.ReadAllLines(note);
-            var aside = Path.Combine(folder, lines is [var name, ..] ? name : "?");
-            if (lines is [_, var look, ..] && look == LookOf(databasePath))
-            {
-                PutBack(databasePath, aside);
-                logger.LogWarning("A restore was stopped before it was done. The database is as it was before it.");
-            }
-            else if (File.Exists(databasePath + DbEncryption.TempSuffix))
-            {
-                // Somebody went on with it, such as a Harpo from before this note. What it wrote must not be mixed with an older WAL.
-                logger.LogWarning(
-                    "A restore was stopped before it was done, and the database was changed since. If something is missing in it, look at '{Aside}*'.", aside);
-            }
-            File.Delete(note);
+            File.Delete(NoteOf(databasePath) + BackupFile.PartSuffix); // stopped before anything else was done
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // In nobody's way, and there is hardly ever one.
+        }
+        if (!File.Exists(NoteOf(databasePath)))
+        {
+            return;
+        }
+        try
+        {
+            logger.LogWarning("A restore was stopped halfway. {Now}", Undo(databasePath).Now);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BackupException)
+        {
             throw new InvalidOperationException(
-                $"A restore was stopped before it was done, and Harpo could not put the files at '{databasePath}' back as they were " +
-                $"({ex.Message}). Nothing is lost. Make sure that Harpo can write to that folder, and start it again.", ex);
+                $"A restore was stopped halfway, and Harpo could not put the files at '{databasePath}' back as they were " +
+                $"({ex.Message}). Nothing is lost. Make sure that Harpo can write to that folder, and that the disk is not full, and start it again.", ex);
         }
     }
 
-    /// <summary>The database itself was never touched. What belongs beside it goes back, if it is not there.</summary>
-    private static void PutBack(string databasePath, string aside)
+    /// <summary>
+    /// Goes by the note, and removes it. The database under the usual name can still be the one from before, or the
+    /// restored one, or one that somebody went on with, such as a Harpo from before this note. Nothing goes over what is
+    /// there, and nothing is deleted but second copies: whatever is not certain is kept, and said.
+    /// </summary>
+    private static (bool AsBefore, string Now) Undo(string databasePath)
     {
-        foreach (var companion in Companions.Where(c => File.Exists(aside + c)))
+        var note = NoteOf(databasePath);
+        if (File.ReadAllLines(note) is not [var name, var hash, ..] || name.Length == 0 || Path.GetFileName(name) != name)
         {
-            if (new FileInfo(databasePath + companion) is { Exists: true, Length: > 0 })
-            {
-                File.Delete(aside + companion);
-            }
-            else
+            File.Delete(note);
+            return (false, $"What it had done is not known. If something is missing, look for files called '{databasePath}{AsideSuffix}…'.");
+        }
+        var aside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(databasePath))!, name);
+        foreach (var companion in Companions.Prepend(""))
+        {
+            File.Delete(aside + companion + BackupFile.PartSuffix);
+        }
+        foreach (var companion in Companions.Where(c => File.Exists(aside + c) && HashOf(databasePath + c) == HashOf(aside + c)))
+        {
+            File.Delete(aside + companion);
+        }
+
+        var there = HashOf(databasePath);
+        if (there == hash)
+        {
+            foreach (var companion in Companions.Where(c => File.Exists(aside + c) && new FileInfo(databasePath + c) is not { Exists: true, Length: > 0 }))
             {
                 File.Move(aside + companion, databasePath + companion, overwrite: true);
             }
+            if (Companions.Any(c => File.Exists(aside + c)))
+            {
+                // Two WALs for this database. Each gets its own copy, as the first to be opened changes it.
+                Copy(databasePath, aside, databasePath);
+            }
         }
-        File.Delete(aside);
+        // Often it is the same file under two names, and must not stay so: whoever opened the one would change the other.
+        if (File.Exists(aside) && HashOf(aside) == there && (there != hash || !Companions.Any(c => File.Exists(aside + c))))
+        {
+            File.Delete(aside);
+        }
+
+        var kept = SetAside(aside);
+        var files = string.Join(" and ", kept.Select(f => $"'{f}'"));
+        var result = kept.Count == 0
+            ? hash == NoFile && there != NoFile
+                ? (false, $"The backup is in place at '{databasePath}', where there was no database before.")
+                : (true, there == hash ? "The database is as it was before it." : "There was nothing to put back.")
+            : File.Exists(aside)
+                ? (false, $"The database at '{databasePath}' is another one now, or was changed since. The one from before the restore is kept as {files}.")
+                : (false, $"The database at '{databasePath}' was changed since. If something is missing in it, it may be in {files}.");
+        File.Delete(note);
+        return result;
     }
 
     // ---- files ----
 
-    private void CreatePrivate(string path)
+    private static void CreatePrivate(string path, string databasePath)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
@@ -511,35 +558,59 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         using (new FileStream(path, options))
         {
         }
-        GiveToHarpo(path);
+        GiveToHarpo(path, databasePath);
     }
 
     /// <summary>
     /// Somebody may run this as root, for instance because only root can read the backup. Harpo itself doesn't run as
     /// root, and could not open what root leaves behind.
     /// </summary>
-    private void GiveToHarpo(string path)
+    private static void GiveToHarpo(string path, string databasePath)
+    {
+        if (OwnerForNew(databasePath) is { } owner && !IsRoot(owner))
+        {
+            Run("chown", owner, path);
+        }
+    }
+
+    /// <summary>
+    /// Whom to give new files to, as "user:group"; null if not running as root. That is who has the database, or else the
+    /// folder: a database that root has got there by a copy, and Harpo could not write to it either.
+    /// </summary>
+    private static string? OwnerForNew(string databasePath)
     {
         if (!OperatingSystem.IsLinux() || !Environment.IsPrivilegedProcess)
         {
-            return;
+            return null;
         }
-        var like = File.Exists(DatabasePath) ? DatabasePath : settings.DatabaseFolder;
+        if (File.Exists(databasePath) && Run("stat", "-c", "%u:%g", databasePath) is var owner && !IsRoot(owner))
+        {
+            return owner;
+        }
+        return Run("stat", "-c", "%u:%g", Path.GetDirectoryName(Path.GetFullPath(databasePath))!);
+    }
+
+    private static bool IsRoot(string owner) => owner.StartsWith("0:", StringComparison.Ordinal);
+
+    private static string Run(string program, params string[] args)
+    {
         string error;
         try
         {
-            using var chown = Process.Start(new ProcessStartInfo("chown", ["--reference=" + like, path]) { RedirectStandardError = true })!;
-            error = chown.StandardError.ReadToEnd().Trim();
-            chown.WaitForExit();
-            if (chown.ExitCode == 0)
+            using var process = Process.Start(new ProcessStartInfo(program, args) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            var errors = process.StandardError.ReadToEndAsync();
+            var output = process.StandardOutput.ReadToEnd().Trim();
+            error = errors.GetAwaiter().GetResult().Trim();
+            process.WaitForExit();
+            if (process.ExitCode == 0)
             {
-                return;
+                return output;
             }
         }
         catch (System.ComponentModel.Win32Exception ex)
         {
             error = ex.Message;
         }
-        throw new BackupException($"'{path}' could not be given the owner of '{like}' ({error}). Restore as the user that Harpo runs as, not as root.");
+        throw new BackupException($"The database could not be given to the user that Harpo runs as ({program}: {error}). Restore as that user, not as root.");
     }
 }

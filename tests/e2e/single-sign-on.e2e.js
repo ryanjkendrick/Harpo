@@ -90,10 +90,27 @@ const person = async (username) => (await admin("GET", `/users?exact=true&userna
 
 const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
 const at = (page) => new URL(page.url()).pathname;
-const open = (page, address) => page.goto(address, { waitUntil: "networkidle2" });
+// Replacing a container changes the computer's network for a moment. Chrome then drops what it is just loading, and the page
+// gets the offline vault, as it should. So nobody loads anything meanwhile.
+let loading = 0, quiet = Promise.resolve();
+async function load(what) {
+    await quiet;
+    loading++;
+    try { return await what(); } finally { loading--; }
+}
+async function whileNobodyLoads(change) {
+    let done;
+    quiet = new Promise((resolve) => { done = resolve; });
+    try {
+        do { await sleep(50); } while (loading);
+        change();
+        await sleep(1500);
+    } finally { done(); }
+}
+const open = (page, address) => load(() => page.goto(address, { waitUntil: "networkidle2" }));
 // Synthetic clicks only: see "Things headless Chrome does differently".
-const follow = (page, selector) => Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)])
+const follow = (page, selector) => load(() => Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)]))
     .catch(async (e) => { throw new Error(`${selector}: ${e.message} at ${page.url()} ${await text(page).catch(() => "")}`.slice(0, 600)); });
 const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png"), fullPage: true });
 // For the user manual: one section, as wide as on a desktop.
@@ -118,10 +135,10 @@ async function submit(page, form, fields) {
     for (const [name, value] of Object.entries(fields)) {
         await setValue(page, `input[name="${name}"]`, value);
     }
-    await Promise.all([
+    await load(() => Promise.all([
         page.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
         page.evaluate((sel) => document.querySelector(sel).requestSubmit(), form),
-    ]);
+    ]));
     await sleep(300);
 }
 
@@ -260,7 +277,7 @@ async function store(page, name) {
 
             compose("exec", "-T", "samba", "samba-tool", "user", "disable", "grace");
             adPasswords = "false";
-            compose("up", "-d", "--no-deps", "office");
+            await whileNobodyLoads(() => compose("up", "-d", "--no-deps", "office"));
             await until("the office", async () => (await request(`${OFFICE}/login`)).status === 200, 60000);
             await open(form, `${OFFICE}/login`);
             check("with password sign-in off there is only the button", !!(await form.$(".provider-sign-in")) && !(await form.$("input[type=password]")), await text(form));

@@ -20,14 +20,15 @@ using Microsoft.EntityFrameworkCore;
 // initialized explicitly before any database use.
 SQLitePCL.Batteries_V2.Init();
 
-var builder = WebApplication.CreateBuilder(args);
+var (command, settingArguments) = BackupCommands.Split(args);
+var builder = WebApplication.CreateBuilder(settingArguments);
 
 // Any config value may be supplied via a file (Docker/K8s secrets):
 // <Key>__File=/run/secrets/... — see FileConfigurationSecrets.
 FileConfigurationSecrets.ApplyFileIndirection(builder.Configuration);
 
 // "restore", "check" and "backups" do their work and end, instead of starting the site.
-if (BackupCommands.In(args) is { } command)
+if (command is not null)
 {
     return await BackupCommands.RunAsync(command, builder.Configuration, Console.Out, Console.Error);
 }

@@ -86,14 +86,17 @@ keyed() {
   docker run --rm -v "$RUN-keyed:/from:ro" -v "$RUN-copy:/to" alpine:3.22 sh -c 'cp /from/backups/*.backup /to/a.backup; chmod 444 /to/a.backup'
   docker volume create "$RUN-new" >/dev/null
   NEW=(-e Harpo__MasterKey=changed-since -e Harpo__PreviousMasterKeys__0=restore-test-key -e Harpo__DatabaseKey=second)
-  command moved new "${NEW[@]}" -v "$RUN-copy:/copy:ro" -- restore /copy/a.backup; echo $? >"$OUT/moved.code"
+  # The database key comes after the file this time, where .NET would take it for the value of a setting called "copy/a.backup".
+  command moved new "${NEW[@]:0:4}" -v "$RUN-copy:/copy:ro" -- restore /copy/a.backup --Harpo:DatabaseKey=second; echo $? >"$OUT/moved.code"
   site new new "${NEW[@]}"
-  # As root, because only root can read the backup, in place of a database and on an empty volume.
+  # As root, because only root can read the backup, in place of a database, on an empty volume, and in place
+  # of a database that root has copied there.
   docker run --rm -v "$RUN-copy:/copy" alpine:3.22 sh -c 'cp /copy/a.backup /copy/root.backup; chmod 400 /copy/root.backup'
-  docker volume create "$RUN-empty" >/dev/null; docker stop -t 10 "$RUN-new" >/dev/null
-  for v in new empty; do
+  docker volume create "$RUN-empty" >/dev/null; docker volume create "$RUN-copied" >/dev/null; docker stop -t 10 "$RUN-new" >/dev/null
+  for v in new empty copied; do
+    [ $v = copied ] && docker run --rm -v "$RUN-new:/from:ro" -v "$RUN-copied:/data" alpine:3.22 sh -c 'cp /from/harpo.db /data/; chown 0:0 /data/harpo.db; chmod 600 /data/harpo.db; chown 1654:1654 /data'
     command "root-$v" "$v" -u 0 "${NEW[@]}" -v "$RUN-copy:/copy:ro" -- restore /copy/root.backup; echo $? >"$OUT/root-$v.code"
-    docker run --rm -v "$RUN-$v:/data" alpine:3.22 sh -c 'stat -c "%u %n" /data/harpo.db*' >"$OUT/root-$v.files"
+    docker run --rm -v "$RUN-$v:/data" alpine:3.22 sh -c 'stat -c "%u %n" /data/harpo.db* | grep -v before-restore' >"$OUT/root-$v.files"
     site "root-$v" "$v" "${NEW[@]}"
   done
 }
@@ -146,12 +149,13 @@ check "restore works from where it may only read" code moved 0
 check "it says to keep the previous key for now" says moved "previous master key"
 check "it says that there was no database" says moved "There was no database at"
 check "the site starts" grep -q "Now listening" <(docker logs "$RUN-new" 2>&1)
+check "it encrypts with a database key given after the file" says moved "The file is encrypted"
 check "with its new database key" bash -c 'docker logs "$1" 2>&1 | grep -q "database file is encrypted"' _ "$RUN-new"
 check "with everything under the new master key" bash -c 'docker logs "$1" 2>&1 | grep -q "re-encrypted 1 password"' _ "$RUN-new"
 check "without errors" quiet new
 
 echo "As root"
-for v in new empty; do
+for v in new empty copied; do
   check "restore works ($v volume)" code "root-$v" 0
   check "nothing is left that Harpo may not write ($v volume)" bash -c '! grep "harpo.db" "$1" | grep -v "\.lock$" | grep -qv "^1654 "' _ "$OUT/root-$v.files"
   check "the site starts ($v volume)" running "root-$v"

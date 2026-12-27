@@ -155,9 +155,13 @@ The command:
    database is encrypted now.
 
 If anything fails, the current database stays where it was. If Harpo is killed in the middle, the next
-start or restore puts the files back as they were. Two more commands, `backups` and
+start or restore puts the files back as they were. If the database was used in between, it goes over
+nothing: it keeps both, and says where they are. Two more commands, `backups` and
 `check <file>`, list the backups and check one without changing anything. For a backup in the backup
 folder, its name is enough.
+
+Settings can be given as arguments too, before or after the file, such as `--Harpo:DatabaseKey=…`. An
+option that Harpo does not know is refused, not ignored.
 
 The backup may be somewhere that Harpo can only read, and on another server than the one it was made
 on. If only root can read it, the command can run as root (`docker compose run --rm -u 0 …`): the
