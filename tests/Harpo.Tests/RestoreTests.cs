@@ -319,17 +319,17 @@ public sealed class RestoreTests : IDisposable
     /// </summary>
     [Theory]
     // database, its WAL, set aside: database, WAL | the same afterwards | what is said
-    [InlineData("old", null, "=", "latest", "old", "latest", null, null, "is as it was")]
-    [InlineData("old", "", "=", "latest", "old", "latest", null, null, "is as it was")] // SQLite has just emptied it
-    [InlineData("old", null, "old", "latest", "old", "latest", null, null, "is as it was")] // no second names here
-    [InlineData("old", "latest", "=", "latest", "old", "latest", null, null, "is as it was")]
-    [InlineData("old", "latest", null, null, "old", "latest", null, null, "is as it was")]
+    [InlineData("old", null, "=", "latest", "old", "latest", null, null, "was undone")]
+    [InlineData("old", "", "=", "latest", "old", "latest", null, null, "was undone")] // SQLite has just emptied it
+    [InlineData("old", null, "old", "latest", "old", "latest", null, null, "was undone")] // no second names here
+    [InlineData("old", "latest", "=", "latest", "old", "latest", null, null, "was undone")]
+    [InlineData("old", "latest", null, null, "old", "latest", null, null, "was undone")]
     [InlineData("old", "newer", "=", "latest", "old", "newer", "old", "latest", "kept as")] // an older Harpo went on, and was killed
     [InlineData("old", "newer", null, "latest", "old", "newer", "old", "latest", "kept as")]
     [InlineData("changed", null, "=", "latest", "changed", null, null, "latest", "it may be in")] // it went on, and stopped
     [InlineData("changed", null, null, "latest", "changed", null, null, "latest", "it may be in")]
     [InlineData("changed", "newer", "old", "latest", "changed", "newer", "old", "latest", "kept as")]
-    [InlineData("changed", null, null, null, "changed", null, null, null, "nothing to put back")]
+    [InlineData("changed", null, null, null, "changed", null, null, null, "was undone")]
     [InlineData("restored", null, "old", "latest", "restored", null, "old", "latest", "kept as")] // it was done, but for the note
     [InlineData("restored", null, "old", null, "restored", null, "old", null, "kept as")]
     public async Task Undoing_keeps_everything_that_is_not_there_twice(
@@ -438,6 +438,45 @@ public sealed class RestoreTests : IDisposable
         Assert.Equal("before", await GroupsAsync(DbPath));
         Assert.Equal("after,before", await GroupsAsync(DbPath + ".before-restore-20260101T000000Z"));
         Assert.DoesNotContain("harpo.db.restoring", Files());
+    }
+
+    private sealed class FailingStream(byte[] content) : MemoryStream(content)
+    {
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Position > 0 ? throw new IOException("Input/output error") : base.Read(buffer, offset, Math.Min(100, count));
+        public override void CopyTo(Stream destination, int bufferSize) => throw new IOException("Input/output error");
+    }
+
+    /// <summary>A failing disk is a reason to restore. What cannot be read is set aside too, and nothing is taken for a second copy.</summary>
+    [Theory]
+    [InlineData("harpo.db")]
+    [InlineData("harpo.db-wal")]
+    public async Task A_database_that_cannot_be_read_whole_is_replaced_too(string unreadable)
+    {
+        await WriteAsync("before");
+        var backup = await BackUpAsync();
+        SqliteConnection.ClearAllPools();
+        byte[] damaged = [.. (await File.ReadAllBytesAsync(DbPath, Ct))[..16], .. new byte[5000]];
+        await File.WriteAllBytesAsync(DbPath, damaged, Ct);
+        await File.WriteAllTextAsync(DbPath + "-wal", "the latest", Ct);
+        var restore = Restore();
+        restore.Open = file => Path.GetFileName(file) == unreadable ? new FailingStream(File.ReadAllBytes(file)) : File.OpenRead(file);
+        string? killed = null;
+        restore.Reached = step => killed = step == "replacing" ? AsItIs(step) : null;
+
+        var restored = await restore.RestoreAsync(backup, Ct);
+
+        Assert.Equal("before", await GroupsAsync(DbPath));
+        Assert.Equal(damaged, await File.ReadAllBytesAsync(restored.SetAside[0], Ct));
+        Assert.Equal("the latest", await File.ReadAllTextAsync(restored.SetAside[1], Ct));
+
+        // Killed just before the last step, it can still be told where everything is.
+        var log = new ListLogger();
+        BackupRestore.UndoInterrupted(Path.Combine(killed!, "harpo.db"), log);
+        var wal = Directory.GetFiles(killed!, "*-wal").Single();
+        Assert.Equal("the latest", await File.ReadAllTextAsync(wal, Ct));
+        Assert.Equal(unreadable == "harpo.db", wal.Contains("before-restore"));
+        Assert.Contains(unreadable == "harpo.db" ? wal + "'. Restore the backup again" : "was undone", Assert.Single(log.Lines));
     }
 
     /// <summary>SQLite can write some of the WAL into a damaged database before it gives up.</summary>

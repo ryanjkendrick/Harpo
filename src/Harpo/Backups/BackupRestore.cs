@@ -45,6 +45,9 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
     /// <summary>For tests: gives a file a second name.</summary>
     internal Action<string, string> Link { get; set; } = (file, name) => File.CreateHardLink(name, file);
 
+    /// <summary>For tests: reads the current database and what is beside it, which a failing disk may not allow.</summary>
+    internal Func<string, Stream> Open { get; set; } = File.OpenRead;
+
     /// <summary>For tests: how long to wait for a Harpo that is just stopping.</summary>
     internal int WaitSeconds { get; set; } = 10;
 
@@ -322,6 +325,12 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         string wal = DatabasePath + "-wal", kept = aside + "-wal";
         if (File.Exists(wal))
         {
+            if (Hash(wal) == Unreadable)
+            {
+                // SQLite could delete it all the same, so it does not get to open the database. Both are set aside as they are.
+                logger.LogWarning("'{Wal}', with the latest changes to the current database, cannot be read. Both are set aside as they are.", wal);
+                return;
+            }
             Copy(wal, kept);
         }
         if (new FileInfo(DatabasePath).Length == 0)
@@ -402,15 +411,15 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         }
     }
 
-    private void Copy(string file, string name) => Copy(file, name, DatabasePath);
+    private void Copy(string file, string name) => Copy(Open, file, name, DatabasePath);
 
-    private static void Copy(string file, string name, string databasePath)
+    private static void Copy(Func<string, Stream> open, string file, string name, string databasePath)
     {
         var part = name + BackupFile.PartSuffix; // stopped halfway, it must not look like a database
         try
         {
             CreatePrivate(part, databasePath);
-            using (var from = File.OpenRead(file))
+            using (var from = open(file))
             using (var to = new FileStream(part, FileMode.Open, FileAccess.Write))
             {
                 from.CopyTo(to);
@@ -436,23 +445,41 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
     private void WriteNote(string aside)
     {
         var note = NoteOf(DatabasePath);
-        File.WriteAllText(note + BackupFile.PartSuffix, $"{Path.GetFileName(aside)}\n{HashOf(DatabasePath)}\n");
+        File.WriteAllText(note + BackupFile.PartSuffix, $"{Path.GetFileName(aside)}\n{Hash(DatabasePath)}\n");
         DbEncryption.SyncToDisk(note + BackupFile.PartSuffix);
         GiveToHarpo(note + BackupFile.PartSuffix, DatabasePath);
         File.Move(note + BackupFile.PartSuffix, note, overwrite: true);
     }
 
     private const string NoFile = "none";
+    private const string Unreadable = "unreadable";
 
-    private static string HashOf(string file)
+    /// <summary>A failing disk may be why somebody is restoring, and must not keep them from it.</summary>
+    private string Hash(string file)
+    {
+        try
+        {
+            return HashOf(file, Open);
+        }
+        catch (IOException)
+        {
+            return Unreadable;
+        }
+    }
+
+    private static string HashOf(string file, Func<string, Stream>? open = null)
     {
         if (!File.Exists(file))
         {
             return NoFile;
         }
-        using var content = File.OpenRead(file);
+        using var content = (open ?? File.OpenRead)(file);
         return Convert.ToHexString(SHA256.HashData(content));
     }
+
+    private const string Undone = "It was undone.";
+
+    private static string Names(IEnumerable<string> files) => string.Join(" and ", files.Select(f => $"'{f}'"));
 
     private static List<string> SetAside(string aside) => Companions.Prepend("").Select(c => aside + c).Where(File.Exists).ToList();
 
@@ -509,7 +536,15 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         {
             File.Delete(aside + companion + BackupFile.PartSuffix);
         }
-        foreach (var companion in Companions.Where(c => File.Exists(aside + c) && HashOf(databasePath + c) == HashOf(aside + c)))
+        if (hash == Unreadable)
+        {
+            // It cannot be told which database is there, so everything stays where it is.
+            var all = SetAside(aside);
+            File.Delete(note);
+            return all.Count == 0 ? (true, Undone)
+                : (false, $"The database from before could not be read whole. What there was of it is kept as {Names(all)}. Restore the backup again.");
+        }
+        foreach (var companion in Companions.Where(c => File.Exists(aside + c) && File.Exists(databasePath + c) && HashOf(databasePath + c) == HashOf(aside + c)))
         {
             File.Delete(aside + companion);
         }
@@ -524,7 +559,7 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
             if (Companions.Any(c => File.Exists(aside + c)))
             {
                 // Two WALs for this database. Each gets its own copy, as the first to be opened changes it.
-                Copy(databasePath, aside, databasePath);
+                Copy(File.OpenRead, databasePath, aside, databasePath);
             }
         }
         // Often it is the same file under two names, and must not stay so: whoever opened the one would change the other.
@@ -534,14 +569,15 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
         }
 
         var kept = SetAside(aside);
-        var files = string.Join(" and ", kept.Select(f => $"'{f}'"));
+        var files = Names(kept);
         var result = kept.Count == 0
             ? hash == NoFile && there != NoFile
                 ? (false, $"The backup is in place at '{databasePath}', where there was no database before.")
-                : (true, there == hash ? "The database is as it was before it." : "There was nothing to put back.")
+                : (true, Undone)
             : File.Exists(aside)
                 ? (false, $"The database at '{databasePath}' is another one now, or was changed since. The one from before the restore is kept as {files}.")
-                : (false, $"The database at '{databasePath}' was changed since. If something is missing in it, it may be in {files}.");
+                : (false, $"The database at '{databasePath}' was changed since. If something is missing in it, it may be in {files}, " +
+                    "which no longer fits this database: do not put it beside it.");
         File.Delete(note);
         return result;
     }
