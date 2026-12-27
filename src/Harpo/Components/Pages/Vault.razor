@@ -506,6 +506,7 @@
                     from every site and can never be restored.
                 </p>
             }
+            <PurgeBackupsNote What="@(purge.Count == 1 ? "it" : "them")" />
             <p class="alert alert-warning purge-warning">This cannot be undone.</p>
             @if (_purgeError is not null)
             {

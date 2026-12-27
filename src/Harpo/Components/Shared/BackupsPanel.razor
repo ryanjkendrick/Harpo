@@ -1,0 +1,245 @@
+@* The Backups section of the Administration page: how they are doing, which there are, and a button for one now. *@
+@inject BackupAdministration Backups
+@inject TimeProvider Time
+
+<section class="panel" id="backups">
+    <h2>Backups</h2>
+    @if (!Backups.Settings.Enabled)
+    {
+        <p class="muted backups-off">
+            Harpo makes no backups of this site: they are turned off. To turn them on, remove
+            <span class="mono">Harpo__Backup__Enabled</span> from its settings, and run <span class="mono">docker compose up -d</span>.
+            Any backups made before are still in <span class="mono">@Backups.Settings.Folder</span>: Harpo no longer deletes them.
+        </p>
+    }
+    else
+    {
+        <p class="muted">
+            Harpo makes a backup of everything on this site @Schedule, and before an upgrade that changes the database. Each one is checked after it is made.
+            Only the master key opens them: keep it in a safe place that isn't this server.
+        </p>
+        <div class="stat-row">
+            <div class="stat">
+                <span class="stat-value backups-last">@(Status.LastUtc is { } last ? At(last) : _files is null && _folderProblem is null ? "…" : "None yet")</span>
+                <span class="stat-label">last backup@(Status.LastUtc is null ? "" : " · UTC")</span>
+            </div>
+            <div class="stat">
+                @if (Status.Failure is { NextTryUtc: null })
+                {
+                    <span class="stat-value">Within the hour</span>
+                    <span class="stat-label">next try</span>
+                }
+                else
+                {
+                    <span class="stat-value">@At(Next)</span>
+                    <span class="stat-label">@(Status.Failure is null ? "next" : "next try") · UTC</span>
+                }
+            </div>
+            @if (_files is not null)
+            {
+                <div class="stat">
+                    <span class="stat-value backups-count">@_files.Count</span>
+                    <span class="stat-label">kept · @Megabytes(_files.Sum(f => f.Bytes)) MB</span>
+                </div>
+            }
+        </div>
+
+        @if (Status.Problem is { } problem)
+        {
+            <div class="alert alert-error gap-top backups-problem">
+                @if (Status.Failure is { } failure)
+                {
+                    <strong>The last try failed</strong> <text>(@At(failure.AtUtc) UTC): </text>
+                }
+                @problem
+            </div>
+        }
+        @if (_folderProblem is not null && _folderProblem != Status.Problem)
+        {
+            <div class="alert alert-error gap-top">@_folderProblem</div>
+        }
+        @if (Status.UpgradeProblem is { } upgrade)
+        {
+            <div class="alert alert-warning gap-top">
+                There is no backup from before the last upgrade, so you may not be able to go back to the version before it: @upgrade
+            </div>
+        }
+        @if (Status.Contents is { Unreadable: > 0 } contents)
+        {
+            <div class="alert alert-warning gap-top">
+                @contents.Unreadable of the @contents.Values passwords and other secrets in the last backup cannot be decrypted with the master key.
+                They cannot be read in Harpo either.
+            </div>
+        }
+        @if (Status.Contents is { NeedsPreviousKey: true })
+        {
+            <div class="alert alert-warning gap-top">
+                The last backup was made while the master key was being changed. Restoring it takes the previous master key as well as the new one,
+                so keep both for as long as you keep this backup.
+            </div>
+        }
+        @if (_onDatabaseDisk)
+        {
+            <div class="alert alert-quiet gap-top backups-same-disk">
+                The backups are on the same disk as the database, so they are lost with it if the disk or the server is.
+                Set <span class="mono">Harpo__Backup__Path</span> to a folder somewhere else, such as a network share, or let another
+                backup program collect them.
+            </div>
+        }
+
+        <p class="gap-top">
+            Folder: <span class="mono">@Backups.Settings.Folder</span>
+        </p>
+        @if (_busy || Backups.IsRunning)
+        {
+            <div class="busy-status backups-busy" role="status">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>Making a backup… <span class="muted">It goes on if you leave this page.</span></span>
+            </div>
+        }
+        else
+        {
+            <button type="button" class="btn btn-ghost backup-now" @onclick="MakeNowAsync">Back up now</button>
+        }
+        @if (_result is not null)
+        {
+            <p class="backups-result" role="status">@_result</p>
+        }
+
+        @if (_files is null && _folderProblem is null)
+        {
+            <p class="muted">Looking into the folder…</p>
+        }
+        else if (_files is { Count: > 0 })
+        {
+            <div class="table-scroll gap-top">
+                <table class="backups-table">
+                    <thead><tr><th>Made (UTC)</th><th>Size</th><th>File</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var (file, bytes) in Paging.Slice(_files, ref _page, PageSize))
+                        {
+                            <tr @key="file.Name">
+                                <td>@At(file.MadeAtUtc)</td>
+                                <td class="muted">@Megabytes(bytes) MB</td>
+                                <td class="mono">@file.Name</td>
+                                <td>
+                                    @if (file.UpgradedFrom is not null)
+                                    {
+                                        <span class="badge">before an upgrade</span>
+                                    }
+                                    @if (file.OtherSite)
+                                    {
+                                        <span class="badge" title="The site had another ID when it was made, or a copy of this site made it.">another site ID</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <Pager Page="_page" PageSize="PageSize" Total="_files.Count" Label="Pages of backups" OnPage="p => _page = p" ScrollTo="#backups" />
+            <p class="muted small">
+                Restoring one is done on the server, not here: stop Harpo, run <span class="mono">docker compose run --rm harpo restore</span>
+                with the name of the file, and start Harpo again.
+            </p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public UserContext User { get; set; } = default!;
+    /// <summary>After any change, so that the page can refresh its audit log.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private const int PageSize = 25;
+    private IReadOnlyList<StoredBackup>? _files;
+    private DateTime? _lastShown;
+    private long _lookedAt;
+    private bool _onDatabaseDisk;
+    private string? _folderProblem;
+    private string? _result;
+    private bool _busy;
+    private bool _looking;
+    private int _page = 1;
+
+    private BackupStatus Status => Backups.Status;
+
+    private DateTime Next => Status.Failure?.NextTryUtc
+        ?? BackupSchedule.Next(Backups.Settings.Options, Time.GetUtcNow().UtcDateTime, Time.LocalTimeZone);
+
+    private string Schedule
+    {
+        get
+        {
+            var options = Backups.Settings.Options;
+            var at = $"{options.AtTime:HH\\:mm} ({Time.LocalTimeZone.Id})";
+            return options.EveryHours switch
+            {
+                24 => $"every day at {at}",
+                1 => $"every hour, counted from {at}",
+                var hours => $"every {hours} hours, counted from {at}",
+            };
+        }
+    }
+
+    private static string At(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    private static string Megabytes(long bytes) => (bytes / (1024d * 1024d)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+
+    protected override void OnInitialized() => _onDatabaseDisk = Backups.Settings.Enabled && Backups.OnDatabaseDisk();
+
+    // Only once the page is there: a folder that does not answer can take a minute.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // The page draws this again every few seconds, so one made meanwhile gets into the list, and a folder that is back shows.
+        if (Backups.Settings.Enabled && !_looking && (firstRender || !_busy && (Status.LastUtc != _lastShown
+            || _folderProblem is not null && Time.GetElapsedTime(_lookedAt) > TimeSpan.FromSeconds(30))))
+        {
+            await LookAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LookAsync()
+    {
+        _looking = true;
+        try
+        {
+            _files = await Backups.LookAsync(User);
+            _folderProblem = null;
+        }
+        catch (Exception ex) when (ex is BackupException or VaultAccessDeniedException)
+        {
+            (_files, _folderProblem) = (null, ex.Message);
+        }
+        finally
+        {
+            (_lastShown, _lookedAt) = (Status.LastUtc, Time.GetTimestamp());
+            _looking = false;
+        }
+    }
+
+    private async Task MakeNowAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+        (_busy, _result) = (true, null);
+        try
+        {
+            var file = await Backups.MakeNowAsync(User);
+            _result = $"Made {file.Name}, and checked it.";
+        }
+        catch (Exception ex) when (ex is BackupException or VaultAccessDeniedException)
+        {
+            // What went wrong with the backup itself is shown above.
+            _result = Status.Failure is null ? ex.Message : null;
+        }
+        finally
+        {
+            _busy = false;
+        }
+        await LookAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,28 @@
+@* In the dialogs for purging: what is purged stays in the backups made before, for as long as those are kept. *@
+@inject BackupSettings Backups
+@inject TimeProvider Time
+@inject Microsoft.Extensions.Options.IOptions<Harpo.Replication.ReplicationOptions> Replication
+
+@if (Backups.Enabled)
+{
+    <p class="muted purge-backups">
+        Backups made so far still contain @What. This site will have deleted them by
+        <strong>@BackupFile.GoneBy(Backups.Options, Time.GetUtcNow().UtcDateTime, Time.LocalTimeZone).ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</strong>,
+        as long as it keeps making new ones.
+        @if (Replication.Value.Enabled)
+        {
+            <text>Other sites have backups of their own.</text>
+        }
+    </p>
+}
+else
+{
+    <p class="muted purge-backups">
+        Backups are turned off. Any made before may still contain @What, and Harpo no longer deletes them.
+    </p>
+}
+
+@code {
+    /// <summary>"it" or "them".</summary>
+    [Parameter, EditorRequired] public string What { get; set; } = "it";
+}

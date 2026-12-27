@@ -73,6 +73,14 @@ public sealed partial record BackupFile(string Name, DateTime MadeAtUtc, string?
     }
 
     /// <summary>
+    /// The day by which none of the backups made until now are left, as long as new ones are made: what was
+    /// purged is gone for good then. See <see cref="Expired"/>.
+    /// </summary>
+    public static DateOnly GoneBy(BackupOptions options, DateTime nowUtc, TimeZoneInfo zone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone))
+            .AddDays(Math.Max(options.KeepDays, 7 * Math.Max(options.KeepWeeks, 1)) + 1);
+
+    /// <summary>
     /// The backups that have served their time. What stays: everything from the last 24 hours, the
     /// newest of each of the last days, the newest of each of the weeks before this one, and for each
     /// version upgraded from the newest made before that upgrade.

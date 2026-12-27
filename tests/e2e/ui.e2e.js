@@ -676,7 +676,7 @@ async function groupId(page) {
                 .find((s) => s.querySelector("h2")?.textContent === "Deleted groups")?.querySelectorAll(".group-card").length ?? 0,
         }));
         check("administration has jump links to every section",
-            admin.nav.length === (admin.nav.includes("single-sign-on") ? 8 : 7) && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.sticky === "sticky"
+            admin.nav.length === (admin.nav.includes("single-sign-on") ? 9 : 8) && admin.nav.includes("one-time-codes") && admin.nav.includes("export") && admin.nav.includes("backups") && admin.sticky === "sticky"
             && await page.evaluate((ids) => ids.every((i) => document.getElementById(i)), admin.nav), admin.nav.join(","));
         check("offline stat is spelled out", /^(Allowed offline copies · expire after \d+ days|Off offline copies)$/.test(admin.offline || ""), String(admin.offline));
         // Say which it should be with HARPO_DB_ENCRYPTED=true|false; otherwise either passes.
@@ -687,7 +687,42 @@ async function groupId(page) {
             admin.chips === "All,Reveals,Changes,Deletions,Sign-ins,Background" && admin.folded > 0, `${admin.chips}; folded rows: ${admin.folded}`);
         check("deleted groups list is capped", admin.deletedShown <= 5, `shown: ${admin.deletedShown}`);
 
-        // ---- 6a. Export all groups (switched on in the demo and CI stacks) ----
+        // ---- 6a. Backups: a button for one now, and the list ----
+        const backupsBefore = await page.evaluate(() => parseInt(document.querySelector(".backups-count")?.textContent ?? "0", 10));
+        for (let i = 0; i < 10 && !(await page.$(".backups-result, .backups-busy")); i++) {
+            await page.evaluate(() => document.querySelector(".backup-now")?.click());
+            await sleep(500);
+        }
+        await page.waitForSelector(".backups-result", { timeout: 60000 });
+        await page.waitForFunction((n) => parseInt(document.querySelector(".backups-count")?.textContent ?? "0", 10) > n, { timeout: 15000 }, backupsBefore).catch(() => { });
+        const backups = await page.evaluate(() => ({
+            result: document.querySelector(".backups-result").textContent.trim(),
+            files: [...document.querySelectorAll(".backups-table tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent.trim())),
+            count: parseInt(document.querySelector(".backups-count").textContent, 10),
+            last: document.querySelector(".backups-last")?.textContent.trim(),
+            sameDisk: !!document.querySelector(".backups-same-disk"),
+            warnings: document.querySelectorAll(".backups-warning, .backups-problem").length,
+            audited: [...document.querySelectorAll(".audit-table tbody tr")].map((r) => r.textContent.replace(/\s+/g, " ")).filter((t) => t.includes("backup.make")),
+        }));
+        const madeFile = /^Made (harpo-\S+\.backup), and checked it\.$/.exec(backups.result)?.[1];
+        check("Back up now makes a backup, lists it first with its size, and is audited",
+            !!madeFile && backups.count > backupsBefore && backups.files[0][2] === madeFile && backups.files[0][0] === backups.last
+            && /^\d+\.\d MB$/.test(backups.files[0][1]) && backups.audited.some((t) => t.includes(USER) && t.includes(madeFile)), JSON.stringify(backups));
+        check("the page says that the backups are on the database's disk, and warns of nothing", backups.sameDisk && backups.warnings === 0, JSON.stringify(backups));
+
+        // The service worker takes a 503 for an unreachable server and shows the offline vault, but this address answers so itself.
+        const worker = await (await fetch(`${BASE}/sw.js`)).text();
+        const handled = (path) => {
+            const listeners = {};
+            const self = { location: new URL(BASE), addEventListener: (name, listener) => { listeners[name] = listener; } };
+            require("vm").runInNewContext(worker, { self, URL, caches: { match: async () => null }, fetch: async () => new Response(), console });
+            let answered = false;
+            listeners.fetch({ request: { url: BASE + path, method: "GET", mode: "navigate" }, respondWith: () => { answered = true; } });
+            return answered;
+        };
+        check("the service worker leaves the addresses for monitoring alone", handled("/vault") && !handled("/healthz") && !handled("/healthz/backup"));
+
+        // ---- 6b. Export all groups (switched on in the demo and CI stacks) ----
         await openDialog(page, "#export .export-all-open", "Export all groups");
         await page.waitForSelector(".modal-panel .export-all-groups", { timeout: 10000 });
         const allGroupsDialog = await page.evaluate(() => ({
@@ -1265,7 +1300,8 @@ async function groupId(page) {
         check("the group admin's Purge asks first: it names the entry and says it cannot be undone and leaves every site",
             asAdmin.purge === 3 && asAdmin.emptyBin && purgeDialog.title === "Purge password"
             && purgeDialog.text.includes(PURGE_ENTRIES[0]) && purgeDialog.text.includes("cannot be undone")
-            && purgeDialog.text.includes("every site") && purgeDialog.confirm === "Purge",
+            && purgeDialog.text.includes("every site") && purgeDialog.confirm === "Purge"
+            && /Backups made so far still contain it\. This site will have deleted them by \d+ \w+ \d{4}/.test(purgeDialog.text),
             JSON.stringify({ asAdmin: { purge: asAdmin.purge, emptyBin: asAdmin.emptyBin }, purgeDialog }));
         await confirmPurge(member);
         const afterPurge = await trashState(member);
@@ -1283,6 +1319,7 @@ async function groupId(page) {
         check("Empty recycle bin asks first with the count, then purges every deleted entry",
             emptyDialog.title === "Empty recycle bin" && emptyDialog.text.includes("2 deleted passwords")
             && emptyDialog.text.includes("cannot be undone") && emptyDialog.text.includes("every site")
+            && emptyDialog.text.includes("still contain them")
             && emptied.summary === "Recently deleted (0)" && emptied.rows.length === 0 && !emptied.emptyBin,
             JSON.stringify({ emptyDialog, emptied }));
         await member.close();
@@ -1317,6 +1354,7 @@ async function groupId(page) {
         check("a deleted group is purged from Administration after a confirmation, and is no longer listed",
             groupDialog.title === "Purge a deleted group" && groupDialog.text.includes(PURGE_GROUP)
             && groupDialog.text.includes("cannot be undone") && groupDialog.confirm === "Purge group"
+            && groupDialog.text.includes("still contain it")
             && !adminAfterPurge.deletedListed, JSON.stringify({ groupDialog, deletedListed: adminAfterPurge.deletedListed }));
         const logged = (action, what) => adminAfterPurge.audit.some((e) => e.action === action && what(e.what || ""));
         check("the audit log shows entry.purge, bin.empty (with the count) and group.purge",

@@ -1,6 +1,7 @@
 using Harpo.Backups;
 using Harpo.Data;
 using Harpo.Security;
+using Harpo.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -132,6 +133,40 @@ public sealed class RestoreTests : IDisposable
 
         Assert.Contains("needs both", ex.Message);
         Assert.Equal(1, (await Restore(masterKey: "new", previous: [TestSite.MasterKey]).CheckAsync(backup, Ct)).Groups);
+    }
+
+    /// <summary>The command cannot write to the audit log itself, as the backup may have an older format. The next start does.</summary>
+    [Fact]
+    public async Task The_next_start_puts_a_restore_into_the_audit_log_once()
+    {
+        await WriteAsync("before");
+        var backup = await BackUpAsync();
+        _time.Advance(TimeSpan.FromDays(2));
+        await Restore().RestoreAsync(backup, Ct);
+        var restoredAt = _time.GetUtcNow().UtcDateTime;
+        _time.Advance(TimeSpan.FromMinutes(5));
+
+        var factory = new TestDbFactory(new DbContextOptionsBuilder<HarpoDbContext>()
+            .UseSqlite(DbEncryption.KeyedConnectionString(DbPath, null, b => b.Pooling = false)).Options, _time, "london");
+        var audit = new AuditService(factory, Options.Create(new AuditOptions()), _time, NullLogger<AuditService>.Instance,
+            new SessionService(factory, new DevAuthenticator(Options.Create(new DevAuthOptions())), new SignInMethods(false, false, true),
+                Options.Create(new AuthSessionOptions()), _time, NullLogger<SessionService>.Instance));
+        await using (var broken = Context(DbPath, null))
+        {
+            await broken.Database.ExecuteSqlRawAsync("CREATE TRIGGER Broken BEFORE INSERT ON AuditEvents BEGIN SELECT RAISE(ABORT, 'no'); END", Ct);
+        }
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct); // the start goes on, and the next one tries it again
+        await using (var broken = Context(DbPath, null))
+        {
+            await broken.Database.ExecuteSqlRawAsync("DROP TRIGGER Broken", Ct);
+        }
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct);
+        await RestoreRecord.RecordAsync(factory, audit, NullLogger.Instance, Ct);
+
+        await using var db = Context(DbPath, null);
+        var entry = await db.AuditEvents.SingleAsync(Ct);
+        Assert.Equal(("server", AuditActions.BackupRestore, Path.GetFileName(backup), restoredAt), (entry.Username, entry.Action, entry.Target, entry.OccurredAtUtc));
+        Assert.Contains("after 2026-01-01 00:00 UTC", entry.Detail);
     }
 
     // ---- when the current database is broken, which is when it is needed ----

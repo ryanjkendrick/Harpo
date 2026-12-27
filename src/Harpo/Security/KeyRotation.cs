@@ -37,7 +37,6 @@ public static class KeyRotation
     public const string NotesScrubbedId = "plain-text-notes-scrubbed";
     private const int BatchSize = 500;
 
-    private static readonly UserContext ServerUser = new("server", "Server", IsSiteAdmin: true);
 
     /// <summary>
     /// Whether the configured key, or a previous one, is this database's: by the canary, or without one
@@ -167,7 +166,7 @@ public static class KeyRotation
                 "the notes of {Notes} entr(ies) and {Accounts} sign-in secret(s) under the active key.",
                 revisions, totpSecrets, notes, accountSecrets);
             await audit.RecordAsync(
-                ServerUser, AuditActions.KeyRotate, "master-key",
+                UserContext.Server, AuditActions.KeyRotate, "master-key",
                 $"re-encrypted {revisions} password revision(s), {totpSecrets} 2FA secret(s) and "
                 + $"the notes of {notes} entr{(notes == 1 ? "y" : "ies")} under the active key"
                 + (accountSecrets > 0 ? $", and {accountSecrets} sign-in secret(s) of accounts" : "")

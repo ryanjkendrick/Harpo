@@ -143,6 +143,9 @@ check "the password is back" grep -qxF "$SECRET" "$OUT/password"
 check "the site starts" running plain-again
 check "without errors" quiet plain-again
 check "and does not take it for a new one" bash -c '! docker logs "$1" 2>&1 | grep -qi "baselined\|Applying migration"' _ "$RUN-plain-again"
+docker stop -t 10 "$RUN-plain-again" >/dev/null
+docker exec "$RUN-plain-hold" sqlite3 /data/harpo.db "SELECT Username, Action, Target FROM AuditEvents WHERE Action = 'backup.restore'" >"$OUT/audit"
+check "and its audit log has the restore, once" [ "$(cat "$OUT/audit")" = "server|backup.restore|$(newest plain)" ]
 
 echo "Another server, with a new master key and database key"
 check "restore works from where it may only read" code moved 0

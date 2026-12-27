@@ -89,6 +89,12 @@ public static class AuditActions
     public const string VaultImport = "vault.import";
     /// <summary>A site admin downloaded every shared group as one archive (the largest bulk decrypt).</summary>
     public const string SiteExport = "site.export";
+    /// <summary>A site admin had a backup made. The nightly ones are not recorded.</summary>
+    public const string BackupMake = "backup.make";
+    /// <summary>A backup failed, whoever wanted it; the detail says why. Harpo's own further tries are not recorded.</summary>
+    public const string BackupFailure = "backup.failure";
+    /// <summary>The database was replaced with a backup, on the server; the detail says how far back it goes.</summary>
+    public const string BackupRestore = "backup.restore";
     /// <summary>Someone signed in (see <see cref="Services.SignInAudit"/> for this and the next four).</summary>
     public const string LoginSuccess = "login.success";
     /// <summary>The directory refused a name and password. Names an account only if Harpo knows it.</summary>

@@ -77,6 +77,7 @@ builder.Services.AddSingleton<PurgeService>();
 builder.Services.AddSingleton(BackupSettings.FromConfiguration(builder.Configuration, rawConnectionString, dbEncryption));
 builder.Services.AddSingleton<BackupService>();
 builder.Services.AddHostedService<BackupScheduler>();
+builder.Services.AddSingleton<BackupAdministration>();
 builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
@@ -209,6 +210,9 @@ await KeyRotation.EnsureMasterKeyStateAsync(
     app.Services.GetRequiredService<AuditService>(),
     app.Logger);
 
+await RestoreRecord.RecordAsync(
+    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), app.Services.GetRequiredService<AuditService>(), app.Logger);
+
 // Finish any purge this site received but could not carry out yet (while on an
 // earlier version), and remove from the file what an interrupted purge left.
 await Purging.FinishAsync(
@@ -269,6 +273,15 @@ app.MapOfflineEndpoints();
 app.MapExportEndpoints();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
+
+// For monitoring, and not part of the above: Docker would call a site unhealthy that works. Anybody may ask, so it
+// says nothing more, and only what is known already: the folder is not looked into.
+app.MapGet("/healthz/backup", (BackupService backups, HttpContext http) =>
+{
+    http.Response.Headers.CacheControl = "no-store";
+    return backups.Status.IsWell ? Results.Ok(new { status = "ok" })
+        : Results.Json(new { status = "failing" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+}).AllowAnonymous();
 
 // Catalogue icons. Immutable per id, so clients may cache hard. The headers
 // neuter scripted SVGs even when the URL is opened directly.

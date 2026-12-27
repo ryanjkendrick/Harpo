@@ -18,7 +18,19 @@ public sealed class ManualTime : TimeProvider
 
     public override DateTimeOffset GetUtcNow() => _now;
 
-    public void Advance(TimeSpan by) => _now += by;
+    /// <summary>Time that passes, and the clock with it.</summary>
+    public void Advance(TimeSpan by)
+    {
+        SetClock(by);
+        _passed += by.Ticks;
+    }
+
+    /// <summary>Only the clock changes, as when somebody sets it.</summary>
+    public void SetClock(TimeSpan by) => _now += by;
+
+    private long _passed;
+    public override long GetTimestamp() => _passed;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 }
 
 public sealed class TestDbFactory : IDbContextFactory<HarpoDbContext>

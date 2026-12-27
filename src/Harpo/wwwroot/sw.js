@@ -23,8 +23,8 @@ const PRECACHE = [
 
 // Behind a reverse proxy (nginx, Caddy, …) a stopped Harpo does not make the
 // navigation fail: the proxy answers it with one of these. Harpo itself never
-// sends them, so they mean "the server is unreachable" just like a network
-// error does. Every other status (a 500, a 404) is Harpo's own answer and is
+// sends them (but for /healthz/backup, which is left alone below), so they mean
+// "the server is unreachable" just like a network error does. Every other status (a 500, a 404) is Harpo's own answer and is
 // shown as it is.
 const GATEWAY_ERRORS = [502, 503, 504];
 
@@ -48,7 +48,7 @@ self.addEventListener("fetch", (event) => {
         return;
     }
     const url = new URL(request.url);
-    if (url.origin !== self.location.origin) {
+    if (url.origin !== self.location.origin || url.pathname.startsWith("/healthz")) {
         return;
     }
 

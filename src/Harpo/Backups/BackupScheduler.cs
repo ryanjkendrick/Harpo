@@ -1,10 +1,13 @@
+using Harpo.Data;
+using Harpo.Services;
+
 namespace Harpo.Backups;
 
 /// <summary>
 /// Makes the backups that are due, and catches up on one that was missed while the site was off.
 /// Whether there is one is read from the folder, so a file somebody deleted is made up for as well.
 /// </summary>
-public sealed class BackupScheduler(BackupService backups, TimeProvider time, ILogger<BackupScheduler> logger) : BackgroundService
+public sealed class BackupScheduler(BackupService backups, AuditService audit, TimeProvider time, ILogger<BackupScheduler> logger) : BackgroundService
 {
     /// <summary>After a start there are more urgent things to do.</summary>
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(30);
@@ -15,7 +18,11 @@ public sealed class BackupScheduler(BackupService backups, TimeProvider time, IL
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan LongestRetry = TimeSpan.FromHours(4);
 
-    private DateTime? _last;
+    /// <summary>So that a share that is gone, or files that somebody deleted, are not only noticed at night.</summary>
+    private static readonly TimeSpan LookIntoFolderEvery = TimeSpan.FromHours(1);
+
+    private bool _upgradeNoted;
+    private DateTime? _lookedAt;
     private DateTime? _failedAt;
     private TimeSpan _retryAfter;
 
@@ -42,6 +49,20 @@ public sealed class BackupScheduler(BackupService backups, TimeProvider time, IL
 
     internal async Task MakeIfDueAsync(CancellationToken ct)
     {
+        if (!_upgradeNoted && backups.Status.UpgradeProblem is { } problem)
+        {
+            _upgradeNoted = true;
+            await audit.RecordAsync(UserContext.Server, AuditActions.BackupFailure, "backup before the upgrade", problem);
+        }
+        if (backups.IsRunning)
+        {
+            return; // a site admin's, which may be all that is needed
+        }
+        backups.Status.Alive();
+        if (backups.Status.Failure is null)
+        {
+            _failedAt = null; // a site admin has made one since
+        }
         var now = time.GetUtcNow().UtcDateTime;
         if (_failedAt is { } failed && failed <= now && now - failed < _retryAfter)
         {
@@ -50,27 +71,31 @@ public sealed class BackupScheduler(BackupService backups, TimeProvider time, IL
         try // all of it: what gets out of here stops the site
         {
             var due = BackupSchedule.Latest(backups.Settings.Options, now, time.LocalTimeZone);
-            if (IsMadeSince(due))
+            if (IsMadeSince(due) && _failedAt is null && _lookedAt is { } looked && looked <= now && now - looked < LookIntoFolderEvery)
             {
                 return;
             }
-            // One made before an upgrade does not count: it has the older format. Nor does one from the
-            // future, made while the clock was wrong, or one with another site's name, that may not be ours.
-            _last = (await backups.ListAsync(ct)).FirstOrDefault(f => f is { UpgradedFrom: null, OtherSite: false } && f.MadeAtUtc <= now)?.MadeAtUtc;
-            if (!IsMadeSince(due))
+            await backups.ListAsync(ct);
+            _lookedAt = now;
+            // After a failure, also of one that a site admin wanted, only a new one shows that it works again.
+            if (!IsMadeSince(due) || backups.Status.Failure is not null)
             {
-                _last = (await backups.MakeAsync(ct: ct)).MadeAtUtc;
+                await backups.MakeAsync(ct: ct);
             }
-            _failedAt = null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (_failedAt is null) // not again for each try
+            {
+                await audit.RecordAsync(UserContext.Server, AuditActions.BackupFailure, "backup", ex.Message);
+            }
             _retryAfter = _failedAt is null ? FirstRetry : _retryAfter * 2 < LongestRetry ? _retryAfter * 2 : LongestRetry;
             _failedAt = now;
+            backups.Status.Failed(ex.Message, now + _retryAfter);
             logger.LogWarning(ex is BackupException ? null : ex,
                 "The backup failed: {Reason} Trying again in {Minutes} minutes.", ex.Message, _retryAfter.TotalMinutes);
         }
 
-        bool IsMadeSince(DateTime since) => _last is { } last && last >= since && last <= now.AddMinutes(1);
+        bool IsMadeSince(DateTime since) => backups.Status.LastUtc is { } last && last >= since && last <= now.AddMinutes(1);
     }
 }

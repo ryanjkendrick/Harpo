@@ -8,6 +8,9 @@ using Microsoft.Extensions.Options;
 
 namespace Harpo.Backups;
 
+/// <summary>A backup as it is in the folder.</summary>
+public sealed record StoredBackup(BackupFile File, long Bytes);
+
 /// <summary>
 /// Makes backups of the running site: one encrypted file each, a copy of the database that the
 /// master key opens. See docs/backups-design.md.
@@ -40,6 +43,12 @@ public sealed class BackupService(
 
     public BackupSettings Settings => settings;
 
+    /// <summary>How it is going, without waiting for the folder.</summary>
+    public BackupStatus Status { get; } = new(settings, time);
+
+    /// <summary>Whether one is being made right now.</summary>
+    public bool IsRunning => _running.CurrentCount == 0;
+
     private string SiteId => site.Value.SiteId;
     private string TempPath => settings.DatabasePath + TempSuffix;
 
@@ -65,6 +74,11 @@ public sealed class BackupService(
         {
             // SQLite works on the calling thread, and this can take a while.
             return await Task.Run(() => MakeOneAsync(upgradedFrom, ct), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && upgradedFrom is null)
+        {
+            Status.Failed(ex.Message);
+            throw;
         }
         finally
         {
@@ -109,6 +123,7 @@ public sealed class BackupService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            Status.UpgradeProblem = ex.Message;
             logger.LogWarning(ex is BackupException ? null : ex,
                 "There is no backup from before this upgrade: {Reason} Starting anyway.", ex.Message);
         }
@@ -119,10 +134,18 @@ public sealed class BackupService(
     }
 
     /// <summary>This database's backups, the newest first. Throws <see cref="BackupException"/> if the folder cannot be read.</summary>
-    public async Task<IReadOnlyList<BackupFile>> ListAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<BackupFile>> ListAsync(CancellationToken ct = default) => (await LookAsync(ct)).Select(f => f.File).ToList();
+
+    /// <summary>As <see cref="ListAsync"/>, with their sizes. <see cref="Status"/> then knows the newest.</summary>
+    public async Task<IReadOnlyList<StoredBackup>> LookAsync(CancellationToken ct = default)
     {
         var id = await DatabaseIdAsync(ct);
-        return await InFolderAsync(_ => Task.FromResult(List(id)), new FolderTime(FolderPatience, null), ct);
+        var files = await InFolderAsync(_ => Task.FromResult(List(id)), new FolderTime(FolderPatience, null), ct);
+        // One made before an upgrade does not count: it has the older format. Nor does one from the
+        // future, made while the clock was wrong, or one with another site's name, that may not be ours.
+        var now = time.GetUtcNow().UtcDateTime;
+        Status.Seen(files.FirstOrDefault(f => f.File is { UpgradedFrom: null, OtherSite: false } && f.File.MadeAtUtc <= now)?.File.MadeAtUtc);
+        return files;
     }
 
     private async Task<BackupFile> MakeOneAsync(string? upgradedFrom, CancellationToken ct)
@@ -151,6 +174,7 @@ public sealed class BackupService(
 
             var size = new FileInfo(TempPath).Length;
             await InFolderAsync(limited => StoreAsync(id, file, now, folderTime, limited), folderTime, ct);
+            Status.Made(file, contents);
             Report(file, contents, size, watch.ElapsedMilliseconds);
             try
             {
@@ -373,7 +397,7 @@ public sealed class BackupService(
             $"The backup folder '{settings.Folder}' does not answer. If it is on a network share, check the connection to its server.");
     }
 
-    private List<BackupFile> List(string id)
+    private List<StoredBackup> List(string id)
     {
         if (settings.MayCreateFolder && !Directory.Exists(settings.Folder))
         {
@@ -382,9 +406,9 @@ public sealed class BackupService(
         RequireFolder();
         try
         {
-            return Directory.EnumerateFiles(settings.Folder)
-                .Select(f => BackupFile.Parse(Path.GetFileName(f), SiteId, id)).OfType<BackupFile>()
-                .OrderByDescending(f => f.MadeAtUtc).ToList();
+            return new DirectoryInfo(settings.Folder).EnumerateFiles()
+                .Select(f => BackupFile.Parse(f.Name, SiteId, id) is { } file ? new StoredBackup(file, f.Exists ? f.Length : 0) : null).OfType<StoredBackup>()
+                .OrderByDescending(f => f.File.MadeAtUtc).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -565,7 +589,7 @@ public sealed class BackupService(
     {
         try
         {
-            foreach (var file in BackupFile.Expired(List(id), settings.Options, nowUtc, time.LocalTimeZone))
+            foreach (var file in BackupFile.Expired(List(id).Select(f => f.File).ToList(), settings.Options, nowUtc, time.LocalTimeZone))
             {
                 File.Delete(Path.Combine(settings.Folder, file.Name));
                 logger.LogInformation("Removed the old backup {Name}.", file.Name);
