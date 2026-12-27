@@ -617,7 +617,7 @@ disposable (it re-syncs on the next online visit).
 
 ## Backups
 
-Harpo backs itself up every night at 02:00, and before an upgrade that changes the
+Harpo backs itself up every night at 02:00 UTC, and before an upgrade that changes the
 database. Nothing has to be set up. Each backup is one encrypted file in `/data/backups`, and
 Harpo checks it by decrypting every password in it. The [backup guide](docs/backups.md)
 has everything about them. In short:
@@ -1051,7 +1051,9 @@ group — still names it.
 **What a purge cannot reach.** Backups made before it still contain what was purged,
 until Harpo deletes them: with the default settings after about four weeks. The dialog
 names the date for this site; other sites have backups of their own. Harpo doesn't delete them
-early, or one purge by an intruder could destroy every way back. A purge doesn't reach copies that left Harpo
+early, or one purge by an intruder could destroy every way back. Some files it never deletes, such as
+the database set aside by a restore: the [backup guide](docs/backups.md#what-to-know-about-safety)
+lists them. A purge doesn't reach copies that left Harpo
 either: exported files, backups that you or a tool have taken elsewhere, volume snapshots, and
 the offline copy on a device that has not refreshed since the entry was deleted (offline
 copies hold only live entries, so the next refresh drops it).
@@ -1400,7 +1402,7 @@ Found a way around any of this? Please [report it privately](SECURITY.md), not a
   and can be restored. A purge erases it on every site and rewrites each
   site's database file so the bytes are gone too — but it cannot reach
   exports or a site still on an older version, and backups made before it keep what was
-  purged for up to four weeks (see "Purging").
+  purged, usually for up to four weeks (see "Purging").
 - **Personal vaults are private from colleagues and site admins, not from the
   operator.** The owner-only rule is an access check like group membership;
   the entries are encrypted under the same master key as everything else.

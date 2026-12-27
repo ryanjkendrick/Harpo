@@ -306,7 +306,8 @@ event that named the entry — its deletion, say — still names it. In your
 personal vault, as always, no event names your entries.
 
 Backups of the site made before the purge still contain what was erased, until Harpo
-deletes them: usually after four weeks. The confirmation names the date. A purge doesn't
+deletes them: usually after four weeks. The confirmation names the date. After a restore on the server,
+older files can stay there longer; whoever runs it finds them in the [backup guide](backups.md#what-to-know-about-safety). A purge doesn't
 reach other copies either: a file someone exported, a copy of the backups kept somewhere else, or
 an offline copy on a device that has not refreshed since the entry was deleted.
 If a secret must not be usable any more, change it where it is used.
