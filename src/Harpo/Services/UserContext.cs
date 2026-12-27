@@ -19,6 +19,9 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
     /// </summary>
     public string? SessionId { get; init; }
 
+    /// <summary>What Harpo does by itself.</summary>
+    public static readonly UserContext Server = new("server", "Server", IsSiteAdmin: true);
+
     /// <summary>The username as typed when signing in; see <see cref="HarpoClaims.TypedName"/>.</summary>
     public string TypedName { get; init; } = Username;
 

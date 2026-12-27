@@ -19,6 +19,7 @@
 @inject VaultService Vault
 @inject PurgeService Purge
 @inject Harpo.Data.DbEncryptionStatus DbFile
+@inject BackupAdministration Backups
 @implements IDisposable
 
 <PageTitle>Administration · Harpo</PageTitle>
@@ -38,6 +39,7 @@
             <a href="/admin#single-sign-on">Single sign-on</a>
         }
         <a href="/admin#one-time-codes">One-time codes</a>
+        <a href="/admin#backups">Backups</a>
         <a href="/admin#replication">Replication</a>
         <a href="/admin#audit">Audit log</a>
         <a href="/admin#icons">Icons</a>
@@ -50,6 +52,22 @@
         <div class="alert alert-warning codes-reminder">
             You are a site administrator and sign in with only a password. <a href="/account/codes">Set up one-time codes</a>,
             so that someone who learns your password cannot sign in as you.
+        </div>
+    }
+
+    @if (Backups.Status.Problem is { } backupProblem)
+    {
+        <div class="alert alert-error backups-warning" role="status">
+            <strong>The backups of this site are not working.</strong> @backupProblem <a href="/admin#backups">See Backups</a>
+        </div>
+    }
+
+    @if (Backups.Status.UpgradeProblem is not null || Backups.Status.Contents is { Unreadable: > 0 })
+    {
+        <div class="alert alert-warning backups-incomplete" role="status">
+            @(Backups.Status.UpgradeProblem is not null ? "There is no backup from before the last upgrade."
+                : "Some passwords in the last backup cannot be decrypted with the master key.")
+            <a href="/admin#backups">See Backups</a>
         </div>
     }
 
@@ -125,6 +143,11 @@
     @if (_user is not null)
     {
         <SecondFactorsPanel User="_user" OnChanged="LoadAuditAsync" />
+    }
+
+    @if (_user is not null)
+    {
+        <BackupsPanel User="_user" OnChanged="LoadAuditAsync" />
     }
 
     <section class="panel" id="replication">
@@ -639,6 +662,7 @@
                 their password history, notes and 2FA secrets, and the group's name and description. It
                 disappears from every site and can never be restored.
             </p>
+            <PurgeBackupsNote What="it" />
             <p class="alert alert-warning purge-warning">This cannot be undone.</p>
             @if (_purgeGroupError is not null)
             {
@@ -890,7 +914,7 @@
     [
         (AuditCategory.All, "All", "Every recorded event"),
         (AuditCategory.Reveals, "Reveals", "Passwords and 2FA codes shown or copied, and exports of a vault or of all groups"),
-        (AuditCategory.Changes, "Changes", "Accounts, memberships, roles, restores, icons, key rotation, personal-vault takeovers"),
+        (AuditCategory.Changes, "Changes", "Accounts, memberships, roles, restores, icons, key rotation, backups, personal-vault takeovers"),
         (AuditCategory.Deletions, "Deletions", "Passwords, groups, members, icons and accounts removed"),
         (AuditCategory.SignIns, "Sign-ins", "Sign-ins and sign-outs, refused and blocked attempts, sessions Harpo ended"),
         (AuditCategory.Background, "Background", "Routine activity: offline syncs, report views"),
@@ -963,7 +987,7 @@
     {
         _ when AuditActions.CategoryOf(action) == AuditCategory.Reveals => "badge-admin",
         _ when AuditActions.CategoryOf(action) == AuditCategory.Deletions => "badge-error",
-        AuditActions.LoginBlocked => "badge-error",
+        AuditActions.LoginBlocked or AuditActions.BackupFailure => "badge-error",
         _ => "",
     };
 

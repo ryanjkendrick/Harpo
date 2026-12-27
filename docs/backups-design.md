@@ -125,15 +125,22 @@ site encrypts its own database.
 ## Noticing when it doesn't work
 
 - **Administration gets a Backups section:** the last good one, the next one, the list with sizes,
-  the folder, and a **Back up now** button.
-- **A warning at the top of the Administration page** if the last try failed, or the last good backup
-  is older than twice the interval. It says why: the disk is full, the folder can't be written to,
-  or a password couldn't be decrypted.
+  the folder, and a **Back up now** button. It goes on if the page is closed.
+- **A warning at the top of the Administration page** if the last try failed, or if nothing has been
+  tried for twice the interval. It says why: the disk is full or the folder can't be written to. It
+  stays until a backup has worked again. A milder one shows if there is no backup from before the
+  last upgrade, or if some passwords in the last backup can't be decrypted. Those can't be read in
+  Harpo either, so the backup is as good as the database. Harpo looks into the folder every hour, so
+  a share that is gone is noticed during the day too, and files that somebody deleted are made up for.
 - **`/healthz/backup`** answers 200 or 503, for monitoring such as Uptime Kuma, because Harpo sends
-  no email. It gives no details. `/healthz` stays as it is, or Docker would call a working site
-  unhealthy.
-- **The audit log** records failures, backups made with the button, and restores. The nightly ones
-  that work are not recorded.
+  no email. It gives no details, and never waits for the folder. 503 means that the last try failed,
+  that nothing has been tried for twice the interval, or that backups are turned off: whoever watches
+  this address wants to hear of that. Just after a start it says 200 until the first try, within a
+  minute or so. `/healthz` stays as it is, or Docker would call a working site unhealthy.
+- **The audit log** records failures (the first, not each further try), backups made with the button,
+  and restores. The nightly ones that work are not recorded. The command can't write to the audit
+  log itself, because the backup may have an older format. It leaves a note in the restored
+  database, and the next start records it.
 
 ## Restoring
 
@@ -192,7 +199,8 @@ has to go through those again.
 ## Purging
 
 A purge promises that a password is gone, but backups made earlier still contain it. With the
-defaults that lasts up to four weeks. The purge dialog will say so, with the date. Harpo doesn't
+defaults that lasts up to four weeks. The purge dialog says so, with the date by which this site will
+have deleted them. Other sites have backups of their own, which it mentions too. Harpo doesn't
 delete the backups, or one purge by an intruder could destroy every way back.
 
 ## Not in 0.12.0

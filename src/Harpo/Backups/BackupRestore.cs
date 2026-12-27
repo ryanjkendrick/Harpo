@@ -306,6 +306,13 @@ public sealed class BackupRestore(BackupSettings settings, CryptoService crypto,
             await using var change = copy.CreateCommand();
             change.CommandText = $"DROP TABLE {BackupContents.InfoTable};" + (rows.ContainsKey("UserSessions") ? "DELETE FROM UserSessions;" : "");
             await change.ExecuteNonQueryAsync(ct);
+            if (rows.ContainsKey("SiteSettings"))
+            {
+                change.CommandText = "INSERT OR REPLACE INTO SiteSettings (Id, Value) VALUES ($id, $note)";
+                change.Parameters.AddWithValue("$id", RestoreRecord.SettingId);
+                change.Parameters.AddWithValue("$note", RestoreRecord.Note(time.GetUtcNow().UtcDateTime, backup.MadeAtUtc, Path.GetFileName(backup.Path)));
+                await change.ExecuteNonQueryAsync(ct);
+            }
         }
         await BackupContents.RequireIntactAsync(TempPath, settings.DatabaseKey, ct);
         DbEncryption.SyncToDisk(TempPath);

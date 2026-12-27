@@ -29,7 +29,9 @@ site() { # name, extra docker arguments...
 logs() { docker logs "$RUN-$1" 2>&1; }
 says() { logs "$1" | grep -q "$2"; }
 silent() { ! logs "$1" | grep -q "$2"; }
-healthy() { docker exec "$RUN-$1" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /healthz HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'; }
+answer() { docker exec "$RUN-$1" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET $1 HTTP/1.0\r\n\r\n" >&3 && cat <&3' _ "$2"; }
+healthy() { answer "$1" /healthz | grep -q "200 OK"; }
+monitored() { answer "$1" /healthz/backup | grep -q "^HTTP/1.1 $2 "; }
 wait_for() { # name, text: a backup comes half a minute after the start
   for _ in $(seq 1 180); do says "$1" "$2" && return; [ "$(docker inspect -f '{{.State.Status}}' "$RUN-$1")" = running ] || return; sleep 0.5; done
 }
@@ -95,6 +97,7 @@ echo "Without any settings"
 check "a backup is made soon after the start" has default /data/backups 1
 check "nothing half done is left" no_leftovers default /data/backups
 check "the file gives nothing away" sealed default /data/backups
+check "monitoring hears that it works" monitored default 200
 check "a site with a database key has one too" has key /data/backups 1
 
 echo "In a folder that was named"
@@ -105,11 +108,14 @@ check "what another Harpo is writing there is left alone" bash -c 'grep -q "harp
 echo "When it cannot work"
 check "a missing folder: says so" says missing "check that the share is mounted"
 check "a missing folder: Harpo still works" healthy missing
+check "a missing folder: monitoring hears of it" monitored missing 503
+check "a missing folder: and of nothing else" bash -c '[ "$(tail -1 <<<"$1")" = "{\"status\":\"failing\"}" ]' _ "$(answer missing /healthz/backup)"
 check "a closed folder: says so" says closed "could not be written to the folder '/share/closed'"
 check "a closed folder: Harpo still works" healthy closed
 check "a closed folder: nothing half done is left" no_leftovers closed /share/closed
 check "a full disk: says so" says full "not enough free disk space at '/data'"
 check "a full disk: Harpo still works" healthy full
+check "a full disk: monitoring hears of it" monitored full 503
 check "a full disk: nothing half done is left" no_leftovers full /data/backups
 wait "$FILLING"
 check "a disk that fills up meanwhile: it did" [ "$(docker exec "$RUN-filling-hold" df -k /data | tail -1 | awk '{print $4}')" -lt 71680 ]
@@ -122,6 +128,7 @@ check "each is tried again" says missing "Trying again in 15 minutes"
 echo "Settings"
 check "turned off: says so" says off "makes no backups"
 check "turned off: makes none" [ "$(count off /data/backups)" = 0 ]
+check "turned off: monitoring hears of it" monitored off 503
 check "a time that is none: does not start" [ "$(docker inspect -f '{{.State.Status}}' "$RUN-typo")" = exited ]
 check "a time that is none: says which setting" says typo "Harpo:Backup:At is '2am'"
 

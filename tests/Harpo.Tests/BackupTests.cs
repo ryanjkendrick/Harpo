@@ -1,6 +1,7 @@
 using Harpo.Backups;
 using Harpo.Data;
 using Harpo.Security;
+using Harpo.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -744,6 +745,17 @@ public class BackupTests : IDisposable
         await service.BeforeUpgradeAsync(new Factory(() => Context(DbPath, null)), Ct);
 
         Assert.Contains(_log, l => l.StartsWith("Warning: There is no backup from before this upgrade") && l.EndsWith("Starting anyway."));
+
+        // The page and the audit log say so too, once the database has them.
+        Assert.Contains("not mounted", service.Status.UpgradeProblem);
+        await using (var db = Context(DbPath, null))
+        {
+            await db.Database.MigrateAsync(Ct);
+        }
+        var scheduler = Scheduler(service);
+        await scheduler.MakeIfDueAsync(Ct);
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Equal(["server backup.failure backup before the upgrade", "server backup.failure backup"], await AuditedAsync());
     }
 
     [Fact]
@@ -971,7 +983,27 @@ public class BackupTests : IDisposable
         Assert.Equal(3, Files().Length);
     }
 
-    private BackupScheduler Scheduler(BackupService service) => new(service, _time, new ListLogger<BackupScheduler>(_log));
+    private BackupScheduler Scheduler(BackupService service) => new(service, Audit(), _time, new ListLogger<BackupScheduler>(_log));
+
+    private AuditService Audit() => new(new TestDbFactory(
+        new DbContextOptionsBuilder<HarpoDbContext>().UseSqlite(DbEncryption.KeyedConnectionString(DbPath, null, b => b.Pooling = false)).Options, _time, "london"),
+        Options.Create(new AuditOptions()), _time, new ListLogger<AuditService>(_log), Sessions());
+
+    private SessionService Sessions() => new(new TestDbFactory(
+        new DbContextOptionsBuilder<HarpoDbContext>().UseSqlite(DbEncryption.KeyedConnectionString(DbPath, null, b => b.Pooling = false)).Options, _time, "london"),
+        new DevAuthenticator(Options.Create(new DevAuthOptions())), new SignInMethods(Directory: false, LocalAccounts: false, Development: true),
+        Options.Create(new AuthSessionOptions()), _time, new ListLogger<SessionService>(_log));
+
+    private BackupAdministration Administration(BackupService service) =>
+        new(service, Audit(), Sessions(), new ListLogger<BackupAdministration>(_log));
+
+    /// <summary>What the audit log says about backups, the oldest first.</summary>
+    private async Task<string[]> AuditedAsync()
+    {
+        await using var db = Context(DbPath, null);
+        return (await db.AuditEvents.Where(e => e.Action.StartsWith("backup.")).ToListAsync(Ct)).OrderBy(e => e.OriginSeq)
+            .Select(e => $"{e.Username} {e.Action} {e.Target}").ToArray();
+    }
 
     [Fact]
     public async Task A_missed_backup_is_made_up_for_and_one_that_is_there_is_not_made_again()
@@ -1019,6 +1051,220 @@ public class BackupTests : IDisposable
         _time.Advance(TimeSpan.FromHours(4));
         await scheduler.MakeIfDueAsync(Ct);
         Assert.Single(Files(folder));
+    }
+
+    // ---- noticing when it does not work ----
+
+    [Fact]
+    public async Task A_failure_shows_until_a_backup_has_worked_again_and_is_audited_once()
+    {
+        await SeedAsync();
+        var folder = Path.Combine(_dir, "share");
+        var service = Service(new BackupOptions { Path = folder });
+        var scheduler = Scheduler(service);
+        Assert.True(service.Status.IsWell); // nothing was due yet
+
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.False(service.Status.IsWell);
+        Assert.Contains("check that the share is mounted", service.Status.Problem);
+        Assert.Equal(_time.GetUtcNow().UtcDateTime.AddMinutes(15), service.Status.Failure!.NextTryUtc);
+        _time.Advance(TimeSpan.FromMinutes(15));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Equal(["server backup.failure backup"], await AuditedAsync()); // not again for each try
+        var next = service.Status.Failure!.NextTryUtc;
+        await Assert.ThrowsAsync<BackupException>(() => service.MakeAsync(ct: Ct)); // with the button
+        Assert.Equal(next, service.Status.Failure!.NextTryUtc); // which does not change when Harpo tries it
+
+        Directory.CreateDirectory(folder);
+        Assert.False(service.Status.IsWell);
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.True(service.Status.IsWell);
+        Assert.Null(service.Status.Problem);
+        Assert.Equal(_time.GetUtcNow().UtcDateTime, service.Status.LastUtc);
+
+        // It counts as a new failure from here on.
+        Directory.Delete(folder, recursive: true);
+        _time.Advance(TimeSpan.FromHours(1));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Equal(2, (await AuditedAsync()).Length);
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_gone_is_noticed_within_the_hour_and_files_that_are_gone_are_made_up_for()
+    {
+        await SeedAsync();
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;
+        var service = Service(new BackupOptions { Path = folder });
+        var scheduler = Scheduler(service);
+        await scheduler.MakeIfDueAsync(Ct);
+
+        File.Delete(Path.Combine(folder, Files(folder).Single()));
+        _time.Advance(TimeSpan.FromMinutes(59));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Empty(Files(folder));
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.Single(Files(folder));
+
+        Directory.Move(folder, folder + "-away");
+        _time.Advance(TimeSpan.FromHours(1));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.False(service.Status.IsWell);
+    }
+
+    [Fact]
+    public async Task Nothing_being_tried_at_all_shows_after_twice_the_time()
+    {
+        await SeedAsync();
+        await Service().MakeAsync(ct: Ct);
+        _time.Advance(TimeSpan.FromDays(30)); // off for a month
+
+        var service = Service();
+        await service.LookAsync(Ct);
+        Assert.True(service.Status.IsWell); // it has only just started
+        _time.Advance(TimeSpan.FromHours(48));
+        Assert.True(service.Status.IsWell);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(service.Status.IsWell);
+        Assert.Contains("Restart Harpo", service.Status.Problem);
+
+        await service.MakeAsync(ct: Ct);
+        Assert.True(service.Status.IsWell);
+        _time.Advance(TimeSpan.FromHours(47));
+        Assert.True(service.Status.IsWell);
+        _time.Advance(TimeSpan.FromHours(2));
+        Assert.False(service.Status.IsWell);
+    }
+
+    [Fact]
+    public void Turned_off_is_no_problem_but_monitoring_hears_of_it()
+    {
+        var service = Service(new BackupOptions { Enabled = false });
+        Assert.Null(service.Status.Problem);
+        Assert.False(service.Status.IsWell);
+    }
+
+    [Fact]
+    public async Task A_backup_from_before_an_upgrade_neither_counts_as_the_last_nor_ends_a_failure()
+    {
+        await SeedAsync();
+        var service = Service();
+        service.Status.Failed("the disk is full");
+
+        await service.MakeAsync("20260101000000", Ct);
+        Assert.Null(service.Status.LastUtc);
+        Assert.Equal("the disk is full", service.Status.Problem);
+
+        await service.LookAsync(Ct);
+        Assert.Null(service.Status.LastUtc);
+    }
+
+    [Fact]
+    public async Task The_button_makes_one_and_says_who_wanted_it()
+    {
+        await SeedAsync();
+        var service = Service();
+        var administration = Administration(service);
+        service.Reached = _ => Assert.True(administration.IsRunning);
+
+        var file = await administration.MakeNowAsync(TestSite.User("alice", siteAdmin: true));
+
+        Assert.False(administration.IsRunning);
+        var stored = Assert.Single(await administration.LookAsync(TestSite.User("alice", siteAdmin: true), Ct));
+        Assert.Equal((file, new FileInfo(Path.Combine(BackupDir, file.Name)).Length), (stored.File, stored.Bytes));
+        Assert.Equal(["alice backup.make " + file.Name], await AuditedAsync());
+        await Scheduler(service).MakeIfDueAsync(Ct);
+        Assert.Equal(["alice backup.make " + file.Name], await AuditedAsync()); // Harpo's own are not recorded
+    }
+
+    [Fact]
+    public async Task A_failed_try_with_the_button_shows_and_harpo_tries_it_again_itself()
+    {
+        await SeedAsync();
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;
+        var service = Service(new BackupOptions { Path = folder });
+        var scheduler = Scheduler(service);
+        await scheduler.MakeIfDueAsync(Ct); // last night's is there
+        Directory.Move(folder, folder + "-away");
+
+        await Assert.ThrowsAsync<BackupException>(() => Administration(service).MakeNowAsync(TestSite.User("alice", siteAdmin: true)));
+
+        Assert.False(service.Status.IsWell);
+        Assert.Equal(["alice backup.failure backup"], await AuditedAsync());
+        Directory.Move(folder + "-away", folder);
+        _time.Advance(TimeSpan.FromHours(1));
+        await scheduler.MakeIfDueAsync(Ct);
+        Assert.True(service.Status.IsWell);
+        Assert.Equal(2, Files(folder).Length);
+    }
+
+    [Fact]
+    public async Task Only_a_site_admin_who_is_signed_in_sees_and_makes_backups()
+    {
+        await SeedAsync();
+        var administration = Administration(Service());
+        foreach (var user in new[] { TestSite.User("bob"), TestSite.User("alice", siteAdmin: true) with { SessionId = "ended" } })
+        {
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => administration.MakeNowAsync(user));
+            await Assert.ThrowsAsync<VaultAccessDeniedException>(() => administration.LookAsync(user, Ct));
+        }
+        Assert.Empty(Files());
+        Assert.Empty(await AuditedAsync());
+    }
+
+    [Fact]
+    public async Task A_second_one_at_the_same_time_is_not_made()
+    {
+        await SeedAsync();
+        var service = Service();
+        Task? second = null;
+        service.Reached = step => second ??= step == "copied" ? Administration(service).MakeNowAsync(TestSite.User("alice", siteAdmin: true)) : null;
+
+        await service.MakeAsync(ct: Ct);
+
+        Assert.Contains("already", (await Assert.ThrowsAsync<BackupException>(() => second!)).Message);
+        Assert.Single(Files());
+        Assert.True(service.Status.IsWell);
+    }
+
+    /// <summary>What the dialog for purging promises: whatever was in a backup when it was purged is in none by that day's end.</summary>
+    [Theory]
+    [InlineData(7, 4, 24, "UTC")]
+    [InlineData(7, 4, 6, "Pacific/Auckland")]
+    [InlineData(1, 0, 24, "UTC")]
+    [InlineData(45, 4, 24, "America/New_York")]
+    [InlineData(1, 1, 1, "Europe/Berlin")]
+    public void By_the_day_that_is_named_no_backup_from_before_a_purge_is_left(int days, int weeks, int hours, string zoneId)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+        var options = new BackupOptions { KeepDays = days, KeepWeeks = weeks, EveryHours = hours };
+        var start = new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc);
+        var latest = 0;
+        for (var weekday = 0; weekday < 7; weekday++)
+        {
+            var purged = start.AddDays(weekday).AddHours(20);
+            var upgrade = BackupFile.For("london", Id, purged.AddHours(-1), "20260101000000");
+            var files = new List<BackupFile>();
+            for (var now = BackupSchedule.Next(options, start.AddDays(-10), zone); ; now = BackupSchedule.Next(options, now, zone))
+            {
+                files.Add(BackupFile.For("london", Id, now, null));
+                if (now > purged && files.Count(f => f.MadeAtUtc > purged) == 1)
+                {
+                    files.Add(upgrade);
+                }
+                files = files.Except(BackupFile.Expired(files, options, now, zone)).ToList();
+                if (now > purged && files.All(f => f.MadeAtUtc > purged))
+                {
+                    var gone = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, zone));
+                    var named = BackupFile.GoneBy(options, purged, zone);
+                    Assert.True(gone <= named, $"Purged {purged:O}: named {named}, gone {gone}");
+                    latest = Math.Max(latest, gone.DayNumber - named.DayNumber + 100);
+                    break;
+                }
+            }
+        }
+        Assert.InRange(latest, 98, 100); // and not much later than it has to be
     }
 
     // ---- settings ----
