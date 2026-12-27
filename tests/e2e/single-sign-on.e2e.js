@@ -90,10 +90,29 @@ const person = async (username) => (await admin("GET", `/users?exact=true&userna
 
 const text = (page, selector = "body") => page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? "", selector);
 const at = (page) => new URL(page.url()).pathname;
-const open = (page, address) => page.goto(address, { waitUntil: "networkidle2" });
+// Replacing a container changes the computer's network for a moment. Chrome then drops what it is just loading, and the page
+// gets the offline vault, as it should. So nobody loads anything meanwhile. Linux takes up to two seconds after the start
+// to settle the new interface's IPv6 address, which is another such change.
+const OFFLINE = /<title>(.*)<\/title>/.exec(fs.readFileSync(path.join(__dirname, "../../src/Harpo/wwwroot/offline.html"), "utf8"))[1];
+let loading = 0, quiet = Promise.resolve();
+async function load(what) {
+    await quiet;
+    loading++;
+    try { return await what(); } finally { loading--; }
+}
+async function whileNobodyLoads(change) {
+    let done;
+    quiet = new Promise((resolve) => { done = resolve; });
+    try {
+        do { await sleep(50); } while (loading);
+        change();
+        await sleep(5000);
+    } finally { done(); }
+}
+const open = (page, address) => load(() => page.goto(address, { waitUntil: "networkidle2" }));
 // Synthetic clicks only: see "Things headless Chrome does differently".
-const follow = (page, selector) => Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)])
+const follow = (page, selector) => load(() => Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)]))
     .catch(async (e) => { throw new Error(`${selector}: ${e.message} at ${page.url()} ${await text(page).catch(() => "")}`.slice(0, 600)); });
 const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, name + ".png"), fullPage: true });
 // For the user manual: one section, as wide as on a desktop.
@@ -118,10 +137,10 @@ async function submit(page, form, fields) {
     for (const [name, value] of Object.entries(fields)) {
         await setValue(page, `input[name="${name}"]`, value);
     }
-    await Promise.all([
+    await load(() => Promise.all([
         page.waitForNavigation({ waitUntil: "networkidle2" }).catch(() => { }),
         page.evaluate((sel) => document.querySelector(sel).requestSubmit(), form),
-    ]);
+    ]));
     await sleep(300);
 }
 
@@ -162,13 +181,18 @@ async function store(page, name) {
     }
 
     // From Harpo's page to Keycloak's, and back. Keycloak asks only if it does not know the browser yet.
-    async function signIn(page, site, username, password) {
+    async function signIn(page, site, username, password, again = true) {
         await open(page, `${site}/login`);
         await follow(page, ".provider-sign-in");
         if (page.url().startsWith(KEYCLOAK)) {
             await page.type("#username", username);
             await page.type("#password", password);
             await follow(page, "#kc-login");
+        }
+        if (again && await page.title() === OFFLINE) {
+            // The browser lost its connection, whatever Harpo did. Not hidden, as it should be rare.
+            console.log(`NOTE  the offline vault came up at ${page.url()}: signing in once more`);
+            return signIn(page, site, username, password, false);
         }
         return page.url().startsWith(site) && at(page) === "/";
     }
@@ -260,7 +284,7 @@ async function store(page, name) {
 
             compose("exec", "-T", "samba", "samba-tool", "user", "disable", "grace");
             adPasswords = "false";
-            compose("up", "-d", "--no-deps", "office");
+            await whileNobodyLoads(() => compose("up", "-d", "--no-deps", "office"));
             await until("the office", async () => (await request(`${OFFICE}/login`)).status === 200, 60000);
             await open(form, `${OFFICE}/login`);
             check("with password sign-in off there is only the button", !!(await form.$(".provider-sign-in")) && !(await form.$("input[type=password]")), await text(form));
@@ -370,7 +394,7 @@ async function store(page, name) {
         check("cannot give them another person's name", true);
         await link(ada, "robert");
         await until("the list to be empty", async () => !(await ada.$(".refused-table")) && !(await ada.$(".modal-panel")));
-        check("but gives them another, and they sign in with it", await signIn(other, HQ, "ben", "other") && await username(other, HQ) === "robert", other.url());
+        check("but gives them another, and they sign in with it", await signIn(other, HQ, "ben", "other") && await username(other, HQ) === "robert", other.url() + await text(other));
 
         // ---- people who used Harpo before, at the site with accounts of its own ----
         check("nobody is asked about an earlier account where there are none", await signIn(ada, BRANCH, "ada", "ada"), ada.url());

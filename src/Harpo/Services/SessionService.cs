@@ -364,6 +364,13 @@ public sealed class SessionService
     }
 
     /// <summary>
+    /// Whether a request with the cookie shows that somebody is there. An open page's own connection does not:
+    /// since .NET 11 it renews its sign-in by itself, and any page comes back by itself after a break in the
+    /// network. What people do on such a page counts through <see cref="RequireLiveAsync"/>.
+    /// </summary>
+    public static bool IsActivity(PathString path) => !path.StartsWithSegments("/_blazor");
+
+    /// <summary>
     /// Whether the session still exists and has not expired. <paramref name="touch"/>
     /// counts this as activity (extends a sliding session); pass false for checks
     /// the user did not cause, such as a page's periodic revalidation, so an idle
