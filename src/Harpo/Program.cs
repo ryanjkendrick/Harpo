@@ -20,11 +20,18 @@ using Microsoft.EntityFrameworkCore;
 // initialized explicitly before any database use.
 SQLitePCL.Batteries_V2.Init();
 
-var builder = WebApplication.CreateBuilder(args);
+var (command, settingArguments) = BackupCommands.Split(args);
+var builder = WebApplication.CreateBuilder(settingArguments);
 
 // Any config value may be supplied via a file (Docker/K8s secrets):
 // <Key>__File=/run/secrets/... — see FileConfigurationSecrets.
 FileConfigurationSecrets.ApplyFileIndirection(builder.Configuration);
+
+// "restore", "check" and "backups" do their work and end, instead of starting the site.
+if (command is not null)
+{
+    return await BackupCommands.RunAsync(command, builder.Configuration, Console.Out, Console.Error);
+}
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -180,6 +187,8 @@ if (devAuth)
 // Before anything touches the database file, and held until the process ends.
 using var databaseLock = await DbFileLock.AcquireAsync(rawConnectionString, app.Logger);
 
+BackupRestore.UndoInterrupted(DbEncryption.FilePath(rawConnectionString), app.Logger);
+
 // Encrypt / rekey / decrypt the database file to match configuration, then init.
 await DbEncryption.EnsureEncryptionStateAsync(rawConnectionString, dbEncryption, app.Logger);
 await app.Services.GetRequiredService<BackupService>().BeforeUpgradeAsync(
@@ -299,3 +308,4 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
 }).AllowAnonymous();
 
 app.Run();
+return 0;

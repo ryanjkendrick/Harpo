@@ -151,10 +151,24 @@ The command:
 3. sets the current database aside as `harpo.db.before-restore-<time>`. It never deletes it;
 4. puts the backup in its place, encrypted with the site's database key if there is one;
 5. ends every session, because one that was ended since the backup would otherwise be open again;
-6. says what it did: the date of the backup, and the number of groups and passwords.
+6. says what it did: the date of the backup, the number of groups and passwords, and whether the
+   database is encrypted now.
 
-If anything fails, the current database stays where it was. Two more commands, `backups` and
-`check <file>`, list the backups and check one without changing anything.
+If anything fails, the current database stays where it was. If Harpo is killed in the middle, the next
+start or restore puts the files back as they were. If the database was used in between, it goes over
+nothing: it keeps both, and says where they are. Two more commands, `backups` and
+`check <file>`, list the backups and check one without changing anything. For a backup in the backup
+folder, its name is enough.
+
+Settings can be given as arguments too, before or after the file, such as `--Harpo:DatabaseKey=…`. An
+option that Harpo does not know is refused, not ignored.
+
+The backup may be somewhere that Harpo can only read, and on another server than the one it was made
+on. If only root can read it, the command can run as root (`docker compose run --rm -u 0 …`): the
+restored database still belongs to the user that Harpo runs as. After a change of the master key it needs the previous one as well (see "The key").
+
+**Going back to the version before an upgrade** takes the backup from before it: restore that with
+the new version, which has the command, and then start the old one. It is still in the old format.
 
 **Restoring isn't offered in the browser.** Someone who got hold of a site admin's session could use
 it to undo a disabled account. It would also be out of reach when it is needed most, with a database

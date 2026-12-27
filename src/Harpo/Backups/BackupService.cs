@@ -475,7 +475,7 @@ public sealed class BackupService(
     }
 
     /// <summary>Null if the volume does not say, as some network shares don't.</summary>
-    private static long? FreeSpaceAt(string folder)
+    internal static long? FreeSpaceAt(string folder)
     {
         try
         {
@@ -578,7 +578,7 @@ public sealed class BackupService(
         return true;
     }
 
-    private static bool IsFull(SqliteException ex) => (ex.SqliteErrorCode & 0xFF) is SqliteFull
+    internal static bool IsFull(SqliteException ex) => (ex.SqliteErrorCode & 0xFF) is SqliteFull
         // Some failures come through as a generic error, keeping only SQLite's text for it.
         || ((ex.SqliteErrorCode & 0xFF) is SqliteError && ex.Message.Contains("database or disk is full", StringComparison.Ordinal));
 }
