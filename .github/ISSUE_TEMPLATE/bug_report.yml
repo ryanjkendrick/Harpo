@@ -25,7 +25,7 @@ body:
     attributes:
       label: Version
       description: The image tag in your compose file. For `latest`, say when you last pulled it.
-      placeholder: "0.11.0"
+      placeholder: "0.12.0"
     validations:
       required: true
   - type: dropdown
