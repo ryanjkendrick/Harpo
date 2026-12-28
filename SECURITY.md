@@ -21,7 +21,7 @@ will credit you if you like.
 ## Versions that get fixes
 
 Fixes go into the newest release only, the one `ryanjkendrick/harpo:latest` points to. If you
-pin a line such as `:0.11`, change the tag when a new line comes out.
+pin a line such as `:0.12`, change the tag when a new line comes out.
 
 ## What Harpo protects against, and what not
 
