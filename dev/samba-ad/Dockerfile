@@ -1,11 +1,11 @@
 # Samba Active Directory domain controller for testing Harpo's LDAP login path
 # without a real DC. Lab use only — never expose this to a network you care about.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        samba samba-ad-provision samba-dsdb-modules samba-vfs-modules winbind ldb-tools acl attr \
+        samba samba-ad-dc samba-ad-provision samba-dsdb-modules samba-vfs-modules winbind ldb-tools acl attr \
     && rm -rf /var/lib/apt/lists/* \
     # The distro's default smb.conf must not exist when we provision the domain.
     && rm -f /etc/samba/smb.conf
