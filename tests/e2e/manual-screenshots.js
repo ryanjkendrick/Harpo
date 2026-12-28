@@ -441,6 +441,13 @@ async function pageShot(page, file, fullPage = false) {
         await page.waitForSelector(".peers-table, #replication", { timeout: 15000 });
         await page.waitForFunction(() => document.querySelector(".audit-table"), { timeout: 20000 });
         await sleep(1200);
+        await click(page, "#backups .backup-now");
+        await page.waitForFunction(() => document.querySelector(".backups-result")?.textContent.includes("Made ")
+            && document.querySelector(".backups-table"), { timeout: 60000 });
+        await page.evaluate(() => document.querySelector(".backups-result").remove());
+        await sleep(600);
+        await elementShot(page, "#backups", "admin-backups.png", 1);
+        await page.evaluate(() => window.scrollTo(0, 0));
         await pageShot(page, "admin.png");
         await elementShot(page, "#audit", "admin-audit.png", 1);
         await elementShot(page, "#personal-vaults", "admin-personal-vaults.png", 1);

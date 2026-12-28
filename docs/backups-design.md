@@ -1,6 +1,7 @@
 # Design: built-in backups (0.12.0)
 
-Status: agreed 2026-12-26, written against 0.11.1. Built in the order below, for 0.12.0.
+Status: agreed 2026-12-26, written against 0.11.1. Built in the order below, for 0.12.0. How to use it is
+in the [backup guide](backups.md).
 
 **Goal:** every Harpo has a recent backup that is known to work, without anybody setting it up,
 and a site administrator finds out when it doesn't.
@@ -93,7 +94,8 @@ Nothing has to be set.
 
 The default folder is on the same volume as the database. It helps against a damaged database, a
 mistake or a bad upgrade, but **not when the disk or the server is lost**. So the Administration page
-says so until the folder is on another disk, for example on a network share:
+says so until the folder is on another file system, for example on a network share (two partitions
+of one disk look like two disks to Harpo):
 
 ```yaml
     environment:
@@ -131,8 +133,8 @@ site encrypts its own database.
   stays until a backup has worked again. A milder one shows if there is no backup from before the
   last upgrade, or if some passwords in the last backup can't be decrypted. Those can't be read in
   Harpo either, so the backup is as good as the database. Harpo remembers these warnings until it is
-  restarted. The audit log keeps the failures, and whatever is still wrong shows again with the next
-  backup. Harpo looks into the folder every hour, so
+  restarted. The audit log keeps the failures. What is still wrong shows again with the next
+  backup, except that there is none from before the upgrade: only the audit log keeps that. Harpo looks into the folder every hour, so
   a share that is gone is noticed during the day too, and files that somebody deleted are made up for.
 - **`/healthz/backup`** answers 200 or 503, for monitoring such as Uptime Kuma, because Harpo sends
   no email. It gives no details, and never waits for the folder. 503 means that the last try failed,
