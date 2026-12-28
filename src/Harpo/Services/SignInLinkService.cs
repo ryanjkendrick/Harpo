@@ -1028,7 +1028,7 @@ public sealed partial class SignInLinkService
         if (admin.LinkId is { } own ? !await db.LiveSignInLinks.AnyAsync(l => l.Id == own, ct)
             : await db.LiveSignInLinks.AnyAsync(l => l.Username == admin.Username, ct))
         {
-            throw new VaultAccessDeniedException(SessionService.SessionEndedMessage);
+            throw new VaultAccessDeniedException(SessionService.SessionEndedMessage) { SessionEnded = true };
         }
     }
 

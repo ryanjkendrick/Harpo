@@ -11,6 +11,9 @@
 //     neither a page nor an offline snapshot.
 //  3. The audit log has the sign-out, the next sign-in, a wrong password and a
 //     block — and never what was typed when it is no account Harpo knows.
+//  4. A page asked for in the instant the session ends leads to the sign-in page
+//     as well, not to the error page. That takes luck to hit, so it is tried 12
+//     times with 5 pages each.
 //
 // Disabled accounts and changed admin roles are covered by the unit tests
 // (SessionTests) and, against a real directory, by hand — see README.md here.
@@ -253,6 +256,29 @@ const bouncedToSignIn = (r) => (r.status === 302 && /\/login/.test(r.location)) 
             await tabA.evaluate((t) => !document.querySelector(".audit-table")
                 && document.querySelector("#audit").textContent.includes("No events match")
                 && !document.querySelector("#audit").textContent.includes(t), TYPED));
+
+        // ---- 4. pages asked for while the session ends ----
+        const answers = await tabA.evaluate(async (username, password) => {
+            const formAt = async (path, selector) =>
+                new DOMParser().parseFromString(await (await fetch(path, { cache: "no-store" })).text(), "text/html").querySelector(selector);
+            const post = (path, form, more = {}) =>
+                fetch(path, { method: "POST", body: new URLSearchParams({ ...Object.fromEntries(new FormData(form)), ...more }) });
+            const seen = {};
+            for (let round = 0; round < 12; round++) {
+                const signOut = await formAt("/account", ".logout-form");
+                const pages = ["/account", "/admin", "/groups", "/health", "/account/codes"].map(async (path) => {
+                    const page = await fetch(path, { cache: "no-store" });
+                    const answer = page.ok ? (new URL(page.url).pathname === "/login" ? "sign-in" : "page") : `${page.status} at ${path}`;
+                    seen[answer] = (seen[answer] ?? 0) + 1;
+                });
+                await new Promise((r) => setTimeout(r, round));
+                await Promise.all([...pages, post("/logout", signOut)]);
+                await post("/login", await formAt("/login", "form"), { "Model.Username": username, "Model.Password": password });
+            }
+            return seen;
+        }, USER, USER_PASSWORD);
+        check("a page asked for while the session ends leads to the sign-in page, never to an error",
+            Object.keys(answers).length > 0 && Object.keys(answers).every((a) => a === "page" || a === "sign-in"), JSON.stringify(answers));
     } catch (err) {
         check("suite ran to completion", false, err.message);
     } finally {

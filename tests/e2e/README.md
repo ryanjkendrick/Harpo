@@ -37,7 +37,9 @@ afterwards.
   replayed: it must get neither a page, nor an offline snapshot, nor a live
   connection. It then fails some sign-ins on purpose and reads the audit log:
   the sign-out, the refused attempts, the block and the new sign-in must be
-  there, and a password typed into the username box must not. Each run leaves
+  there, and a password typed into the username box must not. Last, it asks for
+  pages while the session is being ended, over and over: each must be shown or
+  lead to the sign-in page, never to an error. Each run leaves
   six failures against your address, which is blocked for five minutes after 20
   in 15 minutes, so allow at most three runs in that time.
   Needs only a single site with offline access on; it adds one
@@ -133,8 +135,8 @@ leaves the data behind.
 ```bash
 npm install
 npm test          # offline vault — expect 28/28 checks passed
-npm run test:ui   # interactive UI — expect 81/81 checks passed
-npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 12/12 checks passed
+npm run test:ui   # interactive UI — expect 84/84 checks passed
+npm run test:session  # sign-out ends open tabs and copied cookies, and the log shows it — expect 13/13 checks passed
 npm run test:idle  # an unused tab is signed out, a used one is not — expect 4/4 checks passed
 npm run test:accounts  # accounts kept in Harpo, on two sites of its own — expect 67/67 checks passed
 npm run test:all  # all of them but the offline switch

@@ -84,16 +84,20 @@ public static class DbEncryption
     private const int SqliteFull = 13;
     private const int SqliteCantOpen = 14;
     private const int SqliteNotADb = 26;
-    private const string TempSuffix = ".recrypt-tmp";
+    /// <summary>What a copy is called until it takes the database's place. Every start removes what an interrupted one left.</summary>
+    internal const string TempSuffix = ".recrypt-tmp";
     private const string RawPrefix = "raw:";
     private const int RawKeyLength = 32;
     private const int RawSaltLength = 16;
 
     /// <summary>What the database being copied is called on the connection that copies it.</summary>
-    private const string Source = "source";
+    internal const string Source = "source";
 
     /// <summary>SQLCipher 4's scheme and settings, as SQLite3MC names them.</summary>
     internal const string CipherParameters = "cipher=sqlcipher&legacy=4";
+
+    /// <summary>Added to a Data Source of <see cref="KeyedConnectionString"/>: nobody writes to this file, so it needs no locks.</summary>
+    internal const string Immutable = "&immutable=1";
 
     private static readonly byte[] PlainHeader = "SQLite format 3\0"u8.ToArray();
 
@@ -191,7 +195,7 @@ public static class DbEncryption
     /// say that it is a passphrase, which Harpo 0.8 to 0.10.0 took it for. Its error reads
     /// like a problem with the volume, so this is said first.
     /// </summary>
-    private static void RequireUsableKey(string? key, string setting)
+    internal static void RequireUsableKey(string? key, string setting)
     {
         if (key is not null && key.StartsWith(RawPrefix, StringComparison.Ordinal) && RawKeyBytes(key) is null)
         {
@@ -204,7 +208,7 @@ public static class DbEncryption
     }
 
     /// <summary>The file at <paramref name="path"/> as a URI asking for the SQLCipher 4 scheme.</summary>
-    private static string EngineUri(string path, string? extra = null)
+    internal static string EngineUri(string path, string? extra = null)
     {
         // In a URI, these three would end the path or start an escape.
         var escaped = path.Replace("%", "%25").Replace("?", "%3F").Replace("#", "%23");
@@ -392,7 +396,7 @@ public static class DbEncryption
     /// fit: told "wrong key" about a full or read-only volume, an operator goes looking
     /// for old keys and backups when nothing is wrong with either.
     /// </summary>
-    private static async Task<bool> CanOpenAsync(string path, string key)
+    internal static async Task<bool> CanOpenAsync(string path, string key)
     {
         // Read-write, because only a writer can roll back a journal an interrupted run
         // left. That is safe to try with a wrong key: the engine checks the key first, and
@@ -591,13 +595,14 @@ public static class DbEncryption
     /// <summary>
     /// Copies the database attached as <see cref="Source"/> to a file, encrypted with this
     /// key. Without one the copy gets the main database's, and that is the empty one in
-    /// memory, which has none: the copy is plaintext.
+    /// memory, which has none: the copy is plaintext. For a backup <paramref name="schema"/> is
+    /// "main", the running site's own database, and the copy always has a key.
     /// </summary>
-    internal static async Task CopyIntoAsync(SqliteConnection connection, string file, string? key)
+    internal static async Task CopyIntoAsync(SqliteConnection connection, string file, string? key, string schema = Source)
     {
         var keyParameter = key is null ? null : "&key=" + Uri.EscapeDataString(EngineKey(key));
         await using var copy = connection.CreateCommand();
-        copy.CommandText = $"VACUUM {Source} INTO " + Literal(EngineUri(file, keyParameter));
+        copy.CommandText = $"VACUUM {schema} INTO " + Literal(EngineUri(file, keyParameter));
         try
         {
             await copy.ExecuteNonQueryAsync();
@@ -659,7 +664,7 @@ public static class DbEncryption
         return original.Values.Sum();
     }
 
-    private static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection, string schema)
+    internal static async Task<Dictionary<string, long>> CountTablesAsync(SqliteConnection connection, string schema)
     {
         var tables = new List<string>();
         await using (var list = connection.CreateCommand())
@@ -685,7 +690,7 @@ public static class DbEncryption
     /// VACUUM INTO does not sync what it wrote. The copy is about to replace the only
     /// other one, so it has to be on the disk first, not just in the page cache.
     /// </summary>
-    private static void SyncToDisk(string file)
+    internal static void SyncToDisk(string file)
     {
         using var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
         stream.Flush(flushToDisk: true);
@@ -696,7 +701,7 @@ public static class DbEncryption
     /// (PRAGMA, VACUUM INTO). Built here rather than with <c>SELECT quote()</c>: before
     /// the key is set, any SELECT on an encrypted file reads its schema and fails.
     /// </summary>
-    private static string Literal(string value) => "'" + value.Replace("'", "''") + "'";
+    internal static string Literal(string value) => "'" + value.Replace("'", "''") + "'";
 
     /// <summary>Reopens the finished copy, which must still hold as many rows as were compared.</summary>
     internal static async Task RequireRowsAsync(string tempPath, string key, long rows, string path, string action)
@@ -762,7 +767,7 @@ public static class DbEncryption
         }
     }
 
-    private static void RemoveTemp(string tempPath, ILogger logger)
+    internal static void RemoveTemp(string tempPath, ILogger logger)
     {
         foreach (var file in new[] { tempPath, tempPath + "-journal", tempPath + "-wal", tempPath + "-shm" })
         {

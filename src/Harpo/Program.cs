@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Harpo;
+using Harpo.Backups;
 using Harpo.Components;
 using Harpo.Data;
 using Harpo.Import;
@@ -19,11 +20,18 @@ using Microsoft.EntityFrameworkCore;
 // initialized explicitly before any database use.
 SQLitePCL.Batteries_V2.Init();
 
-var builder = WebApplication.CreateBuilder(args);
+var (command, settingArguments) = BackupCommands.Split(args);
+var builder = WebApplication.CreateBuilder(settingArguments);
 
 // Any config value may be supplied via a file (Docker/K8s secrets):
 // <Key>__File=/run/secrets/... — see FileConfigurationSecrets.
 FileConfigurationSecrets.ApplyFileIndirection(builder.Configuration);
+
+// "restore", "check" and "backups" do their work and end, instead of starting the site.
+if (command is not null)
+{
+    return await BackupCommands.RunAsync(command, builder.Configuration, Console.Out, Console.Error);
+}
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -66,6 +74,10 @@ builder.Services.AddSingleton<IconService>();
 builder.Services.AddSingleton<DatabaseScrubber>();
 builder.Services.AddHostedService<PurgeScrubService>();
 builder.Services.AddSingleton<PurgeService>();
+builder.Services.AddSingleton(BackupSettings.FromConfiguration(builder.Configuration, rawConnectionString, dbEncryption));
+builder.Services.AddSingleton<BackupService>();
+builder.Services.AddHostedService<BackupScheduler>();
+builder.Services.AddSingleton<BackupAdministration>();
 builder.Services.AddSingleton<Harpo.Offline.OfflineSnapshotThrottle>();
 builder.Services.AddSingleton<Harpo.Import.ExportThrottle>();
 builder.Services.AddSingleton<Harpo.Import.AllGroupsExportThrottle>();
@@ -176,8 +188,12 @@ if (devAuth)
 // Before anything touches the database file, and held until the process ends.
 using var databaseLock = await DbFileLock.AcquireAsync(rawConnectionString, app.Logger);
 
+BackupRestore.UndoInterrupted(DbEncryption.FilePath(rawConnectionString), app.Logger);
+
 // Encrypt / rekey / decrypt the database file to match configuration, then init.
 await DbEncryption.EnsureEncryptionStateAsync(rawConnectionString, dbEncryption, app.Logger);
+await app.Services.GetRequiredService<BackupService>().BeforeUpgradeAsync(
+    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>());
 await DbInitializer.InitializeAsync(
     app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), connectionString, app.Logger);
 await DbEncryption.ReportStateAsync(
@@ -193,6 +209,9 @@ await KeyRotation.EnsureMasterKeyStateAsync(
     app.Services.GetRequiredService<CryptoService>(),
     app.Services.GetRequiredService<AuditService>(),
     app.Logger);
+
+await RestoreRecord.RecordAsync(
+    app.Services.GetRequiredService<IDbContextFactory<HarpoDbContext>>(), app.Services.GetRequiredService<AuditService>(), app.Logger);
 
 // Finish any purge this site received but could not carry out yet (while on an
 // earlier version), and remove from the file what an interrupted purge left.
@@ -228,6 +247,7 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 
 // After the two re-executing handlers above, so error and not-found pages get the headers too.
 app.UseSecurityHeaders();
+app.UseSignInAfterEndedSession();
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -253,6 +273,15 @@ app.MapOfflineEndpoints();
 app.MapExportEndpoints();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
+
+// For monitoring, and not part of the above: Docker would call a site unhealthy that works. Anybody may ask, so it
+// says nothing more, and only what is known already: the folder is not looked into.
+app.MapGet("/healthz/backup", (BackupService backups, HttpContext http) =>
+{
+    http.Response.Headers.CacheControl = "no-store";
+    return backups.Status.IsWell ? Results.Ok(new { status = "ok" })
+        : Results.Json(new { status = "failing" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+}).AllowAnonymous();
 
 // Catalogue icons. Immutable per id, so clients may cache hard. The headers
 // neuter scripted SVGs even when the URL is opened directly.
@@ -292,3 +321,4 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
 }).AllowAnonymous();
 
 app.Run();
+return 0;

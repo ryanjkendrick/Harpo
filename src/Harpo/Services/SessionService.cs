@@ -384,18 +384,19 @@ public sealed class SessionService
     /// <paramref name="user"/>. Throws <see cref="VaultAccessDeniedException"/>
     /// (which every page already shows as an error) once the session has ended.
     /// </summary>
-    public async Task RequireLiveAsync(UserContext user, CancellationToken ct = default)
+    /// <param name="activity">False for what a page asks by itself; see <see cref="IsLiveAsync"/>.</param>
+    public async Task RequireLiveAsync(UserContext user, CancellationToken ct = default, bool activity = true)
     {
         if (user.SessionId is null)
         {
             return; // built in-process, never signed in — see UserContext.SessionId
         }
-        var session = await FindLiveAsync(user.SessionId, touch: true, ct);
+        var session = await FindLiveAsync(user.SessionId, touch: activity, ct);
         // The claims were issued together with the row, so these match; checked
         // anyway so a mismatch can only ever deny.
         if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin || session.LinkId != user.LinkId)
         {
-            throw new VaultAccessDeniedException(SessionEndedMessage);
+            throw new VaultAccessDeniedException(SessionEndedMessage) { SessionEnded = true };
         }
     }
 

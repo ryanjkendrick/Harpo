@@ -6,8 +6,9 @@ ever had, generates 2FA codes for shared accounts, and gives you a **personal
 vault** for the passwords that are yours alone.
 
 This manual is about using Harpo in the browser. Setting a Harpo site up (HTTPS,
-Active Directory, single sign-on, replication, backups) is covered in the
-[README](../README.md); if you are the person running the server, read that too.
+Active Directory, single sign-on, replication) is covered in the
+[README](../README.md), and restoring a backup in the [backup guide](backups.md). If you are the
+person running the server, read those too.
 
 ## Contents
 
@@ -304,9 +305,12 @@ number of entries), and the audit log itself is never purged: an earlier
 event that named the entry — its deletion, say — still names it. In your
 personal vault, as always, no event names your entries.
 
-A purge cannot reach copies outside Harpo: a file someone exported, a backup
-of the server, or an offline copy on a device that has not refreshed since
-the entry was deleted.
+Backups of the site made before the purge still contain what was erased, until Harpo
+deletes them: usually after four weeks. The confirmation names the date. After a restore on the server,
+older files can stay there longer; whoever runs it finds them in the [backup guide](backups.md#what-to-know-about-safety). A purge doesn't
+reach other copies either: a file someone exported, a copy of the backups kept somewhere else, or
+an offline copy on a device that has not refreshed since the entry was deleted.
+If a secret must not be usable any more, change it where it is used.
 
 ## Importing and exporting
 
@@ -663,6 +667,30 @@ phone and their recovery codes. Make sure it is really that person who asks: aft
 their password alone is enough. They are told that you did it. You cannot remove your
 own here; use your account page.
 
+### Backups
+
+![Backups on the Administration page](manual/admin-backups.png)
+
+Harpo makes a backup of the whole site every night, and before an upgrade that changes the database. It checks
+each one by decrypting every password in it. The section shows when the last one was made, when the
+next one is due and which ones there are. Old ones are deleted by themselves.
+
+- **Back up now** makes one at once, for example before a big clean-up. It goes on if you leave the page, and
+  is recorded in the audit log as `backup.make`.
+- **A red message**, here and at the top of the page, means that the last backup failed, and says why. It goes
+  away by itself once a backup has worked again. Tell whoever runs the server: until then
+  there is no new backup.
+- **A yellow one** is about something to know, such as passwords in the backup that can't be decrypted.
+- **The note about the same disk** means that the backups would be lost together with the server. Whoever runs it can
+  send them somewhere else.
+
+Only the master key opens a backup, and Harpo can't show it to you. Make sure that somebody has a copy
+that isn't on the server.
+
+Backups are restored on the server, not in the browser. How that works is in the
+[backup guide](backups.md). To get back a single password that somebody deleted, you don't need one: see
+[Deleting and restoring](#deleting-and-restoring).
+
 ### Audit log
 
 ![The audit log](manual/admin-audit.png)
@@ -782,7 +810,7 @@ you have used it.
 | Vault health report | | | own groups | whole vault |
 | Offline copy | own groups | own groups | own groups | own groups |
 | Open someone else's personal vault | | | | |
-| Accounts, single sign-on, others' one-time codes, audit log, icon catalogue, restore or purge deleted groups, take over a personal vault | | | | ✓ |
+| Accounts, single sign-on, others' one-time codes, audit log, icon catalogue, backups, restore or purge deleted groups, take over a personal vault | | | | ✓ |
 
 Roles are per group: the same person can be an admin of one group and a viewer
 of another. In your personal vault you can do everything in the first six rows,

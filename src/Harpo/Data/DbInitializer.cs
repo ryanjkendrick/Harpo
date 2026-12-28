@@ -89,7 +89,7 @@ public static class DbInitializer
         }
     }
 
-    private static async Task<bool> TableExistsAsync(HarpoDbContext db, string tableName)
+    internal static async Task<bool> TableExistsAsync(HarpoDbContext db, string tableName)
     {
         var connection = db.Database.GetDbConnection();
         if (connection.State != System.Data.ConnectionState.Open)
