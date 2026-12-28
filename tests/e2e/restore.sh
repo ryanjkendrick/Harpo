@@ -35,7 +35,7 @@ command() { # what to call its output, volume, docker arguments... -- command...
   docker run --rm "${AUTH[@]}" -v "$RUN-$volume:/data" ${docker[@]+"${docker[@]}"} "$IMAGE" "$@" >"$OUT/$name" 2>&1
 }
 says() { grep -q "$2" "$OUT/$1"; }
-in_volume() { docker run --rm -v "$RUN-$1:/data" alpine:3.22 sh -c "$2"; }
+in_volume() { docker run --rm -v "$RUN-$1:/data" alpine:3.25 sh -c "$2"; }
 newest() { in_volume "$1" 'ls /data/backups | grep "\.backup$" | tail -1'; }
 running() { [ "$(docker inspect -f '{{.State.Status}}' "$RUN-$1")" = running ] && docker logs "$RUN-$1" 2>&1 | grep -q "Now listening"; }
 quiet() { ! docker logs "$RUN-$1" 2>&1 | grep -qi "fail:\|crit:\|unhandled"; }
@@ -46,7 +46,7 @@ SECRET=OXBSyIALosK82es26tmgAqv/44lkhHAYBW8yjiAPywBnDQ==
 seeded() { # name, more SQL
   docker volume create "$RUN-$1" >/dev/null
   site "$1-first" "$1" "${KEY[@]}" -e Harpo__Backup__Enabled=false; docker stop -t 10 "$RUN-$1-first" >/dev/null
-  docker run -d --name "$RUN-$1-hold" -v "$RUN-$1:/data" alpine:3.22 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
+  docker run -d --name "$RUN-$1-hold" -v "$RUN-$1:/data" alpine:3.25 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
   for _ in $(seq 1 60); do docker exec "$RUN-$1-hold" test -e /tmp/ready 2>/dev/null && break; sleep 1; done
   docker exec -i "$RUN-$1-hold" sqlite3 -bail /data/harpo.db >/dev/null <<SQL
 INSERT INTO SiteSettings (Id, Value) VALUES ('master-key-canary', '$CANARY');
@@ -83,7 +83,7 @@ keyed() {
   seeded keyed ""; docker volume create "$RUN-copy" >/dev/null
   site keyed keyed "${KEY[@]}" -e Harpo__DatabaseKey=first; backed_up keyed; docker stop -t 10 "$RUN-keyed" >/dev/null
   # The backup alone, on another server, where it may only be read, with new keys.
-  docker run --rm -v "$RUN-keyed:/from:ro" -v "$RUN-copy:/to" alpine:3.22 sh -c 'cp /from/backups/*.backup /to/a.backup; chmod 444 /to/a.backup'
+  docker run --rm -v "$RUN-keyed:/from:ro" -v "$RUN-copy:/to" alpine:3.25 sh -c 'cp /from/backups/*.backup /to/a.backup; chmod 444 /to/a.backup'
   docker volume create "$RUN-new" >/dev/null
   NEW=(-e Harpo__MasterKey=changed-since -e Harpo__PreviousMasterKeys__0=restore-test-key -e Harpo__DatabaseKey=second)
   # The database key comes after the file this time, where .NET would take it for the value of a setting called "copy/a.backup".
@@ -91,12 +91,12 @@ keyed() {
   site new new "${NEW[@]}"
   # As root, because only root can read the backup, in place of a database, on an empty volume, and in place
   # of a database that root has copied there.
-  docker run --rm -v "$RUN-copy:/copy" alpine:3.22 sh -c 'cp /copy/a.backup /copy/root.backup; chmod 400 /copy/root.backup'
+  docker run --rm -v "$RUN-copy:/copy" alpine:3.25 sh -c 'cp /copy/a.backup /copy/root.backup; chmod 400 /copy/root.backup'
   docker volume create "$RUN-empty" >/dev/null; docker volume create "$RUN-copied" >/dev/null; docker stop -t 10 "$RUN-new" >/dev/null
   for v in new empty copied; do
-    [ $v = copied ] && docker run --rm -v "$RUN-new:/from:ro" -v "$RUN-copied:/data" alpine:3.22 sh -c 'cp /from/harpo.db /data/; chown 0:0 /data/harpo.db; chmod 600 /data/harpo.db; chown 1654:1654 /data'
+    [ $v = copied ] && docker run --rm -v "$RUN-new:/from:ro" -v "$RUN-copied:/data" alpine:3.25 sh -c 'cp /from/harpo.db /data/; chown 0:0 /data/harpo.db; chmod 600 /data/harpo.db; chown 1654:1654 /data'
     command "root-$v" "$v" -u 0 "${NEW[@]}" -v "$RUN-copy:/copy:ro" -- restore /copy/root.backup; echo $? >"$OUT/root-$v.code"
-    docker run --rm -v "$RUN-$v:/data" alpine:3.22 sh -c 'stat -c "%u %n" /data/harpo.db* | grep -v before-restore' >"$OUT/root-$v.files"
+    docker run --rm -v "$RUN-$v:/data" alpine:3.25 sh -c 'stat -c "%u %n" /data/harpo.db* | grep -v before-restore' >"$OUT/root-$v.files"
     site "root-$v" "$v" "${NEW[@]}"
   done
 }

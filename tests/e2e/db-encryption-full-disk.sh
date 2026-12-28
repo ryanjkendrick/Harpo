@@ -29,7 +29,7 @@ volume() { docker volume create --driver local --opt type=tmpfs --opt device=tmp
 # it mounted throughout; commands run there, with the SQLite command-line tool to hand.
 hold() {
   docker rm -f "$RUN-hold" >/dev/null 2>&1
-  docker run -d --name "$RUN-hold" -v "$1:/data" alpine:3.22 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
+  docker run -d --name "$RUN-hold" -v "$1:/data" alpine:3.25 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
   for _ in $(seq 1 60); do on 'test -e /tmp/ready' 2>/dev/null && return; sleep 1; done
   echo "the helper container did not get ready" >&2; exit 1
 }
@@ -129,7 +129,7 @@ done
 echo "The WAL cannot be folded in and the swap fails"
 restore_rows_in_wal
 SMALL=$(volume b 1m)
-docker run -d --name "$RUN-hold2" -v "$SMALL:/small" alpine:3.22 sleep 3600 >/dev/null
+docker run -d --name "$RUN-hold2" -v "$SMALL:/small" alpine:3.25 sleep 3600 >/dev/null
 docker exec -i "$RUN-hold2" sh -c "cat > /small/harpo.db; chown $UID_GID /small/harpo.db" < <(on 'cat /data/harpo.db')
 on 'rm /data/harpo.db; touch /data/harpo.db; chown '$UID_GID' /data/harpo.db'
 n=$((n + 1)); c=$RUN-$n
