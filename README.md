@@ -629,11 +629,14 @@ has everything about them. In short:
 - **About 12 are kept**, going back four weeks.
 - **`/healthz/backup`** answers 503 when they stop working, for your monitoring. The
   Administration page warns as well. `/healthz` is for the site itself.
-- **To restore**, stop Harpo, run the command with the name of a backup, and start Harpo again:
+- **To restore**, look at a backup from before the trouble started. If it is the right one, stop Harpo,
+  restore it and start Harpo again. The newest isn't always the right one: see
+  [Restoring](docs/backups.md#restoring), also for a new server and for undoing a restore.
 
   ```bash
-  docker compose stop harpo
   docker compose run --rm harpo backups    # lists them
+  docker compose run --rm harpo check harpo-main-7f3a9c-20261230T020000Z.backup
+  docker compose stop harpo
   docker compose run --rm harpo restore harpo-main-7f3a9c-20261230T020000Z.backup
   docker compose up -d
   ```

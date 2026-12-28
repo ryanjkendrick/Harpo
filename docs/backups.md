@@ -189,19 +189,25 @@ Harpo checks the backup first and changes nothing if anything is wrong with it. 
 restored, and keeps the database from before as `harpo.db.before-restore-…` beside the new one.
 
 **Was it the wrong backup?** Restore another one in the same way. To go back to the database from
-before the restore, put it back with the time that `restore` said. What was done since the restore
-is lost:
+before the restore, run this with the time that `restore` said:
 
 ```bash
-docker compose stop harpo
-```
-
-```bash
-docker compose run --rm --entrypoint sh harpo -c 'cd /data && old=harpo.db.before-restore-20261230T091500Z && ls $old && rm -f harpo.db harpo.db-* && for end in "" -wal -journal; do [ ! -e $old$end ] || cp $old$end harpo.db$end; done'
+docker compose stop harpo && docker compose run --rm --entrypoint sh harpo -c 'set -e; cd /data; exec 9>>harpo.db.lock; flock -n 9 || { echo "Harpo is still running. Stop it first."; exit 1; }; old=harpo.db.before-restore-20261230T091500Z; ls $old; now=harpo.db.before-restore-$(date -u +%Y%m%dT%H%M%SZ); for end in -wal -shm -journal ""; do [ ! -e harpo.db$end ] || mv harpo.db$end $now$end; done; for end in -wal -journal ""; do [ ! -e $old$end ] || mv $old$end harpo.db$end; done; echo "Done. The other database is now $now"'
 ```
 
 ```bash
 docker compose up -d
+```
+
+It swaps the two databases and deletes nothing, so you can go back once more with the time that it
+says. What was done since the restore is only in the other one. **If it doesn't say "Done", nothing
+is finished**: read what it says before you start Harpo.
+
+You have restored more than once, or no longer know the time? This lists the files. The time is when
+each was set aside, so the database from before your first restore is the one with the earliest:
+
+```bash
+docker compose run --rm --entrypoint sh harpo -c 'ls -l /data'
 ```
 
 **All is well?** Once you are sure that you don't need the database from before any more, delete it:
@@ -237,9 +243,9 @@ the same. Lost the database key (`Harpo__DatabaseKey`)? You don't need it: set a
   is in place at the other end, but Harpo has the old one), and recovery codes that were used. A
   site with others gets most of this back from them: see [With several sites](#with-several-sites).
 - **Accounts kept in Harpo go back too.** People need the password they had then, and the one-time
-  codes of the app or phone they used then. A password that was changed because somebody else knew
-  it works again, so change it at once. A site admin can help those who can't sign in. If no site
-  admin can, see "Locked out" in the [README](../README.md#accounts-kept-in-harpo).
+  codes of the app or phone they used then. If a password was changed because somebody else knew it,
+  the old one works again: change it at once. A site admin can help those who can't sign in. If no
+  site admin can, see "Locked out" in the [README](../README.md#accounts-kept-in-harpo).
 - Passwords purged since the backup are back, unless another site has purged them too.
 - The audit log records the restore at the next start.
 
@@ -289,6 +295,8 @@ backups, and they can share a folder, because each only touches its own files.
      `docker compose up -d`. It fetches everything from the first.
 
   Don't use `docker compose down -v` for this. It deletes the old volume, with the backups in it.
+  When you no longer need an old volume, find its full name with `docker volume ls`, and delete it
+  with `docker volume rm` and that name.
   Keep the old volumes until you are sure.
 
 **Never let a copy of a site use the same backup folder.** It counts as the same database and would
