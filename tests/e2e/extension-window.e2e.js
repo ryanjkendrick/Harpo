@@ -94,7 +94,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         });
         check("which addresses are on one's own network, and which can be Harpo's", wrong.length === 0, JSON.stringify(wrong));
 
-        check("the settings show the id that Harpo knows the extension by", await settings.$eval("#id", (e) => e.textContent) === copy.id);
+        check("the settings show the id that Harpo knows the extension by", !!await until(() => settings.$eval("#id", (e, id) => e.textContent === id, copy.id)), await settings.$eval("#id", (e) => e.textContent));
 
         // ---- connecting, when something is wrong ----
         const tryAddress = async () => {
