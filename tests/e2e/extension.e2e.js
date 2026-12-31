@@ -5,12 +5,11 @@ const { execFileSync } = require("child_process");
 const { createHmac } = require("crypto");
 const http = require("http");
 const path = require("path");
-const puppeteer = require("puppeteer");
-const { copyExtension, driver, pageAt, until, sleep } = require("./extension-copy");
+const { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep } = require("./extension-copy");
 
 const PORT = process.env.EXTENSION_PORT || "8097";
 const HARPO = `http://localhost:${PORT}`;
-const NAME = `harpo-extension-chrome-${process.pid}`;
+const NAME = `harpo-extension-${process.pid}`;
 const SHOTS = process.env.HARPO_SHOTS; // a folder for pictures of the extension's window
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const results = [];
@@ -66,7 +65,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
             process.env.HARPO_IMAGE || "harpo:latest");
         await until(() => fetch(`${HARPO}/healthz`).then((r) => r.ok), 60000);
 
-        browser = await puppeteer.launch({ headless: true, pipe: true, protocolTimeout: 40000, enableExtensions: [extensionCopy.folder], args: ["--host-resolver-rules=MAP *.test 127.0.0.1"] });
+        browser = await launch(extensionCopy, ["shop.test", "login.shop.test", "other.test"]);
         const own = extensionCopy.pages;
         const press = (page, selector) => Promise.all([page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)]);
         const text = (page) => page.evaluate(() => document.body.innerText);
@@ -109,6 +108,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
 
         await typeAddress(`localhost:${PORT}`);
         await problemOf(settings); // https is what is meant when nothing is said
+        const askedBefore = FIREFOX && (await browser.questions()).length;
         await typeAddress(HARPO);
         const first = await authWindow();
         await signIn(first, "alice");
@@ -293,11 +293,16 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await close(popup);
 
         // ---- what a website could try ----
-        const tried = await web.evaluate(async (id) => ({
+        const tried = await web.evaluate(async (id, pages) => ({
             message: await new Promise((done) => { try { chrome.runtime.sendMessage(id, { type: "connect" }, () => done(chrome.runtime.lastError ? "refused" : "taken")); } catch { done("refused"); } }),
-            page: await fetch(`chrome-extension://${id}/popup.html`).then(() => "readable", () => "refused"),
-        }), ID);
+            page: await fetch(`${pages}popup.html`).then(() => "readable", () => "refused"),
+        }), ID, own);
         check("a website can neither talk to the extension nor load its pages", tried.message === "refused" && tried.page === "refused", JSON.stringify(tried));
+        if (FIREFOX) { // in Chrome the copy has it from the start
+            const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
+            const questions = await browser.questions();
+            check("it may reach Harpo and no other website, and the browser asked about that once", same(origins, ["http://localhost/*"]) && questions.length === askedBefore + 1 && questions.every((q) => q.includes("localhost domains")), JSON.stringify([origins, askedBefore, questions.length, questions[0]]));
+        }
         const kept = await settings.evaluate(async () => ({ disk: await chrome.storage.local.get(), memory: Object.keys((await chrome.storage.session.get("session")).session) }));
         check("only the address is on the disk, and the sign-in in memory", same(kept.disk, { address: HARPO }) && kept.memory.includes("token"), JSON.stringify(kept));
 

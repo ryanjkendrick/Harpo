@@ -20,15 +20,32 @@ function copyExtension(addresses) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-extension-"));
     fs.cpSync(path.join(__dirname, "..", "..", "extension"), folder, { recursive: true });
     const file = path.join(folder, "manifest.json");
+    if (FIREFOX) {
+        // As it is: there, the browser's question can be answered. The address for the answer is made from the id.
+        const { id } = JSON.parse(fs.readFileSync(file, "utf8")).browser_specific_settings.gecko;
+        const copy = { folder, id: createHash("sha1").update(id).digest("hex"), addOn: id, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+        copy.redirect = `https://${copy.id}.extensions.allizom.org`;
+        return copy; // its pages have an address only once it is installed
+    }
     // Chrome makes the id from the key.
     const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" });
     const id = [...createHash("sha256").update(key).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), key: key.toString("base64"), host_permissions: addresses }));
-    return { folder, id, pages: `chrome-extension://${id}/`, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+    return { folder, id, redirect: `https://${id}.chromiumapp.org`, pages: `chrome-extension://${id}/`, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
 }
+
+/** Chrome, or Firefox with HARPO_BROWSER=firefox. `hosts` are names that only the test's own websites have. */
+const FIREFOX = process.env.HARPO_BROWSER === "firefox";
+const launch = (copy = null, hosts = [], timeout = 40000) => FIREFOX ? require("./firefox").launch(copy, hosts)
+    : require("puppeteer").launch({
+        headless: true, pipe: true, protocolTimeout: timeout, ...(copy && { enableExtensions: [copy.folder] }), args: hosts.length ? [`--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join(", ")}`] : [],
+    });
 
 /** The page at an address that starts like this, also in a window that the browser itself opened. Some of what the browser lists there is no page. */
 const pageAt = (browser, address, wanted = () => true, ms = 10000) => until(async () => {
+    if (browser.pageAt) {
+        return browser.pageAt(address, wanted);
+    }
     for (const target of browser.targets().filter((t) => t.url().startsWith(address) && ["page", "webview", "other"].includes(t.type()) && wanted(t))) {
         const page = await target.page().catch(() => null) ?? await target.asPage().catch(() => null);
         if (page) {
@@ -41,8 +58,8 @@ const pageAt = (browser, address, wanted = () => true, ms = 10000) => until(asyn
 /** Opens and uses the extension's window, as somebody at the page `web` would. */
 async function driver(browser, copy, web, harpo) {
     const extension = await until(async () => (await browser.extensions()).get(copy.id));
-    const windowTarget = () => browser.targets().find((t) => t.url() === `${copy.pages}popup.html`);
-    const isClosed = () => until(() => !windowTarget(), 5000);
+    const windowTarget = () => browser.popup ? browser.popup() : browser.targets().find((t) => t.url() === `${copy.pages}popup.html`);
+    const isClosed = () => until(async () => !(await windowTarget()), 5000);
     const ready = async () => {
         const popup = await pageAt(browser, `${copy.pages}popup.html`);
         await popup.waitForFunction(() => document.querySelector("#connect:not([hidden]), #entries:not([hidden])"), { timeout: 10000 });
@@ -78,4 +95,4 @@ async function driver(browser, copy, web, harpo) {
     };
 }
 
-module.exports = { copyExtension, driver, pageAt, until, sleep };
+module.exports = { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep };

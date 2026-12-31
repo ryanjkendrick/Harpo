@@ -4,8 +4,7 @@ const { createHash } = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const puppeteer = require("puppeteer");
-const { copyExtension, driver, pageAt, until, sleep } = require("./extension-copy");
+const { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep } = require("./extension-copy");
 
 const results = [];
 function check(name, ok, detail = "") {
@@ -14,7 +13,6 @@ function check(name, ok, detail = "") {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = copyExtension(["http://localhost/*"]);
-const own = `https://${copy.id}.chromiumapp.org`;
 
 const FORM = `<form onsubmit="return false"><input name="user"><input type="password" name="pass"></form>`;
 const PAGES = {
@@ -69,7 +67,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const HARPO = `http://localhost:${harpo.address().port}`;
         const SITES = websites.address().port;
         const site = (host, page = "/form") => `http://${host}:${SITES}${page}`;
-        browser = await puppeteer.launch({ headless: true, pipe: true, protocolTimeout: 20000, enableExtensions: [copy.folder], args: ["--host-resolver-rules=MAP *.test 127.0.0.1, MAP *.example.com 127.0.0.1"] });
+        browser = await launch(copy, ["shop.test", "other.test", "router.test", "shop.example.com", "login.example.com"], 20000);
         const settings = await pageAt(browser, `${copy.pages}options.html`);
         const web = await browser.newPage();
         const { open, close, click, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, copy, web, HARPO);
@@ -96,6 +94,8 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         });
         check("which addresses are on one's own network, and which can be Harpo's", wrong.length === 0, JSON.stringify(wrong));
 
+        check("the settings show the id that Harpo knows the extension by", await settings.$eval("#id", (e) => e.textContent) === copy.id);
+
         // ---- connecting, when something is wrong ----
         const tryAddress = async () => {
             await settings.waitForSelector("#address-form:not([hidden])");
@@ -104,14 +104,20 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         };
         const thief = (_, response) => { response.writeHead(307, { Location: site("localhost", "/thief") }).end(); };
         const back = (address) => (_, response, url) => { response.writeHead(302, { Location: address(url.searchParams) }).end(); };
+        // Where Chrome gives up by itself, Firefox leaves the window open, with its own words for what is wrong.
+        const closes = !FIREFOX ? undefined : async () => {
+            await until(() => seen.some((s) => s.path === "/connect-extension"));
+            await sleep(500);
+            await browser.closeWindows();
+        };
         for (const [name, given, said, during] of [
             ["a Harpo that sends the extension elsewhere", { "/api/extension": thief }, "does not answer"],
             ["one where the extension is switched off", { "/api/extension": () => ({ harpo: true, enabled: false, version: 1 }) }, "switched off"],
             ["one that is newer than the extension", { "/api/extension": () => ({ harpo: true, enabled: true, version: 2 }) }, "newer version of the extension"],
             ["one that is older", { "/api/extension": () => ({ harpo: true, enabled: true, version: 0 }) }, "too old for the extension"],
-            ["a page that cannot be opened", { "/connect-extension": (_, response) => response.destroy() }, "could not be opened"],
+            ["a page that cannot be opened", { "/connect-extension": (_, response) => response.destroy() }, FIREFOX ? "was closed before" : "could not be opened", closes],
             ["an answer to another question", { "/connect-extension": back((q) => `${q.get("redirect_uri")}?code=c1&state=wrong`) }, "was not connected"],
-            ["one that comes to another address", { "/connect-extension": back((q) => `${own}/other?code=c1&state=${q.get("state")}`) }, "was not connected"],
+            ["one that comes to another address", { "/connect-extension": back((q) => `${copy.redirect}/other?code=c1&state=${q.get("state")}`) }, FIREFOX ? "was closed before" : "was not connected", closes],
             ["Cancel", { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) }, "was not connected"],
             ["a window that somebody closes", { "/connect-extension": (_, response) => { response.writeHead(200, { "Content-Type": "text/html" }).end("Sign in"); } }, "was closed before", async () => {
                 await (await pageAt(browser, HARPO)).close();
@@ -119,12 +125,12 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             ["a code that Harpo does not take", { "/api/extension/connect": () => ({ status: 400, answer: { error: "The code is not valid any more." } }) }, "not valid any more"],
         ]) {
             answers = given;
-            const before = asked("/connect").length;
+            seen.length = 0;
             await tryAddress();
             await during?.();
             const problem = await problemOf(settings);
             const { address, token } = await kept();
-            check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length - before === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
+            check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
         }
         check("and nothing was asked for elsewhere", stolen.length === 0);
 
@@ -302,7 +308,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const hasMoved = new Promise((done) => { moved = done; });
         answers = { "/connect-extension": async (...all) => { await hasMoved; usual["/connect-extension"](...all); } };
         popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); window.close(); });
+        await popup.evaluate(() => { document.querySelector("#connect-button").click(); setTimeout(() => window.close()); });
         await isClosed();
         await web.goto(site("other.test"));
         moved();
@@ -315,7 +321,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         await settings.evaluate(() => chrome.storage.session.remove("session"));
         answers = { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) };
         popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); window.close(); });
+        await popup.evaluate(() => { document.querySelector("#connect-button").click(); setTimeout(() => window.close()); });
         await isClosed();
         await until(() => settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem));
         const twice = [];

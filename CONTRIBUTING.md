@@ -27,8 +27,14 @@ The browser tests need Docker and Node as well. [tests/e2e/README.md](tests/e2e/
 how to run them. They create and delete data, so never point them at a Harpo you use.
 
 The browser extension is in [`extension/`](extension), plain JavaScript that needs no building. To
-try it, open `chrome://extensions`, turn on *Developer mode* and choose *Load unpacked*. Its settings
-page shows its id, which your Harpo has to know: start it with `Harpo__Extension__AllowedIds=<id>`.
+try it:
+
+- **Chrome or Edge:** open `chrome://extensions`, turn on *Developer mode* and choose *Load unpacked*.
+- **Firefox:** open `about:debugging#/runtime/this-firefox`, choose *Load Temporary Add-on* and then
+  `extension/manifest.json`. Firefox forgets it when it is closed.
+
+Its settings page shows its id, which your Harpo has to know: start it with
+`Harpo__Extension__AllowedIds=<id>`. For both browsers, separate the two ids with a comma.
 
 ## Pull requests
 

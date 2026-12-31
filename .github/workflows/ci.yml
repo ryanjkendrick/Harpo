@@ -8,6 +8,8 @@
 #                 the session suites from tests/e2e. It also fills small volumes
 #                 to check database encryption changes on a really full disk. On
 #                 failure the containers' logs are attached to the run.
+#   Extension package — the browser extension as a zip file, attached to the run.
+#                 The same file is for the Chrome Web Store and Firefox Add-ons.
 #
 # Nothing here publishes anything or needs a secret, so it is safe for pull
 # requests from forks (the `pull_request` event gives them a read-only token).
@@ -127,18 +129,32 @@ jobs:
         run: node extension-api.e2e.js
 
       # The extension itself: which fields it fills in, then with a server in place of Harpo.
-      - name: The browser extension's forms and window (91 and 48 checks)
+      # Firefox is the one that GitHub's runners have.
+      - name: The browser extension's forms and window (91 and 49 checks in each browser)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
-        run: forms=0; node extension-forms.e2e.js || forms=$?; node extension-window.e2e.js && exit $forms
+        run: |
+          firefox --version
+          failed=0
+          for HARPO_BROWSER in chrome firefox; do
+            export HARPO_BROWSER
+            node extension-forms.e2e.js || failed=1
+            node extension-window.e2e.js || failed=1
+          done
+          exit $failed
 
       # And with a real Harpo. Starts and removes a site of its own.
-      - name: The browser extension in Chrome (44 checks)
+      - name: The browser extension with Harpo (44 checks in Chrome, 45 in Firefox)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
-        env:
-          HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
-        run: mkdir -p "$HARPO_SHOTS" && node extension.e2e.js
+        run: |
+          failed=0
+          for HARPO_BROWSER in chrome firefox; do
+            export HARPO_BROWSER HARPO_SHOTS="$GITHUB_WORKSPACE/e2e-logs/$HARPO_BROWSER"
+            mkdir -p "$HARPO_SHOTS"
+            node extension.e2e.js || failed=1
+          done
+          exit $failed
 
       # Starts and removes two sites of its own, from the image built above.
       - name: Accounts kept in Harpo (67 checks)
@@ -202,3 +218,25 @@ jobs:
       - name: Stop the demo
         if: ${{ always() }}
         run: docker compose -f docker-compose.multisite.yml down -v
+
+  extension:
+    name: Extension package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Only what is in the repository, as it is there: nothing is built or added.
+      - name: Pack the extension
+        run: |
+          version=$(jq -er .version extension/manifest.json)
+          git archive --format=zip --output="harpo-extension-$version.zip" HEAD:extension
+          unzip -l "harpo-extension-$version.zip"
+          unzip -p "harpo-extension-$version.zip" manifest.json | cmp - extension/manifest.json
+          sha256sum "harpo-extension-$version.zip"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: harpo-extension-*.zip
+          archive: false
+          if-no-files-found: error

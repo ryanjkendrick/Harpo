@@ -1,7 +1,7 @@
 # Design: a browser extension (0.13.0)
 
 Status: agreed 2026-12-31, written against 0.12.0. Harpo's side and the
-extension for Chrome and Edge are built (steps 1 and 2). Firefox, the packages and the guide are not.
+extension for Chrome, Edge and Firefox are built (steps 1 to 3). The guide is not.
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
@@ -58,19 +58,23 @@ uses the same sign-in as the other windows.
 The price: no icons inside forms, no number on the toolbar icon, and no offer to save a password you
 have just typed.
 
-I tried this in Chrome 160 with a small test extension:
+I tried this in Chrome 160 with a small test extension, and in Firefox 162 with Harpo's own:
 
-| Question | Result |
-| --- | --- |
-| Can it reach the page before you click the icon? | No, Chrome refuses |
-| And after moving on to another website? | No, Chrome refuses |
-| Can it reach a frame of another website inside the page? | No, only the page and frames of the same website |
-| Can the piece that fills in the form, which runs inside the page, read the extension's sign-in? | No, Chrome refuses |
-| Does the window for connecting know that you are signed in to Harpo? | Yes |
-| Does it work with a Harpo on a private address (`192.168.…`)? | Yes, once that address is allowed |
+| Question | Chrome | Firefox |
+| --- | --- | --- |
+| Can it reach the page before you click the icon? | No, Chrome refuses | No, Firefox refuses |
+| And after moving on to another website? | No, Chrome refuses | No. Also not on the next page of the same website, until you click again |
+| Can it reach a frame of another website inside the page? | No, only the page and frames of the same website | The same |
+| Can the piece that fills in the form, which runs inside the page, read the extension's sign-in? | No, Chrome refuses | No, it isn't there at all |
+| Does the window for connecting know that you are signed in to Harpo? | Yes | Yes |
+| Does it work with a Harpo on a private address (`192.168.…`)? | Yes, once that address is allowed | The same |
 
-**Firefox hasn't been tried yet.** Its documentation describes the same permissions. The third step
-of the work begins with this test.
+**Differences in Firefox.** It needs version 153, which is also the one with long-term support: older
+ones can't name the exact page to fill in. If Harpo's page for connecting can't be opened, Firefox
+leaves its window open and shows its own error there. And it wants every extension to declare what
+leaves the browser. Mozilla makes no exception for a server of one's own, so Firefox tells people
+that this one sends sign-in details and the websites they visit. Both go only to their own Harpo,
+and the website's name only when they open the window.
 
 ## Connecting it to Harpo
 
@@ -221,6 +225,15 @@ manages the browser. Firefox installs only what Mozilla has signed.
   wait.
 - **From GitHub,** for people who want to check or build it themselves.
 
+**The package** is one zip file for all of them: the browsers read the same manifest, and each
+ignores the parts that are for the other. GitHub packs it from the repository for every pull request
+and every change to `develop` (*Extension package* in the checks). Nothing is built or added, so
+anybody can make the same one and compare:
+
+```bash
+git archive --format=zip --output=harpo-extension.zip HEAD:extension
+```
+
 The accounts would have to be **the maintainer's**: they are in a person's name, and whoever holds
 them can send an update to everybody. The stores also want a privacy statement. That is short: the extension
 talks to your own Harpo and to nobody else.
@@ -270,7 +283,7 @@ store.
 - **Upgrade** from 0.12.0 and back again, and two sites on different versions.
 - **By hand,** on a list of well-known websites. Sign-in forms differ too much to promise that all
   of them work. Copying always does.
-- **Firefox** in CI if it can be driven there, otherwise by hand before each release.
+- **Firefox** in CI, with the same tests as Chrome.
 
 ## Decisions
 
