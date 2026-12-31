@@ -3,6 +3,7 @@ using Harpo;
 using Harpo.Backups;
 using Harpo.Components;
 using Harpo.Data;
+using Harpo.Extension;
 using Harpo.Import;
 using Harpo.Offline;
 using Harpo.Replication;
@@ -40,6 +41,7 @@ builder.Services.AddCascadingAuthenticationState();
 // ---- Options ----
 builder.Services.Configure<SiteOptions>(builder.Configuration.GetSection("Harpo"));
 builder.Services.Configure<Harpo.Offline.OfflineOptions>(builder.Configuration.GetSection("Harpo:Offline"));
+builder.Services.Configure<ExtensionOptions>(builder.Configuration.GetSection("Harpo:Extension"));
 builder.Services.Configure<Harpo.Import.ExportOptions>(builder.Configuration.GetSection("Harpo:Export"));
 builder.Services.Configure<AuditOptions>(builder.Configuration.GetSection("Harpo:Audit"));
 builder.Services.Configure<HealthOptions>(builder.Configuration.GetSection("Harpo:Health"));
@@ -100,6 +102,7 @@ builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SecondFact
 // ---- Sessions: a server-side record behind every cookie (see SessionService) ----
 builder.Services.AddSingleton<SessionService>();
 builder.Services.AddHostedService<SessionMaintenanceService>();
+builder.Services.AddSingleton<ExtensionService>();
 // Open pages re-check their session every 30 s and fall back to the sign-in page once it ends.
 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider,
     SessionAuthenticationStateProvider>();
@@ -222,6 +225,7 @@ await Purging.FinishAsync(
 
 // Before the first request: how people sign in may have been changed since the last start.
 await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
+await app.Services.GetRequiredService<ExtensionService>().StartAsync();
 if (await app.Services.GetRequiredService<SignInLinkService>().CountCutOffAsync() is > 0 and var cutOff)
 {
     app.Logger.LogWarning(
@@ -270,6 +274,7 @@ if (signInMethods.Provider)
 }
 app.MapReplicationEndpoints();
 app.MapOfflineEndpoints();
+app.MapExtensionEndpoints();
 app.MapExportEndpoints();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" })).AllowAnonymous();

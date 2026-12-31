@@ -1,7 +1,7 @@
 # Design: a browser extension (0.13.0)
 
-Status: proposed 2026-12-31, written against 0.12.0. Nothing is built yet. The four decisions at the
-end are open.
+Status: agreed 2026-12-31, written against 0.12.0. The first step, Harpo's side, is built. The
+extension itself is not.
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
@@ -86,7 +86,8 @@ with PKCE). A code works once and for one minute. So nobody can get connected by
 and hoping that you agree: the code never reaches them.
 
 Harpo accepts only the official extensions' addresses. People who build their own can add theirs
-with a setting.
+with a setting. There are no official ones yet, as the stores give out their ids, so until then the
+setting is the only way.
 
 **The token**
 
@@ -99,14 +100,16 @@ with a setting.
 - allows less than your session: see the next part.
 
 Using the extension counts as using Harpo, so the session doesn't end while somebody is working with
-it. Disconnecting only the extension is possible on **Your account** and in the extension.
+it. Disconnecting only the extension is possible on **Your account** and in the extension. A browser
+has one connection: connecting it again replaces the one before.
 
 **Harpo has to be on HTTPS**, with a certificate the browser trusts. The only exception is
-`localhost`.
+`localhost`. Behind a proxy, Harpo has to be told that it is
+(`ASPNETCORE_FORWARDEDHEADERS_ENABLED`, which the compose file sets).
 
 ## What Harpo offers the extension
 
-Four requests, under `/api/extension/`:
+Four requests, under `/api/extension/`, besides connecting and disconnecting:
 
 | Request | Answer |
 | --- | --- |
@@ -121,9 +124,11 @@ Four requests, under `/api/extension/`:
   vault. In the extension they see their own vault and the groups they are a member of. That is also
   more useful: otherwise every search would list the whole organisation's passwords.
 - **Every password is in the audit log,** as filled or copied with the extension, and for filling
-  with the website. Looking for entries isn't recorded, as today.
+  with the website. Looking for entries isn't recorded, as today. It is the same event as copying on
+  Harpo's pages, with a note, so that *Passwords to rotate* counts it, also at a site that is still
+  on 0.12.
 - **A limit per minute** on passwords and codes, so that a stolen token can't empty a vault in
-  seconds. I'd start with 20 and see whether anybody notices it.
+  seconds: 20 for each person, however many browsers they have. A refused one counts, too.
 - Cookies aren't used or accepted here, so another website can't make requests in your name.
 
 Only the name of the website goes to Harpo (`https://shop.example.com`), never the whole address,
@@ -140,6 +145,7 @@ The address of an entry is one line of free text. Harpo adds `https://` if it ha
 | `https://example.com` | `https://login.example.com` | Similar: filling asks first |
 | `https://login.example.com` | `https://example.com` or `https://shop.example.com` | No match |
 | `https://example.com` | `http://example.com` | No match: the password would travel unencrypted |
+| `http://example.com` | `https://example.com` | Match: many entries are from before the website had HTTPS |
 | `http://192.168.1.5:8080` | `http://192.168.1.5:8080` | Match: it was saved that way |
 | `https://router.local` | `http://router.local` | No match, see below |
 | `https://nas.local:5001` | `https://nas.local:5000` | No match: a different port can be a different program |
@@ -249,22 +255,21 @@ store.
 
 ## Decisions
 
-For the maintainer to make. The design above follows the recommendations.
+Agreed on 2026-12-31:
 
-1. **Only on a click, without access to all websites?** I recommend it. People who know other
-   password managers will miss the icons in forms and the offer to save new passwords. In return, a
-   mistake in the extension can't reach everything they do in the browser. More can be added later
-   as an option. Taking a permission back is harder.
-2. **How long does it stay connected?** I recommend the same rules as Harpo's pages: until the
-   browser is closed, or after 8 hours without use (`Auth__SessionHours`). So most people connect
-   once a day, with one click if they are signed in to Harpo already. The other way is to stay
-   connected for weeks behind a PIN. That is more convenient, but the token would have to be on the
-   disk, and somebody with the computer could try to guess the PIN.
-3. **May it fill at a similar address, after asking?** I recommend it. Many websites have their
-   sign-in at an address such as `login.example.com`, while the entry says `example.com`. Refusing
-   would be stricter, but then people copy the password, and nothing is checked at all.
-4. **Publish in the Chrome Web Store and at Firefox Add-ons, in the maintainer's name?** I
-   recommend both, once the security review is done. Without the stores only companies with managed
-   browsers and developers could use it. It means the fee, the privacy statement, and
-   publishing each update by hand, or letting GitHub do it with a key to the store account. I'd
-   start by hand.
+1. **Only on a click, without access to all websites.** People who know other password managers will
+   miss the icons in forms and the offer to save new passwords. In return, a mistake in the
+   extension can't reach everything they do in the browser. More can be added later as an option.
+   Taking a permission back is harder.
+2. **It stays connected as long as Harpo's pages do:** until the browser is closed, or after 8 hours
+   without use (`Auth__SessionHours`). So most people connect once a day, with one click if they are
+   signed in to Harpo already. The other way was to stay connected for weeks behind a PIN. That is
+   more convenient, but the token would have to be on the disk, and somebody with the computer could
+   try to guess the PIN.
+3. **It may fill at a similar address, after asking.** Many websites have their sign-in at an address
+   such as `login.example.com`, while the entry says `example.com`. Refusing would be stricter, but
+   then people copy the password, and nothing is checked at all.
+4. **It will be in the Chrome Web Store and at Firefox Add-ons, in the maintainer's name,** once the
+   security review is done. Without the stores only companies with managed browsers and developers
+   could use it. It means the fee, the privacy statement, and publishing each update. That is done by
+   hand at first, so that no key to the store account lies at GitHub.

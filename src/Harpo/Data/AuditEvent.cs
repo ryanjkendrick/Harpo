@@ -95,6 +95,9 @@ public static class AuditActions
     public const string BackupFailure = "backup.failure";
     /// <summary>The database was replaced with a backup, on the server; the detail says how far back it goes.</summary>
     public const string BackupRestore = "backup.restore";
+    /// <summary>Someone connected the browser extension; what it copies and fills in is <see cref="PasswordCopy"/> and <see cref="TotpReveal"/>, with the detail saying so.</summary>
+    public const string ExtensionConnect = "extension.connect";
+    public const string ExtensionDisconnect = "extension.disconnect";
     /// <summary>Someone signed in (see <see cref="Services.SignInAudit"/> for this and the next four).</summary>
     public const string LoginSuccess = "login.success";
     /// <summary>The directory refused a name and password. Names an account only if Harpo knows it.</summary>

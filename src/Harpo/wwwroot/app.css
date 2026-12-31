@@ -239,6 +239,8 @@ input:focus, select:focus, textarea:focus {
 .name-in-use p, .name-belongings p { margin: 0; }
 .reset-history, .codes-removed-history { margin-bottom: 1rem; }
 .reset-history ul, .codes-removed-history ul { margin: .4rem 0 0; }
+.connections { list-style: none; margin: 0; padding: 0; }
+.connections li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .4rem 0; }
 
 .badge {
     display: inline-block;

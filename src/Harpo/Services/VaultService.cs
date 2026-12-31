@@ -1,4 +1,5 @@
 using Harpo.Data;
+using Harpo.Extension;
 using Harpo.Import;
 using Harpo.Security;
 using Microsoft.EntityFrameworkCore;
@@ -33,7 +34,7 @@ public sealed record EntryFields(string Name, string Icon, string Url, string Us
 /// </summary>
 public sealed record EntryMatch(
     Guid EntryId, string Name, string Icon, string Url, string Username,
-    Guid GroupId, string GroupName, bool GroupIsPersonal);
+    Guid GroupId, string GroupName, bool GroupIsPersonal, bool HasCode = false);
 
 public sealed record RevisionView(Guid RevisionId, string CreatedBy, DateTime CreatedAtUtc, bool IsCurrent);
 
@@ -199,13 +200,39 @@ public class VaultService
     public async Task<List<EntryMatch>> SearchEntriesAsync(
         UserContext user, string term, int limit = 50, CancellationToken ct = default, Guid? excludeGroupId = null)
     {
-        await _sessions.RequireLiveAsync(user, ct);
         term = (term ?? "").Trim();
         if (term.Length == 0 || limit <= 0)
         {
+            await _sessions.RequireLiveAsync(user, ct);
             return [];
         }
+        return InOrder((await CandidatesAsync(user, excludeGroupId, ct))
+            .Where(e => e.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                        || e.Url.Contains(term, StringComparison.OrdinalIgnoreCase)
+                        || e.Username.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .Take(limit).ToList();
+    }
 
+    /// <summary>
+    /// The entries saved for a website, for the browser extension: those for this very one first, then
+    /// similar ones, then those that are for the same address but not to be filled in there.
+    /// </summary>
+    public async Task<List<EntryMatch>> GetEntriesForWebsiteAsync(UserContext user, Website page, int limit, CancellationToken ct = default) =>
+        InOrder(await CandidatesAsync(user, null, ct))
+            .Select(e => (Entry: e, Match: Website.OfEntry(e.Url)?.Match(page) ?? WebsiteMatch.None))
+            .Where(e => e.Match != WebsiteMatch.None)
+            .OrderBy(e => e.Match) // keeps the order otherwise
+            .Take(limit).Select(e => e.Entry).ToList();
+
+    private static IEnumerable<EntryMatch> InOrder(IEnumerable<EntryMatch> entries) => entries
+        .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(e => e.GroupName, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(e => e.EntryId);
+
+    /// <summary>Every entry in the vaults the user can see. Only the plain-text columns are read.</summary>
+    private async Task<IEnumerable<EntryMatch>> CandidatesAsync(UserContext user, Guid? excludeGroupId, CancellationToken ct)
+    {
+        await _sessions.RequireLiveAsync(user, ct);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var memberOf = await db.GroupMembers
             .Where(m => !m.IsDeleted && m.Username == user.Username)
@@ -226,27 +253,19 @@ public class VaultService
 
         // Matched in memory rather than with LIKE/instr: SQLite folds case for
         // ASCII only, and this must agree with the vault page's own filter
-        // (OrdinalIgnoreCase). Only the plain-text columns are read.
+        // (OrdinalIgnoreCase).
         var groupIds = groups.Select(g => g.Id).ToList();
         var candidates = await db.PasswordEntries
             .Where(e => !e.IsDeleted && groupIds.Contains(e.GroupId))
-            .Select(e => new { e.Id, e.Name, e.Icon, e.Url, e.Username, e.GroupId })
+            .Select(e => new { e.Id, e.Name, e.Icon, e.Url, e.Username, e.GroupId, HasCode = e.EncryptedTotpSecret != null })
             .ToListAsync(ct);
         var groupById = groups.ToDictionary(g => g.Id);
 
         return candidates
-            .Where(e => e.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
-                        || e.Url.Contains(term, StringComparison.OrdinalIgnoreCase)
-                        || e.Username.Contains(term, StringComparison.OrdinalIgnoreCase))
             .Select(e => (Entry: e, Group: groupById[e.GroupId]))
-            .OrderBy(x => x.Entry.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Group.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Entry.Id)
-            .Take(limit)
             .Select(x => new EntryMatch(
                 x.Entry.Id, x.Entry.Name, x.Entry.Icon, x.Entry.Url, x.Entry.Username,
-                x.Group.Id, x.Group.Name, x.Group.OwnerUsername.Length > 0))
-            .ToList();
+                x.Group.Id, x.Group.Name, x.Group.OwnerUsername.Length > 0, x.Entry.HasCode));
     }
 
     public async Task<PasswordEntry> CreateEntryAsync(
@@ -606,10 +625,12 @@ public class VaultService
     /// Audited like a reveal, deduplicated so a code panel refreshing every
     /// rollover produces one trail event per viewing, not one per 30 seconds.
     /// </summary>
-    public async Task<TotpCode> GetTotpCodeAsync(UserContext user, Guid entryId, CancellationToken ct = default)
+    /// <param name="extension">As in <see cref="RevealPasswordAsync"/>.</param>
+    public async Task<TotpCode> GetTotpCodeAsync(UserContext user, Guid entryId, CancellationToken ct = default, ExtensionUse? extension = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entry = await RequireEntryAsync(db, user, entryId, ct);
+        var detail = extension?.Check(entry.Url) ?? "";
         if (entry.EncryptedTotpSecret is null)
         {
             throw new VaultNotFoundException("This entry has no 2FA secret.");
@@ -617,15 +638,15 @@ public class VaultService
         var stored = _crypto.Decrypt(entry.EncryptedTotpSecret);
         var code = Totp.GenerateCurrent(stored, _time.GetUtcNow());
 
-        if (_recentTotpAudits.TryAcquire((user.Username, entryId), TimeSpan.FromMinutes(2), out _))
+        if (_recentTotpAudits.TryAcquire((user.Username, entryId, detail), TimeSpan.FromMinutes(2), out _))
         {
-            await _audit.RecordAsync(user, AuditActions.TotpReveal, await DescribeEntryAsync(db, entry, ct),
+            await _audit.RecordAsync(user, AuditActions.TotpReveal, await DescribeEntryAsync(db, entry, ct), detail,
                 groupId: entry.GroupId, entryId: entry.Id);
         }
         return code;
     }
 
-    private readonly Cooldown<(string, Guid)> _recentTotpAudits;
+    private readonly Cooldown<(string, Guid, string)> _recentTotpAudits;
 
     public async Task ChangePasswordAsync(UserContext user, Guid entryId, string newPassword, CancellationToken ct = default)
     {
@@ -716,18 +737,20 @@ public class VaultService
     }
 
     /// <summary>Decrypts the current password of an entry (and audits the access).</summary>
+    /// <param name="extension">For the browser extension: refused if it is to be filled in at another website than the entry's.</param>
     public async Task<string> RevealPasswordAsync(
-        UserContext user, Guid entryId, RevealPurpose purpose = RevealPurpose.View, CancellationToken ct = default)
+        UserContext user, Guid entryId, RevealPurpose purpose = RevealPurpose.View, CancellationToken ct = default, ExtensionUse? extension = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entry = await RequireEntryAsync(db, user, entryId, ct);
+        var detail = extension?.Check(entry.Url) ?? "";
         var latest = await LatestRevisionAsync(db, entry.Id, ct)
             ?? throw new VaultNotFoundException("This entry has no password yet (it may still be replicating).");
         var plaintext = _crypto.Decrypt(latest.EncryptedPassword);
         await _audit.RecordAsync(
             user,
             purpose == RevealPurpose.Copy ? AuditActions.PasswordCopy : AuditActions.PasswordReveal,
-            await DescribeEntryAsync(db, entry, ct),
+            await DescribeEntryAsync(db, entry, ct), detail,
             groupId: entry.GroupId, entryId: entry.Id);
         return plaintext;
     }

@@ -15,7 +15,7 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225050740_AddLinkedAccounts";
+    public override string LastMigrationId => "20261231013420_AddExtensionConnections";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -367,6 +367,41 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OriginSiteId", "OriginSeq");
 
                 b.ToTable("CustomIcons");
+            });
+
+        modelBuilder.Entity("Harpo.Data.ExtensionConnection", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Browser")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("ConnectedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("LastUsedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("SessionId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("TokenHash")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("SessionId")
+                    .IsUnique();
+
+                b.HasIndex("TokenHash")
+                    .IsUnique();
+
+                b.ToTable("ExtensionConnections");
             });
 
         modelBuilder.Entity("Harpo.Data.Group", b =>

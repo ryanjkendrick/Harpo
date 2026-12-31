@@ -19,6 +19,12 @@ public sealed record UserContext(string Username, string DisplayName, bool IsSit
     /// </summary>
     public string? SessionId { get; init; }
 
+    /// <summary>
+    /// Somebody acting only as a member, whatever else they are: <see cref="IsSiteAdmin"/> is false though
+    /// their session may be a site administrator's. For the browser extension.
+    /// </summary>
+    public bool IsMemberOnly { get; init; }
+
     /// <summary>What Harpo does by itself.</summary>
     public static readonly UserContext Server = new("server", "Server", IsSiteAdmin: true);
 

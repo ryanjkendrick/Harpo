@@ -394,11 +394,17 @@ public sealed class SessionService
         var session = await FindLiveAsync(user.SessionId, touch: activity, ct);
         // The claims were issued together with the row, so these match; checked
         // anyway so a mismatch can only ever deny.
-        if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin || session.LinkId != user.LinkId)
+        if (session is null || session.Username != user.Username || (session.IsSiteAdmin != user.IsSiteAdmin && !(user is { IsMemberOnly: true, IsSiteAdmin: false })) || session.LinkId != user.LinkId)
         {
             throw new VaultAccessDeniedException(SessionEndedMessage) { SessionEnded = true };
         }
     }
+
+    /// <summary>Whose session it is, without the rights of a site administrator; null once it has ended. Counts as activity.</summary>
+    public async Task<UserContext?> FindMemberAsync(string sessionId, CancellationToken ct = default) =>
+        await FindLiveAsync(sessionId, touch: true, ct) is { } session
+            ? new UserContext(session.Username, session.Username, IsSiteAdmin: false) { IsMemberOnly = true, SessionId = session.Id, LinkId = session.LinkId }
+            : null;
 
     private async Task<UserSession?> FindLiveAsync(string? sessionId, bool touch, CancellationToken ct)
     {
@@ -711,6 +717,8 @@ public sealed class SessionService
                 purged += deleted;
             }
         }
+        // They count for nothing without their session, so this only tidies up.
+        await db.ExtensionConnections.Where(c => !db.UserSessions.Any(s => s.Id == c.SessionId)).ExecuteDeleteAsync(ct);
         return purged;
     }
 }

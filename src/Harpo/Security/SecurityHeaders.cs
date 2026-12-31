@@ -46,6 +46,13 @@ public static partial class SecurityHeaders
             + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     }
 
+    /// <summary>
+    /// Lets the forms of this one page lead on to <paramref name="origin"/>. Browsers hold to the policy
+    /// also where the answer to a form sends them, so the browser extension would never get its code.
+    /// </summary>
+    internal static void AllowFormsTo(HttpContext context, string origin) =>
+        context.Response.Headers.ContentSecurityPolicy = AppPolicy(context.Request.Host).Replace("form-action 'self'", $"form-action 'self' {origin}");
+
     // The Host header ends up inside a header we send back, so only plain host
     // syntax is ever echoed: a name or IPv4 address, or a bracketed IPv6
     // literal, with an optional port.

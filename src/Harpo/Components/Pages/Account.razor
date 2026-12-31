@@ -4,6 +4,8 @@
 @inject SecondFactorService Codes
 @inject SignInLinkService Links
 @inject OidcOptions Provider
+@inject ExtensionService Extension
+@using Harpo.Extension
 
 <PageTitle>Your account · Harpo</PageTitle>
 
@@ -78,6 +80,34 @@
                 <a class="btn btn-primary" href="/account/codes">Set up one-time codes</a>
             }
         </section>
+    }
+
+    @if (_connections.Count > 0)
+    {
+        <section class="panel" id="extension">
+            <h2>Browser extension</h2>
+            <p class="muted">These browsers can fill in and copy your passwords while you are signed in there.</p>
+            <ul class="connections">
+                @foreach (var connection in _connections)
+                {
+                    <li>
+                        <span>
+                            <strong>@connection.Browser</strong>@(connection.IsThisSession ? ", this browser" : ""), connected on
+                            @When(connection.ConnectedAtUtc), last used on @When(connection.LastUsedAtUtc)
+                        </span>
+                        <form method="post" @formname="@($"disconnect-{connection.Id}")" @onsubmit="() => DisconnectAsync(connection.Id)">
+                            <AntiforgeryToken />
+                            <button type="submit" class="btn btn-ghost btn-sm">Disconnect</button>
+                        </form>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+    @* As below: disconnected already, here or in the extension. *@
+    @if (_loaded && _posted is { } gone && gone.StartsWith("disconnect-") && _connections.All(c => $"disconnect-{c.Id}" != gone))
+    {
+        <form method="post" hidden @onsubmit="() => { }" @formname="@gone"></form>
     }
 
     @* Never shown: "I have read this" clicked twice needs a form of its name here, or the answer is a bare error page. *@
@@ -217,6 +247,8 @@
 
     private UserContext? _user;
     private List<LinkNotice> _linked = [];
+    private List<MyConnection> _connections = [];
+    private string? _posted;
     private MyAccount? _mine;
     private SecondFactorSummary? _codes;
     private List<CodeRemoval> _removals = [];
@@ -235,6 +267,9 @@
         _codes = await Codes.GetMineAsync(_user);
         _removals = await Codes.GetRemovalsAsync(_user);
         _linked = await Links.GetNoticesAsync(_user);
+        _connections = await Extension.GetMineAsync(_user);
+        _posted = HttpContext is { } http && HttpMethods.IsPost(http.Request.Method) && http.Request.HasFormContentType
+            ? (await http.Request.ReadFormAsync())["_handler"].ToString() : null;
         _loaded = true;
     }
 
@@ -271,6 +306,12 @@
     {
         await Links.DismissNoticesAsync(_user!, Ids(Linked!));
         _linked = await Links.GetNoticesAsync(_user!);
+    }
+
+    private async Task DisconnectAsync(Guid id)
+    {
+        await Extension.DisconnectAsync(_user!, id);
+        _connections = await Extension.GetMineAsync(_user!);
     }
 
     private static List<Guid> Ids(ReadModel read) =>
