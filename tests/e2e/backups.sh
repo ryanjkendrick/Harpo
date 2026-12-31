@@ -47,7 +47,7 @@ big() { # name, arguments for its volume...
   site "$1-first" -e Harpo__Backup__Enabled=false -v "$v:/data"
   wait_for "$1-first" "Now listening"
   docker stop -t 10 "$RUN-$1-first" >/dev/null
-  docker run -d --name "$RUN-$1-hold" -v "$v:/data" alpine:3.22 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
+  docker run -d --name "$RUN-$1-hold" -v "$v:/data" alpine:3.25 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
   for _ in $(seq 1 60); do docker exec "$RUN-$1-hold" test -e /tmp/ready 2>/dev/null && break; sleep 1; done
   docker exec -i "$RUN-$1-hold" sqlite3 /data/harpo.db >/dev/null <<SQL
 CREATE TABLE Marker (x);
@@ -78,7 +78,7 @@ filled() {
 
 # Everything at once, as each site spends most of the time waiting for its first backup.
 docker volume create "$RUN-share" >/dev/null
-docker run --rm -v "$RUN-share:/share" alpine:3.22 sh -c "mkdir /share/ours /share/closed; chown $UID_GID /share/ours; chmod 755 /share/closed; echo x > /share/ours/harpo-main-0000-20250101T000000Z.backup.part; chown $UID_GID /share/ours/*"
+docker run --rm -v "$RUN-share:/share" alpine:3.25 sh -c "mkdir /share/ours /share/closed; chown $UID_GID /share/ours; chmod 755 /share/closed; echo x > /share/ours/harpo-main-0000-20250101T000000Z.backup.part; chown $UID_GID /share/ours/*"
 docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt "o=size=16m,uid=$UID_GID,gid=$UID_GID" "$RUN-small" >/dev/null
 killed copying /data/harpo.db.backup-tmp & COPYING=$!
 killed moving '/data/backups/*.part' & MOVING=$!

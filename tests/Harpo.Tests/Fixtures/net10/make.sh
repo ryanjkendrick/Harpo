@@ -43,7 +43,7 @@ sign_in() { # name
 copy_out() { # volume name, files..., then target dir
   local v=$1; shift; local dir=${*: -1}; local files=("${@:1:$#-1}")
   mkdir -p "$OUT/$dir"
-  docker run --rm -v "$RUN-$v:/from:ro" -v "$OUT/$dir:/to" alpine:3.22 \
+  docker run --rm -v "$RUN-$v:/from:ro" -v "$OUT/$dir:/to" alpine:3.25 \
     sh -c "cd /from && cp ${files[*]} /to/ && chmod 644 /to/*"
 }
 
@@ -64,7 +64,7 @@ copy_out encrypted harpo.db encrypted
 
 # What SQLCipher 4 itself reads back, as the reference for the new engine. It reads copies:
 # closing a file opened in WAL mode folds the WAL in and deletes it.
-docker run --rm -v "$OUT:/src:ro" alpine:3.22 sh -c '
+docker run --rm -v "$OUT:/src:ro" alpine:3.25 sh -c '
   apk add --no-cache sqlcipher >/dev/null
   mkdir /f && cp -r /src/plain /src/encrypted /src/encrypted-wal /f/
   q() { printf "%s\n" "$2" "SELECT count(*) FROM sqlite_master;" "SELECT count(*) FROM UserSessions;" "SELECT max(MigrationId) FROM __EFMigrationsHistory;" \

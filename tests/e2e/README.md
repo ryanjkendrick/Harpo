@@ -126,7 +126,7 @@ leaves the data behind.
 
 - The two-site demo running: `docker compose -f docker-compose.multisite.yml up -d`
   (from the repo root)
-- Node 20+ and the `docker` CLI on PATH
+- Node 22.12+ and the `docker` CLI on PATH
 - Note: the offline suite **stops and restarts a container** mid-run:
   `harpo-alpha` (the demo's site alpha) by default, or `HARPO_CONTAINER`.
 

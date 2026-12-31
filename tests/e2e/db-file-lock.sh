@@ -26,7 +26,7 @@ trap cleanup EXIT
 
 V=$RUN-data
 docker volume create "$V" >/dev/null
-docker run -d --name "$RUN-hold" -v "$V:/data" alpine:3.22 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
+docker run -d --name "$RUN-hold" -v "$V:/data" alpine:3.25 sh -c 'apk add --no-cache sqlite >/dev/null && touch /tmp/ready; sleep 3600' >/dev/null
 for _ in $(seq 1 60); do docker exec "$RUN-hold" test -e /tmp/ready 2>/dev/null && break; sleep 1; done
 on() { docker exec -i "$RUN-hold" sh -c "$*"; }
 
