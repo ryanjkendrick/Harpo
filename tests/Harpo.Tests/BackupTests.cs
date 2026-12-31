@@ -487,9 +487,9 @@ public class BackupTests : IDisposable
         service.FolderPatience = TimeSpan.FromSeconds(2);
         service.Reached = step =>
         {
-            if (step == "writing") // a dozen times
+            if (step == "writing") // a dozen times, so far longer than two seconds in all: a busy computer may notice late
             {
-                Thread.Sleep(250);
+                Thread.Sleep(500);
             }
         };
 

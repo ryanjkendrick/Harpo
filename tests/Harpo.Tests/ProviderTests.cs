@@ -211,6 +211,11 @@ public sealed class ProviderSite : IAsyncDisposable
         public Task<bool> RevokeAsync(string encryptedRefreshToken) => Real.RevokeAsync(encryptedRefreshToken);
     }
 
+    private sealed class Late : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await Task.Delay(100);
+    }
+
     public FirstSignInService FirstTimes { get; }
 
     /// <summary>To have something happen just before a command to the database.</summary>
@@ -236,6 +241,16 @@ public sealed class ProviderSite : IAsyncDisposable
         builder.Services.AddSingleton(FirstTimes);
         builder.Services.Configure<OpenIdConnectOptions>(ProviderSignIn.Scheme, o => o.BackchannelHttpHandler = Provider);
         _app = builder.Build();
+        _app.Use((http, next) =>
+        {
+            // What a request does after its answer may come later than the browser's next step, as on a busy computer.
+            http.Response.OnStarting(() =>
+            {
+                http.Response.RegisterForDisposeAsync(new Late()); // the last one registered goes first
+                return Task.CompletedTask;
+            });
+            return next();
+        });
         _app.UseAuthentication();
         _app.MapProviderSignIn(settings);
         _app.MapGet("/who", (HttpContext http) => http.User.Claims.Select(c => $"{c.Type}={c.Value}"));
@@ -616,6 +631,79 @@ public class ProviderTests
             Assert.Contains($"Warning Nobody was signed in{(refusals[0].Target.Contains('@') ? " as ann@contoso.example" : "")}: {refusals[0].Detail}", site.Log);
             Assert.Equal(SignInAudit.UnknownAccount, refusals[0].Username);
         }
+    }
+
+    [Theory]
+    [InlineData("on the way back from the provider")]
+    [InlineData("between code and token")]
+    [InlineData("between token and claims")]
+    public async Task Whoever_signs_in_again_is_not_disturbed_by_the_end_of_their_last_session(string when)
+    {
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(Ann());
+        await site.Local.Sessions.EndAsync(Assert.Single(await site.SessionsAsync()).Id); // signed out
+        var first = Assert.Single(site.Provider.RefreshTokens).Key;
+        site.NewBrowser();
+        var asked = false;
+        site.Provider.Instead = request =>
+        {
+            if (!asked && request.RequestUri!.AbsolutePath == (when == "between code and token" ? "/token" : when == "between token and claims" ? "/me" : ""))
+            {
+                asked = true;
+                site.Local.Sessions.RevokeEndedAsync().GetAwaiter().GetResult();
+            }
+            // Keycloak, which has one session for both, forgets the new sign-in with the old one.
+            return site.Provider.Revoked.Count > 0 && request.RequestUri!.AbsolutePath is "/token" or "/me"
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized) : null;
+        };
+
+        var there = await site.GoAsync("/login/provider?returnUrl=%2Fgroups");
+        var back = site.Provider.Authorize(there, Ann());
+        if (when == "on the way back from the provider")
+        {
+            await site.Local.Sessions.RevokeEndedAsync();
+        }
+        Assert.Equal("/groups", (await site.GoAsync(back)).ToString());
+
+        site.Provider.Instead = null;
+        Assert.Empty(site.Provider.Revoked);
+        await site.SweepAsync(TimeSpan.FromSeconds(30));
+        Assert.Empty(site.Provider.Revoked); // nor later, while they are in
+        Assert.Contains(first, site.Provider.RefreshTokens.Keys);
+        Assert.Single(await site.SessionsAsync());
+    }
+
+    [Fact]
+    public async Task An_ended_session_is_revoked_once_whoever_was_signing_in_is_done_or_has_given_up()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(Ann());
+        await site.Local.Sessions.EndAsync(Assert.Single(await site.SessionsAsync()).Id);
+        site.NewBrowser();
+
+        await site.GoAsync("/login/provider"); // somebody who is asked for a password there, or closes the page
+        await site.Local.Sessions.RevokeEndedAsync();
+        Assert.Empty(site.Provider.Revoked);
+        await site.SweepAsync(TimeSpan.FromSeconds(30));
+        Assert.Single(site.Provider.Revoked);
+    }
+
+    [Fact]
+    public async Task On_a_busy_site_an_ended_session_is_not_kept_for_long()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        await site.SignInAsync(Ann());
+        await site.Local.Sessions.EndAsync(Assert.Single(await site.SessionsAsync()).Id);
+        for (var sweep = 1; sweep <= 10; sweep++)
+        {
+            site.NewBrowser();
+            await site.GoAsync("/login/provider");
+            Assert.Empty(site.Provider.Revoked);
+            site.Local.Site.Time.Advance(TimeSpan.FromSeconds(30));
+            await site.GoAsync("/login/provider");
+            await site.Local.Sessions.RevokeEndedAsync();
+        }
+        Assert.Single(site.Provider.Revoked);
     }
 
     [Fact]
