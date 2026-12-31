@@ -49,7 +49,7 @@ async function connect(address) {
 async function disconnectAndSay() {
     say("Disconnecting…");
     const told = await disconnect();
-    say(told ? "" : `The extension has forgotten its sign-in, but ${known} could not be reached. There the connection goes on until you `
+    say(told ? "" : `The extension has forgotten its sign-in, but ${known} did not confirm that. There the connection may go on until you `
         + "sign out of Harpo or end it under “Your account”.", !told);
 }
 

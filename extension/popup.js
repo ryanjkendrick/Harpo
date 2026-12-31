@@ -1,5 +1,5 @@
 // The window that opens with a click on Harpo's icon. Texts from Harpo and from websites are only ever set as text.
-import { Problem, ask, getAddress, getSession, permissionFor, wordsFor } from "./harpo.js";
+import { Problem, ask, getAddress, getSession, isOnOwnNetwork, permissionFor, wordsFor } from "./harpo.js";
 
 const $ = (id) => document.getElementById(id);
 // Characters that turn the direction of a text round can make one name look like another.
@@ -104,7 +104,7 @@ async function fillEntry(entry, similar) {
             throw new Problem("The password could not be filled in. Copy it instead.");
         }
         if (done.username === false) { // not if there is no field for it, as on the second of two pages
-            throw new Problem("The password is filled in, but the username could not be. Copy it instead.");
+            throw new Problem("The password is filled in, but the username is not. Copy it instead.");
         }
     }
     window.close();
@@ -145,13 +145,6 @@ function button(text, title, work, className = "") {
         }
     });
     return made;
-}
-
-/** Names that exist only in a network of one's own, and addresses without a name. Everything else can be faked without encryption. */
-function isOnOwnNetwork(origin) {
-    const host = new URL(origin).hostname;
-    return !host.includes(".") || /^[\d.]+$/.test(host) || host.startsWith("[")
-        || /\.(local|localhost|lan|home|internal|intranet|private|corp|test|home\.arpa)$/.test(host);
 }
 
 async function copy(text, what) {

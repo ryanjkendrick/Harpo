@@ -156,7 +156,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         check("nothing has been put into the page yet", same(await values(), { user: "", pass: "" }) && await web.evaluate(() => events.length === 0 && !globalThis.harpoPage));
         check("and no password was asked for", !popup.requests.includes("password"));
         const link = await popup.$eval("#found a", (a) => a.href);
-        check("the name leads to the entry in Harpo", link.startsWith(`${HARPO}${vault}?q=`), link);
+        check("the name leads to the entry in Harpo", link.startsWith(`${HARPO}${vault}?q=`) && ["Shop", "<b>Odd</b> & \"name\""].includes(new URL(link).searchParams.get("q")), link);
         await picture(popup, "entries");
         await click(popup, "Fill");
         await isClosed();

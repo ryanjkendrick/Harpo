@@ -71,7 +71,7 @@ needs a stack you can spare. The others start and remove sites of their own.
   hand**. Starts and removes a site of its own on port 8097, or `EXTENSION_PORT`, from the
   image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute. Connecting through single
   sign-on is in `single-sign-on.e2e.js`. No test writes to the real clipboard.
-- **`extension-forms.e2e.js`** — which fields the extension fills in, on more than sixty small
+- **`extension-forms.e2e.js`** — which fields the extension fills in, on more than eighty small
   forms: several forms on a page, components, pages that ask for the username first, one-time
   codes, fields that nobody can see. For a website it gets wrong, add its form here. Only the
   part that runs in a page, without Docker, in a few seconds.

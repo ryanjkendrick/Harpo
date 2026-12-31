@@ -185,7 +185,7 @@ it was saved for another website.
 | The page changes between the click and the filling | The address is checked again in the page, in the same step as the filling |
 | A frame with somebody else's form | The browser keeps the extension out of other websites' frames |
 | Hidden fields that collect passwords | Fields that are switched off, transparent, without a size or outside the page aren't filled in. A website can still cover a field, but then it is the right website, and gets the password anyway |
-| Somebody on the network puts up a fake page at an address saved with `http://` | On a page without encryption, filling asks first. Not on your own network: at IP addresses and names such as `nas` or `router.local` |
+| Somebody on the network puts up a fake page at an address saved with `http://` | On a page without encryption, filling asks first. Not on your own network: at private IP addresses such as `192.168.1.5`, and names such as `nas` or `router.local`. Those exist on every network, so on somebody else's Wi-Fi another device can have the same one |
 | A stolen token | It ends with the session, can't change or export anything, and has the limit per minute. The audit log shows what was taken |
 | A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions |
 | Another extension that pretends to be Harpo's | Harpo sends the code only to the official ones |

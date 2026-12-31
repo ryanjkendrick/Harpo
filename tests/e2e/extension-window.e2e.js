@@ -1,7 +1,9 @@
 // The browser extension's window and settings with a server in place of Harpo, which does what a real Harpo never
 // would: answer late, wrongly, from somewhere else or not at all. No Docker. With a real Harpo: extension.e2e.js.
 const { createHash } = require("crypto");
+const fs = require("fs");
 const http = require("http");
+const path = require("path");
 const puppeteer = require("puppeteer");
 const { copyExtension, driver, pageAt, until, sleep } = require("./extension-copy");
 
@@ -17,6 +19,7 @@ const own = `https://${copy.id}.chromiumapp.org`;
 const FORM = `<form onsubmit="return false"><input name="user"><input type="password" name="pass"></form>`;
 const PAGES = {
     "/form": FORM, "/nothing": "<p>Nothing here</p>",
+    "/code": `${FORM}<input name="otp">`, "/two": `${FORM}<iframe id="f" src="/inner"></iframe>`,
     "/stubborn": `${FORM}<script>document.querySelector("[name=user]").addEventListener("input", (e) => { e.target.value = ""; });</script>`,
     "/shown": `<form><input name="user"><input name="password"></form>`,
     "/frames": `${FORM}<iframe id="f" src="/inner"></iframe><script>onload = () => f.contentDocument.querySelector("[type=password]").focus()</script>`,
@@ -50,6 +53,7 @@ const harpo = http.createServer(async (request, response) => {
         response.writeHead(value?.status ?? (value ? 200 : 404), { "Content-Type": "application/json", "Cache-Control": "max-age=600" }).end(JSON.stringify(value?.answer ?? value ?? {}));
     }
 });
+usual["/slow/api/extension"] = () => new Promise(() => { });
 const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
 
 (async () => {
@@ -74,6 +78,24 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const kept = () => settings.evaluate(async () => ({ address: (await chrome.storage.local.get("address")).address, token: (await chrome.storage.session.get("session")).session?.token }));
         const state = (text) => until(() => settings.$eval("#state", (e, t) => e.offsetParent && e.textContent.startsWith(t), text));
 
+        // ---- what it may do, and which addresses it takes for what ----
+        const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "manifest.json"), "utf8"));
+        check("it asks for no more than the design says", same(manifest.permissions, ["activeTab", "identity", "scripting", "storage"]) && !manifest.host_permissions && !manifest.content_scripts && !manifest.externally_connectable && !manifest.web_accessible_resources
+            && same(manifest.optional_host_permissions, ["https://*/*", "http://localhost/*", "http://*.localhost/*", "http://127.0.0.1/*"]) && same(Object.keys(manifest.content_security_policy), ["extension_pages"])
+            && manifest.content_security_policy.extension_pages === "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https: http://localhost:* http://*.localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", JSON.stringify(manifest));
+        const wrong = await settings.evaluate(async (origins, typed) => {
+            const { isOnOwnNetwork, parseAddress } = await import("./harpo.js");
+            const parsed = (text) => { try { return parseAddress(text); } catch { return null; } };
+            return [...Object.entries(origins).filter(([host, own]) => isOnOwnNetwork(`http://${host}`) !== own), ...Object.entries(typed).filter(([text, origin]) => parsed(text) !== origin)];
+        }, {
+            ...Object.fromEntries(["nas", "router.local", "router.local:8080", "a.b.lan", "x.home.arpa", "app.internal", "10.0.0.5", "127.0.0.1", "172.16.0.1", "172.31.9.9", "192.168.1.5:8080", "169.254.1.1", "100.64.0.1", "[::1]", "[fd00::1]:81", "[fe80::1]"].map((h) => [h, true])),
+            ...Object.fromEntries(["example.com", "router.local.evil.com", "localhost.evil.com", "evillocal.com", "10.0.0.5.example.com", "1.2.3.4.nip.io", "8.8.8.8", "172.15.0.1", "172.32.0.1", "192.169.1.1", "100.128.0.1", "11.0.0.1", "[2001:4860:4860::8888]", "[::ffff:8.8.8.8]", "home.arpa.com"].map((h) => [h, false])),
+        }, {
+            "harpo.example.com": "https://harpo.example.com", " https://harpo.example.com:8443/vault?q=1 ": "https://harpo.example.com:8443", "http://localhost:8080": "http://localhost:8080", "http://harpo.localhost": "http://harpo.localhost",
+            "http://evil-localhost": null, "http://localhost.evil.com": null, "http://127.0.0.1.evil.com": null, "http://192.168.1.5": null, "ftp://harpo.example.com": null, "javascript:alert(1)": null, "https://ann@harpo.example.com": null, "": null,
+        });
+        check("which addresses are on one's own network, and which can be Harpo's", wrong.length === 0, JSON.stringify(wrong));
+
         // ---- connecting, when something is wrong ----
         const tryAddress = async () => {
             await settings.waitForSelector("#address-form:not([hidden])");
@@ -86,6 +108,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             ["a Harpo that sends the extension elsewhere", { "/api/extension": thief }, "does not answer"],
             ["one where the extension is switched off", { "/api/extension": () => ({ harpo: true, enabled: false, version: 1 }) }, "switched off"],
             ["one that is newer than the extension", { "/api/extension": () => ({ harpo: true, enabled: true, version: 2 }) }, "newer version of the extension"],
+            ["one that is older", { "/api/extension": () => ({ harpo: true, enabled: true, version: 0 }) }, "too old for the extension"],
             ["a page that cannot be opened", { "/connect-extension": (_, response) => response.destroy() }, "could not be opened"],
             ["an answer to another question", { "/connect-extension": back((q) => `${q.get("redirect_uri")}?code=c1&state=wrong`) }, "was not connected"],
             ["one that comes to another address", { "/connect-extension": back((q) => `${own}/other?code=c1&state=${q.get("state")}`) }, "was not connected"],
@@ -141,6 +164,8 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const hits = await popup.$eval("#hits", (e) => e.innerText);
         check("a late answer does not replace a newer one", hits.includes("found new") && !hits.includes("found old"), hits);
         const counts = [];
+        await search("many");
+        check("it says that there are more", !!await until(() => popup.$eval("#hits", (e) => e.innerText.includes("There are more than these 1."))));
         for (const [term, said] of [["one", "1 found."], ["many", "More than 1 found."], ["none", "Nothing found."]]) {
             await search(term);
             counts.push(!!await until(() => popup.$eval("#count", (e, s) => e.textContent === s, said), 3000));
@@ -176,6 +201,14 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         await click(popup, "Fill in here");
         await isClosed();
         check("and one yes answers both", asked("/password")[0]?.body.similar === true);
+        await ask(site("shop.example.com", "/code"));
+        await click(popup, "Cancel");
+        await click(popup, "Fill code");
+        question = await until(() => popup.$eval(".question:not([hidden])", (e) => e.innerText), 1500);
+        const early = asked("/code").length;
+        await click(popup, "Fill in here");
+        await isClosed();
+        check("the one-time code is asked about, too, and a yes fills in only that", question?.includes("not encrypted") && early === 0 && same(await values(), ["", "", "123456"]) && asked("/password").length === 0, `${question} ${JSON.stringify(await values())}`);
         const quiet = [];
         for (const address of [site("127.0.0.1"), site("router.test"), site("localhost")]) { // .test exists only in networks of one's own
             quiet.push(await ask(address) === null && await isClosed() && same(await values(), ["ann", "correct horse"]));
@@ -198,13 +231,17 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const problem = await problemOf(popup);
         check("without a form it says what to do, and the focus stays", problem?.includes("Click into its first field") && await until(() => popup.evaluate(() => document.activeElement.textContent === "Fill")), problem);
         await close(popup);
-        for (const [name, where, expected, said] of [["a username that the page does not take", "/stubborn", ["", "correct horse"], "the username could not be"], ["a password that the page shows", "/shown", ["ann", ""], "Only the username is filled in"]]) {
+        for (const [name, where, expected, said] of [["a username that the page does not take", "/stubborn", ["", "correct horse"], "but the username is not"], ["a password that the page shows", "/shown", ["ann", ""], "Only the username is filled in"]]) {
             popup = await open(site("shop.test", where));
             await click(popup, "Fill");
             const told = await problemOf(popup);
             check(`the window stays and says so: ${name}`, told?.includes(said) && same(await values(), expected), `${told} ${JSON.stringify(await values())}`);
             await close(popup);
         }
+        popup = await open(site("shop.test", "/two"));
+        await click(popup, "Fill");
+        await isClosed();
+        check("of two forms, the page's own if nobody has clicked into one", same(await values(), ["ann", "correct horse"]) && same(await values(await (await web.$("#f")).contentFrame()), ["", ""]));
         popup = await open(site("shop.test", "/frames"));
         await click(popup, "Fill");
         await isClosed();
@@ -230,11 +267,35 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         });
         check("an old sign-in that has ended does not end a newer one", same(late, [true, "newer"]), JSON.stringify(late));
 
+        const patience = await settings.evaluate(async (address) => {
+            const harpo = await import("./harpo.js");
+            const real = AbortSignal.timeout;
+            const waited = [];
+            AbortSignal.timeout = (ms) => { waited.push(ms); return real.call(AbortSignal, 300); }; // not to wait as long here
+            const said = await harpo.requireHarpo(address).catch((e) => e.message);
+            AbortSignal.timeout = real;
+            return [said, waited];
+        }, `${HARPO}/slow`);
+        check("it does not wait for ever", patience[0].includes("does not answer") && same(patience[1], [15000]), JSON.stringify(patience));
+
+        const told = [];
+        for (const answer of [{ status: 500, answer: {} }, { status: 401, answer: {} }, { status: 404, answer: {} }]) {
+            answers = { "/api/extension/disconnect": () => answer };
+            told.push(await settings.evaluate(async () => {
+                const harpo = await import("./harpo.js");
+                const session = await harpo.getSession();
+                const told = await harpo.disconnect();
+                await harpo.setSession(session);
+                return told;
+            }));
+        }
+        check("only an answer that means the end counts as one", same(told, [false, true, true]), told.join());
+
         answers = { "/api/extension/disconnect": (_, response) => response.destroy() };
         await settings.bringToFront();
         await settings.click("#disconnect");
         const left = await problemOf(settings);
-        check("Disconnect says so if Harpo could not be told", left?.includes("could not be reached") && left.includes("Your account") && !(await kept()).token && await state(`Not connected to ${HARPO}`), left);
+        check("Disconnect says so if Harpo could not be told", left?.includes("did not confirm") && left.includes("Your account") && !(await kept()).token && await state(`Not connected to ${HARPO}`), left);
 
         // ---- from the window, and back to it ----
         let moved;
@@ -250,6 +311,24 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const seenThere = await popup?.evaluate(() => document.body.innerText);
         check("the window comes back after connecting, and does not call a website none", seenThere?.includes("cannot see this page") && seenThere.includes("click Harpo's icon again"), seenThere);
         if (popup) { await close(popup); }
+
+        await settings.evaluate(() => chrome.storage.session.remove("session"));
+        answers = { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) };
+        popup = await open(site("shop.test"));
+        await popup.evaluate(() => { document.querySelector("#connect-button").click(); window.close(); });
+        await isClosed();
+        await until(() => settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem));
+        const twice = [];
+        for (let i = 0; i < 2; i++) {
+            popup = await open(site("shop.test"));
+            twice.push(await popup.$eval("#problem", (e) => e.textContent));
+            await close(popup);
+        }
+        check("what went wrong is said when the window is opened again, and once", same(twice, ["The extension was not connected.", ""]), twice.join(" | "));
+        answers = {};
+        await settings.bringToFront();
+        await settings.evaluate(() => chrome.runtime.sendMessage({ type: "connect" }));
+        await state("Connected");
 
         // ---- another Harpo ----
         await settings.bringToFront();

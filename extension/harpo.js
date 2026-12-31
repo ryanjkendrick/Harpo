@@ -37,6 +37,24 @@ export function permissionFor(address) {
     return { origins: [`${url.protocol}//${url.hostname}/*`] };
 }
 
+/**
+ * Whether an address can only be on a network of one's own: names that the internet does not have, and private numbers.
+ * There, no encryption is normal. Anywhere else it is a reason to ask before filling in.
+ */
+export function isOnOwnNetwork(origin) {
+    const host = new URL(origin).hostname;
+    const number = host.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+    if (number) {
+        const [a, b] = [Number(number[1]), Number(number[2])];
+        return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
+            || (a === 100 && b >= 64 && b <= 127); // also used by some private networks between computers
+    }
+    if (host.startsWith("[")) {
+        return host === "[::1]" || /^\[(f[cd][0-9a-f]|fe[89ab])[0-9a-f]:/.test(host);
+    }
+    return !host.includes(".") || /\.(local|localhost|lan|home|internal|intranet|private|corp|test|home\.arpa)$/.test(host);
+}
+
 /** What to say about an error: only what was written for people. */
 export function wordsFor(error) {
     if (error instanceof Problem) {
@@ -114,7 +132,7 @@ export async function ask(what, body = {}) {
     throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
 }
 
-/** Ends the connection here at once, and at Harpo. False if Harpo could not be told: there it goes on until it ends by itself. */
+/** Ends the connection here at once, and at Harpo. False if Harpo has not confirmed it: there it goes on until it ends by itself. */
 export async function disconnect() {
     const session = await getSession();
     if (!session) {
@@ -123,7 +141,7 @@ export async function disconnect() {
     await setSession(null);
     try {
         const { status } = await tell(session, "disconnect");
-        return status === 200 || status === 401; // 401: it had ended already
+        return [200, 401, 404].includes(status); // it had ended already, or the extension is switched off there
     } catch {
         return false;
     }

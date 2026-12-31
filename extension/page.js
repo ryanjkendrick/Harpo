@@ -20,12 +20,17 @@ globalThis.harpoPage = (() => {
     const htmlOf = getter(Document, "documentElement");
     const activeIn = (root) => getter(root instanceof Document ? Document : ShadowRoot, "activeElement")(root);
 
+    const above = (element) => { // the component that an element is in
+        const root = rootOf(element);
+        return root instanceof ShadowRoot ? root.host : null;
+    };
+
     const purposes = (input) => attribute(input, "autocomplete").toLowerCase().split(/\s+/);
     const words = (texts) => texts.join(" ").toLowerCase().replace(/[_-]/g, " ");
 
     /** What the page calls a field, in words. */
     function names(input) {
-        const host = rootOf(input).host; // a component may say it for the field inside
+        const host = above(input); // a component may say it for the field inside
         return words([input.name, input.id, input.placeholder, attribute(input, "aria-label"), ...[...(input.labels ?? [])].map((label) => label.textContent),
             ...(host ? ["name", "id", "label", "placeholder", "aria-label"].map((name) => attribute(host, name)) : [])]);
     }
@@ -40,7 +45,7 @@ globalThis.harpoPage = (() => {
     const LOGIN = /log ?(in|on)\b|sign ?(in|on)\b|anmeld|einlogg|connexion|connecter|iniciar|accedi|inloggen/;
     const REGISTER = /regist|sign ?up|join|(create|new|open).{0,12}account|enrol/;
     const NEWSLETTER = /newsletter|subscribe(?!r)|subscription|mailing list/;
-    const SEARCH = /\b(q|query)\b|search|suche|recherche|buscar/;
+    const SEARCH = /\b(q|query|recherche|buscar)\b|(?<!re)search|(?<!be)suche/; // not a researcher, nor a Besucher
     const WHO = /user|log ?in|sign ?in|\bident|account|member|e ?mail|benutzer|kunden|kennung|nutzer|utilisateur|usuario|utente|gebruiker/;
 
     // Every input in the order of the page, also those inside components (shadow roots).
@@ -58,7 +63,7 @@ globalThis.harpoPage = (() => {
         return found;
     }
 
-    const parentOf = (element) => slotOf(element) ?? aboveOf(element) ?? rootOf(element).host ?? null;
+    const parentOf = (element) => slotOf(element) ?? aboveOf(element) ?? above(element);
 
     // What a person can see and type into. A hidden field that collects passwords stays empty.
     function isUsable(input) {
@@ -91,11 +96,12 @@ globalThis.harpoPage = (() => {
 
     // The website's own word for a field counts before any guess from its name.
     const says = (input, ...wanted) => purposes(input).some((purpose) => wanted.includes(purpose));
-    const saysOther = (input, ...wanted) => purposes(input).some((purpose) => /^[a-z]/.test(purpose) && !["on", "off", "nope", "false", "section", ...wanted].includes(purpose));
+    // Only what means something: many websites write "none" or "new-password" just to switch off what browsers fill in.
+    const saysOther = (input) => purposes(input).some((purpose) => /^(cc-|tel|(given-|additional-|family-|nick)?name$|username$|email$|current-password$|honorific-|organization|street-address$|address-|postal-code$|country|bday|sex$|url$|transaction-)/.test(purpose));
 
     const isText = (input) => ["text", "email", "tel"].includes(input.type);
     const isPassword = (input) => input.type === "password" || (isText(input) && says(input, "current-password"));
-    const isSearch = (input) => SEARCH.test(names(input)) || /search/.test(attribute(input.form ?? input, "role"));
+    const isSearch = (input) => !says(input, "username", "email") && (SEARCH.test(names(input)) || /search/.test(attribute(input.form ?? input, "role")));
 
     function looksLikeCode(input) {
         if (says(input, "one-time-code")) {
@@ -138,7 +144,11 @@ globalThis.harpoPage = (() => {
         if (password) {
             const around = texts.filter((i) => i.form === password.form);
             const before = around.filter((i) => inputs.indexOf(i) < inputs.indexOf(password));
-            return { password, username: around.find((i) => says(i, "username")) ?? before.findLast((i) => says(i, "email") || WHO.test(names(i))) ?? before.at(-1) };
+            const username = around.find((i) => says(i, "username"))
+                ?? best(before.toReversed(), (i) => (says(i, "email") || /user|log ?in|e ?mail/.test(names(i)) ? 2 : WHO.test(names(i)) ? 1 : 0)); // the closest, if they are alike
+            // A field that is left empty, and may well have been the one.
+            const missed = !username && inputs.some((i) => isText(i) && i.form === password.form && inputs.indexOf(i) < inputs.indexOf(password) && !isSearch(i) && !i.value);
+            return { password, username, missed };
         }
         if (passwords.length > 0) {
             return {}; // only for new ones
@@ -150,49 +160,56 @@ globalThis.harpoPage = (() => {
                 && (says(i, "username", "email") || i.type === "email" || WHO.test(names(i)) || LOGIN.test(form)
                     || (/phone|mobile/.test(names(i)) && texts.filter((other) => other.form === i.form).length === 1));
         });
-        const username = focused(texts) ?? best(likely, (i) => (says(i, "username") ? 8 : 0) + (/user|log ?in|sign ?in/.test(names(i)) ? 4 : 0) + (LOGIN.test(namesOfForm(i.form)) ? 2 : 0));
+        const username = focused(texts.filter((i) => says(i, "username", "email") || !saysOther(i))) ?? best(likely, (i) => (says(i, "username") ? 8 : 0) + (/user|log ?in|sign ?in/.test(names(i)) ? 4 : 0) + (LOGIN.test(namesOfForm(i.form)) ? 2 : 0));
         // A password that is being shown looks like any other text. Better to say so than to guess.
         const shown = !!username && texts.some((i) => i !== username && i.form === username.form && /passwor[dt]|passphrase|kennwort/.test(names(i)) && !/hint|forgot|reset/.test(names(i)));
         return { username, shown };
     }
 
     // One box for each digit: six to eight in a row that are alike.
-    function codeBoxes(inputs) {
-        const isBox = (i) => i.maxLength === 1 || (boxOf(i).width <= 80 && !saysOther(i, "one-time-code"));
+    function codeRows(inputs) {
+        const isBox = (i) => i.maxLength === 1 || (boxOf(i).width <= 80 && !saysOther(i));
+        const rows = [];
         let row = [];
-        for (const input of [...inputs, null]) {
-            if (input && isBox(input) && (row.length === 0 || (input.type === row[0].type && Math.abs(boxOf(input).width - boxOf(row[0]).width) < 4))) {
+        for (const input of inputs) {
+            if (!isBox(input) || (row.length > 0 && (input.type !== row[0].type || Math.abs(boxOf(input).width - boxOf(row[0]).width) >= 4))) {
+                rows.push(row);
+                row = [];
+            }
+            if (isBox(input)) {
                 row.push(input);
-                continue;
             }
-            if (row.length >= 6 && row.length <= 8) {
-                return row;
-            }
-            row = input && isBox(input) ? [input] : [];
         }
-        return null;
+        return [...rows, row].filter(({ length }) => length >= 6 && length <= 8);
     }
 
     function codeFields() {
         const inputs = inputsIn(document).filter((i) => isUsable(i) && (isText(i) || ["number", "password"].includes(i.type)));
-        const boxes = codeBoxes(inputs);
-        if (boxes) {
-            return boxes;
+        const rows = codeRows(inputs);
+        // The first box may take the whole code, for browsers that fill it in themselves.
+        const certain = rows.find((row) => row.slice(1).every((i) => i.maxLength === 1) || says(row[0], "one-time-code"));
+        if (certain) {
+            return certain;
         }
         const likely = inputs.filter(looksLikeCode);
-        const field = likely.find((i) => says(i, "one-time-code")) ?? focused(likely) ?? likely[0]
-            ?? focused(inputs.filter((i) => i.type !== "password" && !saysOther(i)));
-        return field ? [field] : [];
+        const field = likely.find((i) => says(i, "one-time-code")) ?? focused(likely) ?? likely[0];
+        if (field) {
+            return [field];
+        }
+        // Narrow fields side by side can be anything, such as quantities. Not if there is something in them.
+        const row = rows.find((row) => row.every((i) => !i.value));
+        const clicked = focused(inputs.filter((i) => i.type !== "password" && !saysOther(i)));
+        return row ?? (clicked ? [clicked] : []);
     }
 
-    /** `tidied`: what the website may have made of it, such as lower case, and is still the same. */
-    function put(input, value, tidied = (text) => text) {
+    /** `isSame`: whether what the website has made of it, such as lower case, is still the same. */
+    function put(input, value, isSame = (now) => now === value) {
         input.focus();
         input.value = value;
         // As if it had been typed: many websites look only at these.
         input.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText" }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
-        return tidied(input.value) === tidied(value);
+        return isSame(input.value);
     }
 
     return {
@@ -214,16 +231,19 @@ globalThis.harpoPage = (() => {
             const done = {};
             if (code !== undefined) {
                 const fields = codeFields();
-                done.code = fields.length === 1 ? put(fields[0], code, (text) => text.replace(/[\s-]/g, ""))
+                done.code = fields.length === 1 ? put(fields[0], code, (now) => now.replace(/[\s-]/g, "") === code)
                     : fields.length === code.length && fields.map((field, i) => put(field, code[i])).every(Boolean);
                 return done;
             }
             const fields = signInFields();
             if (fields.username && username) {
-                done.username = put(fields.username, username, (text) => text.trim().toLowerCase());
+                done.username = put(fields.username, username, (now) => now.toLowerCase().includes(username.trim().toLowerCase()));
             }
             if (fields.password && password !== undefined) {
                 done.password = put(fields.password, password);
+            }
+            if (fields.missed && username) {
+                done.username = false;
             }
             if (fields.shown) {
                 done.shown = true;
