@@ -121,7 +121,10 @@ public sealed class SessionService
     private readonly IProviderSessions? _provider;
 
     // Refresh tokens of sessions that have ended, for SessionMaintenanceService: nobody signing out waits for the provider.
-    private readonly ConcurrentQueue<(Guid? LinkId, ProviderPerson? Person, string Token)> _toRevoke = new();
+    private readonly ConcurrentQueue<(Guid? LinkId, ProviderPerson? Person, string Token, DateTimeOffset Ended)> _toRevoke = new();
+
+    /// <summary>How long a session that has ended waits for others to have signed in, before the provider is told anyway.</summary>
+    internal static readonly TimeSpan RevokeAtLatest = TimeSpan.FromMinutes(5);
 
     // For the audit trail. Queued rather than written here: AuditService needs
     // this class to check its readers' sessions, so it cannot be needed back.
@@ -156,7 +159,11 @@ public sealed class SessionService
         _time = time;
         _logger = logger;
         _provider = provider;
+        ProviderSignIns = new ProviderSignInsUnderWay(time);
     }
+
+    /// <summary>For <see cref="RevokeEndedAsync"/>, which must not get in their way.</summary>
+    public ProviderSignInsUnderWay ProviderSignIns { get; }
 
     public TimeSpan Lifetime => TimeSpan.FromHours(Math.Max(_options.SessionHours, 1.0 / 60));
     public bool SlidingExpiration => _options.SlidingExpiration;
@@ -293,7 +300,7 @@ public sealed class SessionService
     {
         if (encryptedRefreshToken.Length > 0)
         {
-            _toRevoke.Enqueue((linkId, person, encryptedRefreshToken));
+            _toRevoke.Enqueue((linkId, person, encryptedRefreshToken, _time.GetUtcNow()));
         }
     }
 
@@ -302,12 +309,16 @@ public sealed class SessionService
     /// more, and they are of little use without Harpo's secret. Not while the person has another
     /// session here: Keycloak ends whatever Harpo has from the same browser, so somebody who
     /// signs out and in again would be signed out at the next check. The same goes for somebody who
-    /// was refused, or given another username, and is in now.
+    /// was refused, or given another username, and is in now. Nor while anybody is just signing in, who
+    /// may be the same person: it would fail half-way. On a site where that never stops, it goes ahead
+    /// after <see cref="RevokeAtLatest"/>: hardly anybody comes back at that very moment.
     /// </summary>
     public async Task RevokeEndedAsync(CancellationToken ct = default)
     {
-        while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryDequeue(out var ended))
+        while (!ct.IsCancellationRequested && _provider is not null && _toRevoke.TryPeek(out var ended)
+            && (!ProviderSignIns.Any || _time.GetUtcNow() - ended.Ended >= RevokeAtLatest))
         {
+            _toRevoke.TryDequeue(out _); // the same one, as nobody else takes any
             await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             {
                 var link = ended.LinkId is { } id ? await db.SignInLinks.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id, ct) : null;

@@ -250,6 +250,8 @@ Harpo re-checks everybody who is signed in every 15 minutes (`Auth__RevalidateMi
 - A refresh token is not revoked while the person has another session at the site. Keycloak
   would end that one, too, if it is in the same browser. Sites don't know of each other's sessions:
   signing out at one can end the one at another site in the same browser, at its next check.
+- Nor is one revoked while anybody is just signing in, for up to five minutes. If it were the same
+  person, Keycloak would end the new sign-in half-way, and they would have to try again.
 - **Google** sends a refresh token only the first time somebody agrees to it, so its
   users mostly get the last row. A shorter `Auth__SessionHours` helps.
 
