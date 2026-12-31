@@ -4,8 +4,7 @@ const { createHash } = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const puppeteer = require("puppeteer");
-const { copyExtension, driver, pageAt, until, sleep } = require("./extension-copy");
+const { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep } = require("./extension-copy");
 
 const results = [];
 function check(name, ok, detail = "") {
@@ -14,7 +13,6 @@ function check(name, ok, detail = "") {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = copyExtension(["http://localhost/*"]);
-const own = `https://${copy.id}.chromiumapp.org`;
 
 const FORM = `<form onsubmit="return false"><input name="user"><input type="password" name="pass"></form>`;
 const PAGES = {
@@ -23,7 +21,7 @@ const PAGES = {
     "/stubborn": `${FORM}<script>document.querySelector("[name=user]").addEventListener("input", (e) => { e.target.value = ""; });</script>`,
     "/shown": `<form><input name="user"><input name="password"></form>`,
     "/frames": `${FORM}<iframe id="f" src="/inner"></iframe><script>onload = () => f.contentDocument.querySelector("[type=password]").focus()</script>`,
-    "/inner": FORM,
+    "/inner": FORM, "/frame": `<p>Sign in below</p><iframe id="f" src="/inner"></iframe>`,
 };
 
 // ---- in place of Harpo ----
@@ -69,10 +67,10 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const HARPO = `http://localhost:${harpo.address().port}`;
         const SITES = websites.address().port;
         const site = (host, page = "/form") => `http://${host}:${SITES}${page}`;
-        browser = await puppeteer.launch({ headless: true, pipe: true, protocolTimeout: 20000, enableExtensions: [copy.folder], args: ["--host-resolver-rules=MAP *.test 127.0.0.1, MAP *.example.com 127.0.0.1"] });
+        browser = await launch(copy, ["shop.test", "other.test", "router.test", "shop.example.com", "login.example.com"], 20000);
         const settings = await pageAt(browser, `${copy.pages}options.html`);
         const web = await browser.newPage();
-        const { open, close, click, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, copy, web, HARPO);
+        const { open, close, click, clipboard, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, copy, web, HARPO);
         await settings.bringToFront(); // nothing can be clicked in a tab behind another one
         const values = (frame = web) => frame.evaluate(() => [...document.querySelectorAll("input")].map((i) => i.value));
         const kept = () => settings.evaluate(async () => ({ address: (await chrome.storage.local.get("address")).address, token: (await chrome.storage.session.get("session")).session?.token }));
@@ -96,6 +94,8 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         });
         check("which addresses are on one's own network, and which can be Harpo's", wrong.length === 0, JSON.stringify(wrong));
 
+        check("the settings show the id that Harpo knows the extension by", !!await until(() => settings.$eval("#id", (e, id) => e.textContent === id, copy.id)), await settings.$eval("#id", (e) => e.textContent));
+
         // ---- connecting, when something is wrong ----
         const tryAddress = async () => {
             await settings.waitForSelector("#address-form:not([hidden])");
@@ -104,14 +104,20 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         };
         const thief = (_, response) => { response.writeHead(307, { Location: site("localhost", "/thief") }).end(); };
         const back = (address) => (_, response, url) => { response.writeHead(302, { Location: address(url.searchParams) }).end(); };
+        // Where Chrome gives up by itself, Firefox leaves the window open, with its own words for what is wrong.
+        const closes = !FIREFOX ? undefined : async () => {
+            await until(() => seen.some((s) => s.path === "/connect-extension"));
+            await sleep(500);
+            await browser.closeWindows();
+        };
         for (const [name, given, said, during] of [
             ["a Harpo that sends the extension elsewhere", { "/api/extension": thief }, "does not answer"],
             ["one where the extension is switched off", { "/api/extension": () => ({ harpo: true, enabled: false, version: 1 }) }, "switched off"],
             ["one that is newer than the extension", { "/api/extension": () => ({ harpo: true, enabled: true, version: 2 }) }, "newer version of the extension"],
             ["one that is older", { "/api/extension": () => ({ harpo: true, enabled: true, version: 0 }) }, "too old for the extension"],
-            ["a page that cannot be opened", { "/connect-extension": (_, response) => response.destroy() }, "could not be opened"],
+            ["a page that cannot be opened", { "/connect-extension": (_, response) => response.destroy() }, FIREFOX ? "was closed before" : "could not be opened", closes],
             ["an answer to another question", { "/connect-extension": back((q) => `${q.get("redirect_uri")}?code=c1&state=wrong`) }, "was not connected"],
-            ["one that comes to another address", { "/connect-extension": back((q) => `${own}/other?code=c1&state=${q.get("state")}`) }, "was not connected"],
+            ["one that comes to another address", { "/connect-extension": back((q) => `${copy.redirect}/other?code=c1&state=${q.get("state")}`) }, FIREFOX ? "was closed before" : "was not connected", closes],
             ["Cancel", { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) }, "was not connected"],
             ["a window that somebody closes", { "/connect-extension": (_, response) => { response.writeHead(200, { "Content-Type": "text/html" }).end("Sign in"); } }, "was closed before", async () => {
                 await (await pageAt(browser, HARPO)).close();
@@ -119,14 +125,24 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             ["a code that Harpo does not take", { "/api/extension/connect": () => ({ status: 400, answer: { error: "The code is not valid any more." } }) }, "not valid any more"],
         ]) {
             answers = given;
-            const before = asked("/connect").length;
+            seen.length = 0;
             await tryAddress();
             await during?.();
             const problem = await problemOf(settings);
             const { address, token } = await kept();
-            check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length - before === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
+            check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
         }
         check("and nothing was asked for elsewhere", stolen.length === 0);
+        if (FIREFOX) { // nobody can answer Chrome's question
+            answers = {};
+            seen.length = 0;
+            await browser.refuseNext();
+            await tryAddress();
+            const problem = await problemOf(settings);
+            const { address, token } = await kept();
+            const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
+            check("nor without the access that somebody refuses", problem === "The extension cannot work without access to your Harpo." && !address && !token && same(origins, []) && seen.length === 0, JSON.stringify([problem, address, token, origins, seen.length]));
+        }
 
         // ---- connecting ----
         answers = {};
@@ -248,6 +264,52 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const frame = await (await web.$("#f")).contentFrame();
         check("of two forms, the one in a frame that somebody clicked into", same(await values(frame), ["ann", "correct horse"]) && same(await values(), ["", ""]), JSON.stringify([await values(), await values(frame)]));
 
+        // The browser has to find the very page of the frame gone: its address is that of the same website, before and after.
+        let answer;
+        answers = { "/api/extension/password": () => new Promise((done) => { answer = () => done({ password: "correct horse" }); }) };
+        popup = await open(site("shop.test", "/frame"));
+        await click(popup, "Fill");
+        await until(() => answer);
+        await web.evaluate(() => new Promise((done) => { f.onload = done; f.src = "/form"; }));
+        answer();
+        const changed = await problemOf(popup);
+        const inFrame = await (await web.$("#f")).contentFrame();
+        check("a frame that moves to another page of the website while Harpo is asked gets nothing", /cannot reach this page|page has changed/.test(changed) && await inFrame.evaluate(() => location.pathname) === "/form" && same(await values(inFrame), ["", ""]), `${changed} ${JSON.stringify(await values(inFrame))}`);
+        await close(popup);
+
+        // ---- copying ----
+        const slowly = (given) => async () => { await sleep(2000); return given; }; // longer than a click counts, see firefox.js
+        answers = { "/api/extension/password": slowly({ password: "correct horse" }), "/api/extension/code": slowly({ code: "123456", secondsLeft: 20 }) };
+        popup = await open(site("shop.test"));
+        // Firefox refuses it without a click. In Chrome the test has to.
+        if (FIREFOX) {
+            await browser.emptyClipboard();
+        } else {
+            await popup.evaluate(() => { navigator.clipboard.write = async () => { throw new DOMException("no", "NotAllowedError"); }; });
+        }
+        await popup.evaluate(() => { [...document.querySelectorAll("#found button")].find((b) => b.textContent === "Copy username").click(); });
+        const notAllowed = await problemOf(popup);
+        check("if the browser refuses to copy, it says so", notAllowed === "The browser did not allow copying. Click the button again." && !(await popup.$("#message:not(:empty)")) && !(await clipboard(popup)), notAllowed);
+        const late = [];
+        for (const label of ["Copy password", "Copy code"]) {
+            late.push(await copied(popup, () => click(popup, label)), await until(() => popup.$eval("#message:not(:empty)", (e) => e.textContent)));
+        }
+        const both = await copied(popup, async () => {
+            seen.length = 0;
+            await click(popup, "Copy password");
+            await until(() => asked("/password").length === 1);
+            await click(popup, "Copy username");
+        });
+        await sleep(2500); // until the password has come
+        const lasting = [both, await clipboard(popup), await popup.evaluate(() => document.querySelector("#message").textContent + document.querySelector("#problem").textContent)];
+        check("but does not replace what somebody has copied meanwhile", same(lasting, ["ann", "ann", "Username copied."]), JSON.stringify(lasting));
+        check("what Harpo sends late is copied, too", same(late, ["correct horse", "Password copied.", "123456", "One-time code (good for 20 more seconds) copied."]), JSON.stringify([late, await popup.$eval("#problem", (e) => e.textContent)]));
+        answers = { "/api/extension/password": () => ({ status: 429, answer: { error: "Too many passwords. Wait a minute." } }) };
+        await click(popup, "Copy password");
+        const refusal = await problemOf(popup);
+        check("and if Harpo refuses, its reason is said", refusal === "Too many passwords. Wait a minute.", refusal);
+        await close(popup);
+
         // ---- names that try to look like others ----
         answers = { "/api/extension/entries": () => ({ entries: [entry({ name: "x\u202Emoc.live\u202C", username: "\u202Emoc.live@nna" })], more: false }) };
         popup = await open(site("shop.test"));
@@ -258,14 +320,14 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
 
         // ---- the end of a connection ----
         answers = { "/api/extension/search": async () => { await sleep(600); return { status: 401, answer: { error: "Not connected any more." } }; } };
-        const late = await settings.evaluate(async () => {
+        const older = await settings.evaluate(async () => {
             const harpo = await import("./harpo.js");
             const asked = harpo.ask("search", { term: "x" }).catch((e) => e.connect);
             const session = await harpo.getSession();
             await harpo.setSession({ ...session, token: "newer" });
             return [await asked, (await harpo.getSession())?.token];
         });
-        check("an old sign-in that has ended does not end a newer one", same(late, [true, "newer"]), JSON.stringify(late));
+        check("an old sign-in that has ended does not end a newer one", same(older, [true, "newer"]), JSON.stringify(older));
 
         const patience = await settings.evaluate(async (address) => {
             const harpo = await import("./harpo.js");
@@ -298,14 +360,21 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         check("Disconnect says so if Harpo could not be told", left?.includes("did not confirm") && left.includes("Your account") && !(await kept()).token && await state(`Not connected to ${HARPO}`), left);
 
         // ---- from the window, and back to it ----
-        let moved;
-        const hasMoved = new Promise((done) => { moved = done; });
-        answers = { "/connect-extension": async (...all) => { await hasMoved; usual["/connect-extension"](...all); } };
-        popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); window.close(); });
-        await isClosed();
-        await web.goto(site("other.test"));
-        moved();
+        /** Clicks Connect. Harpo answers once the window is closed, as it is for people when the other one opens, and `work` is done. */
+        const connectAndLeave = async (answer, work) => {
+            let goOn;
+            const mayGoOn = new Promise((done) => { goOn = done; });
+            answers = { "/connect-extension": async (...all) => { await mayGoOn; answer(...all); } };
+            seen.length = 0;
+            popup = await open(site("shop.test"));
+            await click(popup, "Connect", "#connect");
+            await until(() => seen.some((s) => s.path === "/connect-extension")); // Chrome may have to start the extension's other part first
+            await popup.close().catch(() => { }); // closed already
+            await isClosed();
+            await work?.();
+            goOn();
+        };
+        await connectAndLeave(usual["/connect-extension"], () => web.goto(site("other.test")));
         const again = await until(windowTarget);
         popup = again && await ready();
         const seenThere = await popup?.evaluate(() => document.body.innerText);
@@ -313,10 +382,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         if (popup) { await close(popup); }
 
         await settings.evaluate(() => chrome.storage.session.remove("session"));
-        answers = { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) };
-        popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); window.close(); });
-        await isClosed();
+        await connectAndLeave(back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`));
         await until(() => settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem));
         const twice = [];
         for (let i = 0; i < 2; i++) {

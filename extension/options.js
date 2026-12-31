@@ -86,5 +86,6 @@ chrome.storage.onChanged.addListener(async () => {
 });
 const { shortcut } = (await chrome.commands.getAll()).find(({ name }) => name === "_execute_action") ?? {};
 $("shortcut").textContent = shortcut ? `, or press ${shortcut}` : "";
-$("id").textContent = chrome.runtime.id;
+// What Harpo knows it by. In Firefox that is not the id in the manifest, but one that Firefox makes from it.
+$("id").textContent = new URL(chrome.identity.getRedirectURL()).hostname.split(".")[0];
 await show();

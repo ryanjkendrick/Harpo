@@ -54,7 +54,8 @@ globalThis.harpoPage = (() => {
             if (element instanceof HTMLInputElement) {
                 found.push(element);
             } else if (element instanceof HTMLElement && !(element instanceof HTMLFormElement)) { // a form cannot have one
-                const inside = globalThis.chrome?.dom?.openOrClosedShadowRoot ? chrome.dom.openOrClosedShadowRoot(element) : element.shadowRoot;
+                // Chrome has a function for components that are closed to the page's own scripts, Firefox a property.
+                const inside = globalThis.chrome?.dom?.openOrClosedShadowRoot ? chrome.dom.openOrClosedShadowRoot(element) : element.openOrClosedShadowRoot ?? element.shadowRoot;
                 if (inside) {
                     inputsIn(inside, found);
                 }

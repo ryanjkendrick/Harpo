@@ -61,16 +61,18 @@ needs a stack you can spare. The others start and remove sites of their own.
   the extension until Harpo's pages ask them to sign in again.
   Starts and removes both sites, on port 8095, or `EXTENSION_PORT`, and the next one,
   from the image in `HARPO_IMAGE` (default `harpo:latest`). About two and a half minutes.
-- **`extension.e2e.js`** — the extension itself (`extension/`), in a real Chrome, with
+- **`extension.e2e.js`** — the extension itself (`extension/`), in a real browser, with
   websites that the script serves under names of its own. Connecting it from its settings
   and from its window, also with a one-time code; what the window lists; filling in, one
   page or two, similar addresses, one-time codes, copying. And where it must fill in
   nothing: other websites, their frames, fields that nobody can see, and a page that moves
-  away while Harpo is asked. The extension is a copy with a known id that may already reach
-  Harpo, as nobody can answer Chrome's question about that in a test: **try that question by
-  hand**. Starts and removes a site of its own on port 8097, or `EXTENSION_PORT`, from the
-  image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute. Connecting through single
-  sign-on is in `single-sign-on.e2e.js`. No test writes to the real clipboard.
+  away while Harpo is asked. In Chrome the extension is a copy with a known id that may already
+  reach Harpo, as nobody can answer Chrome's question about that in a test: **try that question
+  by hand**. In Firefox the test answers it. Starts and removes a site of its own on port 8097,
+  or `EXTENSION_PORT`, from the image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute.
+  Connecting through single sign-on is in `single-sign-on.e2e.js`, in Chrome only. No test writes
+  to your clipboard: Firefox has one of its own when it runs without a screen, and in Chrome the
+  last step is left out.
 - **`extension-forms.e2e.js`** — which fields the extension fills in, on more than eighty small
   forms: several forms on a page, components, pages that ask for the username first, one-time
   codes, fields that nobody can see. For a website it gets wrong, add its form here. Only the
@@ -78,6 +80,11 @@ needs a stack you can spare. The others start and remove sites of their own.
 - **`extension-window.e2e.js`** — the extension's window and settings with a server in place of
   Harpo that answers late, wrongly, from somewhere else or not at all, and the questions before
   filling in. Without Docker, in about twenty seconds.
+
+  These three run in Chrome, or with `HARPO_BROWSER=firefox` in the Firefox that is installed (153 or
+  newer; `FIREFOX_PATH` for one in another place). It gets a profile of its own and never touches
+  yours. `firefox.js` drives it: Puppeteer can't open an extension's window there. It can reach only
+  this computer. All three clean up after themselves also when you stop them with Ctrl+C.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

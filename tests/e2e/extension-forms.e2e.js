@@ -1,9 +1,9 @@
 // Which fields the browser extension fills in (extension/page.js), on many kinds of forms. Only the part that runs
-// in a page, in a real Chrome: no Harpo, no Docker, a few seconds. How it gets there is in extension.e2e.js.
+// in a page, in a real browser (HARPO_BROWSER: chrome or firefox): no Harpo, no Docker, a few seconds. How it gets there is in extension.e2e.js.
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const puppeteer = require("puppeteer");
+const { launch } = require("./extension-copy");
 
 const SCRIPT = fs.readFileSync(path.join(__dirname, "..", "..", "extension", "page.js"), "utf8");
 const [NAME, PASSWORD, CODE] = ["Ann@Example.com", "Correct horse 1", "590978"];
@@ -131,7 +131,7 @@ const CODES = [
         response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         response.end(`<!doctype html><title>Shop</title>${page}`);
     });
-    const browser = await puppeteer.launch({ headless: true });
+    const browser = await launch();
     try {
         await new Promise((done) => server.listen(0, "127.0.0.1", done));
         const tab = await browser.newPage();
@@ -140,8 +140,11 @@ const CODES = [
             for (const [name, html, expected, told, where = "/"] of list) {
                 page = html;
                 await tab.goto(origin + where);
+                if (html.includes("autofocus")) { // a moment later, in Firefox
+                    await tab.evaluate(async () => { for (let i = 0; i < 50 && !Document.prototype.querySelector.call(document, ":focus"); i++) { await new Promise((r) => setTimeout(r, 20)); } });
+                }
                 // In a world of its own, as the extension has it: there the page's own scripts change nothing.
-                const world = await tab.mainFrame().isolatedRealm();
+                const world = tab.isolated ?? tab.mainFrame().isolatedRealm();
                 const outcome = await world.evaluate((script, given) => {
                     try {
                         (0, eval)(script);

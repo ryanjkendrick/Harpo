@@ -9,6 +9,7 @@
     "test:session": "node session.e2e.js",
     "test:idle": "node idle-tab.e2e.js",
     "test:extension": "node extension-forms.e2e.js && node extension-window.e2e.js && node extension-api.e2e.js && node extension.e2e.js",
+    "test:extension-firefox": "export HARPO_BROWSER=firefox && node extension-forms.e2e.js && node extension-window.e2e.js && node extension.e2e.js",
     "test:accounts": "node accounts.e2e.js",
     "test:sso": "node single-sign-on.e2e.js",
     "shots": "node manual-screenshots.js",
