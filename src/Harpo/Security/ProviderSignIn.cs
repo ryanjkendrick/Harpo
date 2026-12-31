@@ -18,7 +18,7 @@ public static class ProviderSignIn
     public const string StartPath = "/login/provider";
 
     // What the provider said, from one step of the handler to the next.
-    private static readonly object ClaimsKey = new(), IssuerKey = new();
+    private static readonly object ClaimsKey = new(), IssuerKey = new(), VisitKey = new();
 
     public static void Add(IServiceCollection services, OidcOptions provider)
     {
@@ -79,7 +79,9 @@ public static class ProviderSignIn
             OnMessageReceived = context =>
             {
                 var http = context.HttpContext;
-                http.Response.RegisterForDispose(http.RequestServices.GetRequiredService<SessionService>().ProviderSignIns.Returned());
+                var visit = http.RequestServices.GetRequiredService<SessionService>().ProviderSignIns.Returned();
+                http.Items[VisitKey] = visit; // over before the answer is sent, see Done
+                http.Response.RegisterForDispose(visit); // or, whatever goes wrong, with the request
                 return Task.CompletedTask;
             },
             OnTokenValidated = context =>
@@ -113,12 +115,14 @@ public static class ProviderSignIn
                 {
                     http.Response.Redirect(ProblemUrl(outcome.Problem));
                 }
+                Done(context.HttpContext);
                 context.HandleResponse();
             },
             OnAccessDenied = context =>
             {
                 Logger(context.HttpContext).LogInformation("The provider did not let somebody in, or they turned back there");
                 context.Response.Redirect(ProblemUrl(ProviderProblem.Refused));
+                Done(context.HttpContext);
                 context.HandleResponse();
                 return Task.CompletedTask;
             },
@@ -129,11 +133,15 @@ public static class ProviderSignIn
                 Logger(context.HttpContext).Log(problem == ProviderProblem.Expired ? LogLevel.Information : LogLevel.Error,
                     "A sign-in through the provider failed: {Error}{Hint}", reason, Hint(provider, reason));
                 context.Response.Redirect(ProblemUrl(problem));
+                Done(context.HttpContext);
                 context.HandleResponse();
                 return Task.CompletedTask;
             },
         };
     }
+
+    /// <summary>They are in, or not. Nobody who has the answer should count as still on the way.</summary>
+    private static void Done(HttpContext http) => (http.Items[VisitKey] as IDisposable)?.Dispose();
 
     public static void MapProviderSignIn(this WebApplication app, OidcOptions provider) =>
         app.MapGet(StartPath, async (HttpContext http, SessionService sessions, string? returnUrl) =>

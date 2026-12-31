@@ -211,6 +211,11 @@ public sealed class ProviderSite : IAsyncDisposable
         public Task<bool> RevokeAsync(string encryptedRefreshToken) => Real.RevokeAsync(encryptedRefreshToken);
     }
 
+    private sealed class Late : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await Task.Delay(100);
+    }
+
     public FirstSignInService FirstTimes { get; }
 
     /// <summary>To have something happen just before a command to the database.</summary>
@@ -236,6 +241,16 @@ public sealed class ProviderSite : IAsyncDisposable
         builder.Services.AddSingleton(FirstTimes);
         builder.Services.Configure<OpenIdConnectOptions>(ProviderSignIn.Scheme, o => o.BackchannelHttpHandler = Provider);
         _app = builder.Build();
+        _app.Use((http, next) =>
+        {
+            // What a request does after its answer may come later than the browser's next step, as on a busy computer.
+            http.Response.OnStarting(() =>
+            {
+                http.Response.RegisterForDisposeAsync(new Late()); // the last one registered goes first
+                return Task.CompletedTask;
+            });
+            return next();
+        });
         _app.UseAuthentication();
         _app.MapProviderSignIn(settings);
         _app.MapGet("/who", (HttpContext http) => http.User.Claims.Select(c => $"{c.Type}={c.Value}"));
