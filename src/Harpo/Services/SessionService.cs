@@ -367,12 +367,23 @@ public sealed class SessionService
         return await DeleteAsync(db.UserSessions.Where(s => s.Username == normalized), ct);
     }
 
-    /// <summary>Ends every session of someone, on this site, but the one they are using.</summary>
+    /// <summary>Ends every session of someone, on this site, but the one they are using, and disconnects their extension from that.</summary>
     public async Task EndOthersAsync(UserContext user, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await DeleteAsync(db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId), ct);
+        await DisconnectExtensionAsync(db, user, ct);
     }
+
+    /// <summary>Somebody's extension is no longer connected to the session they are using, which goes on.</summary>
+    internal async Task DisconnectExtensionAsync(HarpoDbContext db, UserContext user, CancellationToken ct = default)
+    {
+        await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
+        ExtensionDisconnected?.Invoke(user.SessionId);
+    }
+
+    /// <summary>For <see cref="Extension.ExtensionService"/>, which may have given out a code for the session just before.</summary>
+    internal event Action<string?>? ExtensionDisconnected;
 
     /// <summary>
     /// Whether a request with the cookie shows that somebody is there. An open page's own connection does not:
@@ -405,11 +416,17 @@ public sealed class SessionService
         var session = await FindLiveAsync(user.SessionId, touch: activity, ct);
         // The claims were issued together with the row, so these match; checked
         // anyway so a mismatch can only ever deny.
-        if (session is null || session.Username != user.Username || session.IsSiteAdmin != user.IsSiteAdmin || session.LinkId != user.LinkId)
+        if (session is null || session.Username != user.Username || (session.IsSiteAdmin != user.IsSiteAdmin && !(user is { IsMemberOnly: true, IsSiteAdmin: false })) || session.LinkId != user.LinkId)
         {
             throw new VaultAccessDeniedException(SessionEndedMessage) { SessionEnded = true };
         }
     }
+
+    /// <summary>Whose session it is, without the rights of a site administrator; null once it has ended. Counts as activity.</summary>
+    public async Task<UserContext?> FindMemberAsync(string sessionId, CancellationToken ct = default) =>
+        await FindLiveAsync(sessionId, touch: true, ct) is { } session
+            ? new UserContext(session.Username, session.Username, IsSiteAdmin: false) { IsMemberOnly = true, SessionId = session.Id, LinkId = session.LinkId }
+            : null;
 
     private async Task<UserSession?> FindLiveAsync(string? sessionId, bool touch, CancellationToken ct)
     {
@@ -722,6 +739,8 @@ public sealed class SessionService
                 purged += deleted;
             }
         }
+        // They count for nothing without their session, so this only tidies up.
+        await db.ExtensionConnections.Where(c => !db.UserSessions.Any(s => s.Id == c.SessionId)).ExecuteDeleteAsync(ct);
         return purged;
     }
 }

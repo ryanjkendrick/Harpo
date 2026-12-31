@@ -3,6 +3,7 @@ using Harpo;
 using Harpo.Backups;
 using Harpo.Components;
 using Harpo.Data;
+using Harpo.Extension;
 using Harpo.Import;
 using Harpo.Offline;
 using Harpo.Replication;
@@ -14,6 +15,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 // We ship the SQLCipher build of SQLite (optional full-file encryption via
 // Harpo:DatabaseKey); with the Sqlite.Core packages the provider must be
@@ -40,6 +42,7 @@ builder.Services.AddCascadingAuthenticationState();
 // ---- Options ----
 builder.Services.Configure<SiteOptions>(builder.Configuration.GetSection("Harpo"));
 builder.Services.Configure<Harpo.Offline.OfflineOptions>(builder.Configuration.GetSection("Harpo:Offline"));
+builder.Services.Configure<ExtensionOptions>(builder.Configuration.GetSection("Harpo:Extension"));
 builder.Services.Configure<Harpo.Import.ExportOptions>(builder.Configuration.GetSection("Harpo:Export"));
 builder.Services.Configure<AuditOptions>(builder.Configuration.GetSection("Harpo:Audit"));
 builder.Services.Configure<HealthOptions>(builder.Configuration.GetSection("Harpo:Health"));
@@ -100,6 +103,7 @@ builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SecondFact
 // ---- Sessions: a server-side record behind every cookie (see SessionService) ----
 builder.Services.AddSingleton<SessionService>();
 builder.Services.AddHostedService<SessionMaintenanceService>();
+builder.Services.AddSingleton<ExtensionService>();
 // Open pages re-check their session every 30 s and fall back to the sign-in page once it ends.
 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider,
     SessionAuthenticationStateProvider>();
@@ -128,6 +132,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                 await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             }
         };
+        options.Events.OnSigningIn = BrowserSession.EndEarlierAsync;
     });
 // Cookie lifetime follows the session's (Auth:SessionHours, Auth:SlidingExpiration).
 builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -222,6 +227,7 @@ await Purging.FinishAsync(
 
 // Before the first request: how people sign in may have been changed since the last start.
 await app.Services.GetRequiredService<SessionService>().EndOutdatedAsync();
+await app.Services.GetRequiredService<ExtensionService>().StartAsync();
 if (await app.Services.GetRequiredService<SignInLinkService>().CountCutOffAsync() is > 0 and var cutOff)
 {
     app.Logger.LogWarning(
@@ -270,6 +276,7 @@ if (signInMethods.Provider)
 }
 app.MapReplicationEndpoints();
 app.MapOfflineEndpoints();
+app.MapExtensionEndpoints();
 app.MapExportEndpoints();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
@@ -298,26 +305,42 @@ app.MapGet("/api/icons/{id:guid}", async (Guid id, IconService icons, HttpContex
     return Results.File(icon.Value.Data, icon.Value.ContentType);
 }).RequireAuthorization();
 
-app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions, SignInAudit signIns) =>
+app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions, SignInAudit signIns, IOptionsMonitor<CookieAuthenticationOptions> cookies) =>
 {
-    try
+    var user = context.User;
+    if (user.Identity?.IsAuthenticated == true)
     {
-        await antiforgery.ValidateRequestAsync(context);
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return Results.BadRequest();
+        }
     }
-    catch (AntiforgeryValidationException)
+    else
     {
-        return Results.BadRequest();
+        // From a page left open for longer than its cookie lasts. The page's token is made for whoever the cookie names, so
+        // it cannot be checked any more. The session may still be there, kept going by the extension.
+        if (BrowserSession.Find(context, cookies.Get(CookieAuthenticationDefaults.AuthenticationScheme)) is not { } earlier)
+        {
+            // Browsers leave the cookie out when another website sends somebody here (SameSite). Nothing may happen then, and
+            // above all the cookie must stay: without it nobody could end the session it belongs to, or the extension's connection.
+            return Results.LocalRedirect("/login");
+        }
+        user = earlier;
     }
     // Ending the session, not just deleting this browser's cookie, is what signs
     // out every other tab and every page still open on it.
-    if (await sessions.EndAsync(context.User.FindFirstValue(HarpoClaims.SessionId))
-        && context.User.Identity?.Name is { Length: > 0 } username)
+    if (await sessions.EndAsync(user.FindFirstValue(HarpoClaims.SessionId))
+        && user.Identity?.Name is { Length: > 0 } username)
     {
         await signIns.SignedOutAsync(username);
     }
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     // Someone from a provider is still signed in there, so that page offers to end that too.
-    return Results.LocalRedirect(context.User.HasClaim(c => c.Type == HarpoClaims.LinkId) ? "/login?SignedOut=true" : "/login");
+    return Results.LocalRedirect(user.HasClaim(c => c.Type == HarpoClaims.LinkId) ? "/login?SignedOut=true" : "/login");
 }).AllowAnonymous();
 
 app.Run();

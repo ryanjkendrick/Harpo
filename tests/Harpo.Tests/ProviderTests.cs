@@ -542,6 +542,40 @@ public class ProviderTests
     }
 
     [Fact]
+    public async Task The_extension_works_after_single_sign_on_and_ends_with_the_link()
+    {
+        await using var site = await ProviderSite.StartAsync();
+        var (db, options, address, secret) = (site.Local.Site.Db, new Harpo.Extension.ExtensionOptions { AllowedIds = new string('a', 32) }, $"https://{new string('a', 32)}.chromiumapp.org/", new string('s', 43));
+        var extension = new Harpo.Extension.ExtensionService(db, site.Local.Sessions, site.Local.Site.Audit, Options.Create(options), site.Local.Site.Time, NullLogger<Harpo.Extension.ExtensionService>.Instance);
+        await site.SignInAsync(Ann());
+        var session = Assert.Single(await site.SessionsAsync());
+        var ann = new UserContext(session.Username, session.Username, session.IsSiteAdmin) { SessionId = session.Id, LinkId = session.LinkId };
+        var code = await extension.GrantAsync(ann, address, WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(secret))));
+        var token = (await extension.ConnectAsync(code, secret, address))!.Token;
+
+        var user = (await extension.FindUserAsync(token))!;
+        Assert.NotNull(user.LinkId);
+        Assert.Equal(session.LinkId, user.LinkId);
+        await site.Local.Sessions.RequireLiveAsync(user); // what every request does
+
+        // Somebody else with the same username, who came in another way, neither sees nor ends it.
+        await using (var context = db.CreateDbContext())
+        {
+            context.UserSessions.Add(new UserSession { Id = "other", Username = session.Username, CreatedAtUtc = session.CreatedAtUtc, LastSeenAtUtc = session.LastSeenAtUtc, LastValidatedAtUtc = session.LastValidatedAtUtc });
+            await context.SaveChangesAsync();
+        }
+        var other = new UserContext(session.Username, session.Username, false) { SessionId = "other" };
+        var connection = Assert.Single(await extension.GetMineAsync(ann));
+        Assert.Empty(await extension.GetMineAsync(other));
+        await extension.DisconnectAsync(other, connection.Id);
+        Assert.NotNull(await extension.FindUserAsync(token));
+
+        await site.Links.RemoveAsync(Root, session.LinkId!.Value);
+        await site.Local.Sessions.EndOutdatedAsync();
+        Assert.Null(await extension.FindUserAsync(token));
+    }
+
+    [Fact]
     public async Task What_the_token_leaves_out_comes_from_the_user_info()
     {
         await using var site = await ProviderSite.StartAsync();

@@ -1,7 +1,7 @@
 # Design: a browser extension (0.13.0)
 
-Status: proposed 2026-12-31, written against 0.12.0. Nothing is built yet. The four decisions at the
-end are open.
+Status: agreed 2026-12-31, written against 0.12.0. The first step, Harpo's side, is built. The
+extension itself is not.
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
@@ -86,32 +86,44 @@ with PKCE). A code works once and for one minute. So nobody can get connected by
 and hoping that you agree: the code never reaches them.
 
 Harpo accepts only the official extensions' addresses. People who build their own can add theirs
-with a setting.
+with a setting, and the page says then that it isn't one of Harpo's own. Taking an extension out of
+the setting disconnects it at the next start. There are no official ones yet, as the stores give out
+their ids, so until then the setting is the only way.
 
 **The token**
 
-- belongs to the session you signed in with. Signing out of Harpo, a changed password, a disabled
-  account or a removed single sign-on link ends both. So Harpo's checks every 15 minutes with Active
-  Directory or the provider cover the extension without anything new.
+- belongs to the session you signed in with. Signing out of Harpo, a disabled account or a removed
+  single sign-on link ends both. Changing your password or setting up one-time codes ends it too,
+  also in the browser you do that in, which stays signed in itself. So Harpo's checks every 15
+  minutes with Active Directory or the provider cover the extension without anything new.
 - is kept in the browser's memory, never on disk, and pages can't read it.
 - is stored in Harpo only as a hash. Somebody who gets hold of the database or a backup can't use
   it.
 - allows less than your session: see the next part.
 
 Using the extension counts as using Harpo, so the session doesn't end while somebody is working with
-it. Disconnecting only the extension is possible on **Your account** and in the extension.
+it. Disconnecting only the extension is possible on **Your account** and in the extension. A browser
+has one connection: connecting it again replaces the one before.
 
-**Harpo has to be on HTTPS**, with a certificate the browser trusts. The only exception is
-`localhost`.
+Using the extension keeps the session going, but not the cookie of Harpo's pages. After hours with the
+extension only, they ask people to sign in again, and that ends the session from before and
+disconnects the extension. If the cookie is gone altogether, because somebody cleared it, Harpo can't
+know that it is the same browser. So the extension ends its old connection itself when it is connected
+again (step 2), and until then it is on **Your account**.
+
+**Harpo has to be on HTTPS**, with a certificate the browser trusts, for every request. The only
+exception is `localhost`, without a proxy. Behind a proxy, Harpo has to be told that it is
+(`ASPNETCORE_FORWARDEDHEADERS_ENABLED`, which the compose file sets). Harpo can't always tell how the
+browser got to the proxy, so the extension refuses other addresses itself as well (step 2).
 
 ## What Harpo offers the extension
 
-Four requests, under `/api/extension/`:
+Four requests, under `/api/extension/`, besides connecting and disconnecting:
 
 | Request | Answer |
 | --- | --- |
 | Entries for this website | Name, username, vault, whether there is a one-time code. **No passwords** |
-| Search | The same |
+| Search | The same. Both give 50 entries at most, and say if there are more |
 | The password of one entry | The password, after the checks below |
 | The one-time code of one entry | The code |
 
@@ -121,9 +133,13 @@ Four requests, under `/api/extension/`:
   vault. In the extension they see their own vault and the groups they are a member of. That is also
   more useful: otherwise every search would list the whole organisation's passwords.
 - **Every password is in the audit log,** as filled or copied with the extension, and for filling
-  with the website. Looking for entries isn't recorded, as today.
+  with the website. **For an entry in a personal vault the website is left out,** as its name is
+  today: site admins read the log. The same one-time code asked for again within two minutes is
+  recorded once, as today. Looking for entries isn't recorded, as today. Filling
+  is the same event as copying on Harpo's pages, with a note, so that *Passwords to rotate* counts
+  it, also at a site that is still on 0.12.
 - **A limit per minute** on passwords and codes, so that a stolen token can't empty a vault in
-  seconds. I'd start with 20 and see whether anybody notices it.
+  seconds: 20 for each person, however many browsers they have. A refused one counts, too.
 - Cookies aren't used or accepted here, so another website can't make requests in your name.
 
 Only the name of the website goes to Harpo (`https://shop.example.com`), never the whole address,
@@ -140,6 +156,7 @@ The address of an entry is one line of free text. Harpo adds `https://` if it ha
 | `https://example.com` | `https://login.example.com` | Similar: filling asks first |
 | `https://login.example.com` | `https://example.com` or `https://shop.example.com` | No match |
 | `https://example.com` | `http://example.com` | No match: the password would travel unencrypted |
+| `http://example.com` | `https://example.com` | Match: many entries are from before the website had HTTPS |
 | `http://192.168.1.5:8080` | `http://192.168.1.5:8080` | Match: it was saved that way |
 | `https://router.local` | `http://router.local` | No match, see below |
 | `https://nas.local:5001` | `https://nas.local:5000` | No match: a different port can be a different program |
@@ -164,7 +181,7 @@ it was saved for another website.
 | The page changes between the click and the filling | The address is checked again in the page, in the same step as the filling |
 | A frame with somebody else's form | The browser keeps the extension out of other websites' frames |
 | Hidden fields that collect passwords | Only visible fields are filled |
-| A stolen token | It ends with the session, can't change or export anything, and has the limit per minute. Everything is in the audit log |
+| A stolen token | It ends with the session, can't change or export anything, and has the limit per minute. The audit log shows what was taken |
 | A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions |
 | Another extension that pretends to be Harpo's | Harpo sends the code only to the official ones |
 
@@ -249,22 +266,21 @@ store.
 
 ## Decisions
 
-For the maintainer to make. The design above follows the recommendations.
+Agreed on 2026-12-31:
 
-1. **Only on a click, without access to all websites?** I recommend it. People who know other
-   password managers will miss the icons in forms and the offer to save new passwords. In return, a
-   mistake in the extension can't reach everything they do in the browser. More can be added later
-   as an option. Taking a permission back is harder.
-2. **How long does it stay connected?** I recommend the same rules as Harpo's pages: until the
-   browser is closed, or after 8 hours without use (`Auth__SessionHours`). So most people connect
-   once a day, with one click if they are signed in to Harpo already. The other way is to stay
-   connected for weeks behind a PIN. That is more convenient, but the token would have to be on the
-   disk, and somebody with the computer could try to guess the PIN.
-3. **May it fill at a similar address, after asking?** I recommend it. Many websites have their
-   sign-in at an address such as `login.example.com`, while the entry says `example.com`. Refusing
-   would be stricter, but then people copy the password, and nothing is checked at all.
-4. **Publish in the Chrome Web Store and at Firefox Add-ons, in the maintainer's name?** I
-   recommend both, once the security review is done. Without the stores only companies with managed
-   browsers and developers could use it. It means the fee, the privacy statement, and
-   publishing each update by hand, or letting GitHub do it with a key to the store account. I'd
-   start by hand.
+1. **Only on a click, without access to all websites.** People who know other password managers will
+   miss the icons in forms and the offer to save new passwords. In return, a mistake in the
+   extension can't reach everything they do in the browser. More can be added later as an option.
+   Taking a permission back is harder.
+2. **It stays connected as long as Harpo's pages do:** until the browser is closed, or after 8 hours
+   without use (`Auth__SessionHours`). So most people connect once a day, with one click if they are
+   signed in to Harpo already. The other way was to stay connected for weeks behind a PIN. That is
+   more convenient, but the token would have to be on the disk, and somebody with the computer could
+   try to guess the PIN.
+3. **It may fill at a similar address, after asking.** Many websites have their sign-in at an address
+   such as `login.example.com`, while the entry says `example.com`. Refusing would be stricter, but
+   then people copy the password, and nothing is checked at all.
+4. **It will be in the Chrome Web Store and at Firefox Add-ons, in the maintainer's name,** once the
+   security review is done. Without the stores only companies with managed browsers and developers
+   could use it. It means the fee, the privacy statement, and publishing each update. That is done by
+   hand at first, so that no key to the store account lies at GitHub.

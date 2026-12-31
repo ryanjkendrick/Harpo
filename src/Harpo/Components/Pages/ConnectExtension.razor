@@ -1,0 +1,90 @@
+@page "/connect-extension"
+@attribute [Authorize]
+@layout Harpo.Components.Layout.AuthLayout
+@inject ExtensionService Extension
+@inject NavigationManager Navigation
+@using Harpo.Extension
+
+<PageTitle>Connect the browser extension · Harpo</PageTitle>
+
+@* The extension opens this in a window of the browser. What is sent to its address reaches nobody else. *@
+<div class="login-card connect-extension">
+    <div class="login-brand">
+        <span class="login-logo"><HarpoLogo Size="60" /></span>
+        <h1>@(_problem is not null ? "The extension cannot be connected" : _isOfficial ? "Connect the Harpo extension in this browser?" : "Connect this extension to Harpo?")</h1>
+    </div>
+
+    @if (_problem is not null)
+    {
+        <div class="alert alert-error" role="alert">@_problem</div>
+        <a class="btn btn-primary btn-block" href="/">Go to Harpo</a>
+    }
+    else
+    {
+        @if (!_isOfficial)
+        {
+            <div class="alert alert-warning">This is not one of Harpo's own extensions. A site administrator has allowed it on this site.</div>
+        }
+        <p>
+            You are signed in as <span class="mono">@_user!.Username</span>. The extension will be able to find the passwords in your own
+            vault and in the groups you are a member of, and fill them in or copy them when you ask it to.
+        </p>
+        <p class="muted small">
+            It cannot change or export anything. It is disconnected when you sign out, and you can disconnect it at any time under
+            <strong>Your account</strong>.
+        </p>
+        <p class="muted small">Only connect it if you have just chosen that in the extension yourself.</p>
+        <EditForm Model="Agreed" OnSubmit="ConnectAsync" FormName="connect-extension">
+            <button type="submit" class="btn btn-primary btn-block">Connect</button>
+        </EditForm>
+        <a class="btn btn-ghost btn-block" href="@Back("error=access_denied")" data-enhance-nav="false">Cancel</a>
+    }
+    @if (_problem is not null)
+    {
+        @* Never shown: a form sent when it cannot be done any more needs one of its name here, or the answer is a bare error page. *@
+        <form method="post" hidden @onsubmit="() => { }" @formname="connect-extension"></form>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+    [CascadingParameter] public HttpContext? HttpContext { get; set; }
+
+    [SupplyParameterFromQuery(Name = "redirect_uri")] private string? Address { get; set; }
+    [SupplyParameterFromQuery(Name = "code_challenge")] private string? Challenge { get; set; }
+    [SupplyParameterFromQuery(Name = "code_challenge_method")] private string? Method { get; set; }
+    [SupplyParameterFromQuery(Name = "response_type")] private string? Kind { get; set; }
+    [SupplyParameterFromQuery(Name = "state")] private string? State { get; set; }
+
+    private static readonly object Agreed = new();
+    private UserContext? _user;
+    private string? _problem;
+    private bool _isOfficial;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = UserContext.FromPrincipal((await AuthState).User);
+        var extension = Extension.Find(Address);
+        _isOfficial = extension?.IsOfficial ?? false;
+        _problem = !Extension.Enabled ? "The browser extension is switched off on this site."
+            : extension is null ? "The request did not come from an extension that this site knows. If you built the extension yourself, a site administrator can allow it with Harpo__Extension__AllowedIds."
+            : Kind != "code" || Method != "S256" || !ExtensionService.IsChallenge(Challenge) || State is { Length: > 200 } ? "This version of the extension does not work with this version of Harpo. One of them may need an update."
+            : !ExtensionEndpoints.IsSafe(HttpContext!.Request) ? "Harpo has to be opened with https for this. If it is, a site administrator has to set up the proxy in front of Harpo so that Harpo can tell."
+            : null;
+        if (_problem is null)
+        {
+            SecurityHeaders.AllowFormsTo(HttpContext!, extension!.Origin);
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        if (_problem is null)
+        {
+            var code = await Extension.GrantAsync(_user!, Address!, Challenge!);
+            Navigation.NavigateTo(Back($"code={code}"));
+        }
+    }
+
+    private string Back(string answer) => $"{Address}?{answer}{(string.IsNullOrEmpty(State) ? "" : $"&state={Uri.EscapeDataString(State)}")}";
+}

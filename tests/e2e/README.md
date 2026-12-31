@@ -1,8 +1,9 @@
 # Harpo end-to-end tests
 
-Six scripts, all with a real headless Chrome. Four drive the live two-site
-demo; `accounts.e2e.js` and `single-sign-on.e2e.js` start two sites of their own. Each creates its own throwaway entries (and groups) and deletes them
-afterwards.
+Eight scripts, all with a real headless Chrome. `offline-vault.e2e.js`,
+`session.e2e.js` and `ui.e2e.js` drive the live two-site demo, and create
+throwaway entries (and groups) that they delete afterwards. `offline-disable.e2e.js`
+needs a stack you can spare. The others start and remove sites of their own.
 
 - **`offline-vault.e2e.js`** — the PWA offline vault. Registers the service
   worker, syncs an encrypted snapshot, then *stops the Harpo container* and
@@ -51,6 +52,15 @@ afterwards.
   and one that somebody uses is not. Takes three minutes, as a sign-in can't
   last much shorter than the two it sets. Starts and removes a site of its own
   on port 8098 from the image in `HARPO_IMAGE` (default `harpo:latest`).
+- **`extension-api.e2e.js`** — Harpo's side of the browser extension, with no
+  extension: the script takes the part of one. It connects as an extension would,
+  finds an entry for a website and gets its password, and not for another website.
+  The token must open no other address of Harpo's, and a cookie nothing here. Also
+  *Your account*, the audit log, signing out, and the extension switched off.
+  Meanwhile somebody on a second site, where a session lasts two minutes, uses only
+  the extension until Harpo's pages ask them to sign in again.
+  Starts and removes both sites, on port 8095, or `EXTENSION_PORT`, and the next one,
+  from the image in `HARPO_IMAGE` (default `harpo:latest`). About two and a half minutes.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

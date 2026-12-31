@@ -40,6 +40,7 @@ public class HarpoDbContext : DbContext
     public DbSet<PeerCursor> PeerCursors => Set<PeerCursor>();
     public DbSet<SiteSetting> SiteSettings => Set<SiteSetting>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
+    public DbSet<ExtensionConnection> ExtensionConnections => Set<ExtensionConnection>();
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<AccountState> AccountStates => Set<AccountState>();
     public DbSet<AccountPassword> AccountPasswords => Set<AccountPassword>();
@@ -166,6 +167,12 @@ public class HarpoDbContext : DbContext
         {
             b.HasKey(x => x.Id);
             b.HasIndex(x => x.Username);
+        });
+
+        modelBuilder.Entity<ExtensionConnection>(b =>
+        {
+            b.HasIndex(x => x.SessionId).IsUnique();
+            b.HasIndex(x => x.TokenHash).IsUnique();
         });
 
         modelBuilder.Entity<Account>(b =>
