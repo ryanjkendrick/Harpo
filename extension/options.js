@@ -1,11 +1,10 @@
-import { disconnect, getAddress, getSession, parseAddress, permissionFor, setAddress } from "./harpo.js";
+import { Problem, disconnect, getAddress, getSession, parseAddress, permissionFor, setAddress, wordsFor } from "./harpo.js";
 
 const $ = (id) => document.getElementById(id);
 
 function say(text, isProblem = false) {
-    $("message").textContent = text;
-    $("message").hidden = !text;
-    $("message").classList.toggle("problem", isProblem);
+    $("message").textContent = isProblem ? "" : text;
+    $("problem").textContent = isProblem ? text : "";
 }
 
 async function show() {
@@ -25,7 +24,7 @@ async function during(work) {
     try {
         await work();
     } catch (error) {
-        say(error.message, true);
+        say(wordsFor(error), true);
     } finally {
         buttons.forEach((button) => { button.disabled = false; });
         await show();
@@ -35,16 +34,23 @@ async function during(work) {
 async function connect(address) {
     // First, as browsers allow this question only right after a click. It is not asked twice.
     if (!await chrome.permissions.request(permissionFor(address))) {
-        throw new Error("The extension cannot work without access to your Harpo.");
+        throw new Problem("The extension cannot work without access to your Harpo.");
     }
     await setAddress(address);
     say("Continue in the window that opens.");
     const { problem } = await chrome.runtime.sendMessage({ type: "connect" });
     await chrome.storage.session.remove("problem"); // said here
     if (problem) {
-        throw new Error(problem);
+        throw new Problem(problem);
     }
     say("");
+}
+
+async function disconnectAndSay() {
+    say("Disconnecting…");
+    const told = await disconnect();
+    say(told ? "" : `The extension has forgotten its sign-in, but ${known} could not be reached. There the connection goes on until you `
+        + "sign out of Harpo or end it under “Your account”.", !told);
 }
 
 async function forget(address) {
@@ -65,10 +71,10 @@ $("address-form").addEventListener("submit", (event) => {
     });
 });
 $("connect").addEventListener("click", () => during(async () => connect(known)));
-$("disconnect").addEventListener("click", () => during(disconnect));
+$("disconnect").addEventListener("click", () => during(disconnectAndSay));
 $("other").addEventListener("click", () => during(async () => {
     const address = known;
-    await disconnect();
+    await disconnectAndSay();
     $("address").value = address;
     await forget(address);
 }));
@@ -78,5 +84,7 @@ chrome.storage.onChanged.addListener(async () => {
     known = await getAddress();
     await show();
 });
+const { shortcut } = (await chrome.commands.getAll()).find(({ name }) => name === "_execute_action") ?? {};
+$("shortcut").textContent = shortcut ? `, or press ${shortcut}` : "";
 $("id").textContent = chrome.runtime.id;
 await show();

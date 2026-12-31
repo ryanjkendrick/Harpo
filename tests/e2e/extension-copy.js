@@ -5,7 +5,18 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-module.exports = function copyExtension(addresses) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(probe, ms = 10000) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const value = await Promise.resolve().then(probe).catch(() => null);
+        if (value) {
+            return value;
+        }
+    }
+    return null;
+}
+
+function copyExtension(addresses) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-extension-"));
     fs.cpSync(path.join(__dirname, "..", "..", "extension"), folder, { recursive: true });
     const file = path.join(folder, "manifest.json");
@@ -14,4 +25,57 @@ module.exports = function copyExtension(addresses) {
     const id = [...createHash("sha256").update(key).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), key: key.toString("base64"), host_permissions: addresses }));
     return { folder, id, pages: `chrome-extension://${id}/`, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
-};
+}
+
+/** The page at an address that starts like this, also in a window that the browser itself opened. Some of what the browser lists there is no page. */
+const pageAt = (browser, address, wanted = () => true, ms = 10000) => until(async () => {
+    for (const target of browser.targets().filter((t) => t.url().startsWith(address) && ["page", "webview", "other"].includes(t.type()) && wanted(t))) {
+        const page = await target.page().catch(() => null) ?? await target.asPage().catch(() => null);
+        if (page) {
+            return page;
+        }
+    }
+    return null;
+}, ms);
+
+/** Opens and uses the extension's window, as somebody at the page `web` would. */
+async function driver(browser, copy, web, harpo) {
+    const extension = await until(async () => (await browser.extensions()).get(copy.id));
+    const windowTarget = () => browser.targets().find((t) => t.url() === `${copy.pages}popup.html`);
+    const isClosed = () => until(() => !windowTarget(), 5000);
+    const ready = async () => {
+        const popup = await pageAt(browser, `${copy.pages}popup.html`);
+        await popup.waitForFunction(() => document.querySelector("#connect:not([hidden]), #entries:not([hidden])"), { timeout: 10000 });
+        return popup;
+    };
+    return {
+        windowTarget, isClosed, ready,
+        async open(address) {
+            if (address) {
+                await web.goto(address, { waitUntil: "load" });
+            }
+            await web.bringToFront();
+            await web.triggerExtensionAction(extension);
+            const popup = await ready();
+            popup.requests = [];
+            popup.on("request", (r) => { if (r.url().startsWith(harpo)) { popup.requests.push(r.url().split("/").pop()); } });
+            return popup;
+        },
+        async close(popup) {
+            await popup.close().catch(() => { });
+            await isClosed();
+        },
+        click: (popup, label, list = "#found") => popup.evaluate((label, list) => {
+            [...document.querySelectorAll(`${list} button`)].find((b) => b.textContent === label && b.offsetParent).click();
+        }, label, list),
+        problemOf: (page) => until(() => page.$eval("#problem:not(:empty)", (e) => e.textContent)),
+        /** Instead of the clipboard, which belongs to whoever runs the test. */
+        copied: async (popup, press) => {
+            await popup.evaluate(() => { window.copied = null; navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+            await press();
+            return until(() => popup.evaluate(() => window.copied));
+        },
+    };
+}
+
+module.exports = { copyExtension, driver, pageAt, until, sleep };

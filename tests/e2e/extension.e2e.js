@@ -6,27 +6,17 @@ const { createHmac } = require("crypto");
 const http = require("http");
 const path = require("path");
 const puppeteer = require("puppeteer");
-const copyExtension = require("./extension-copy");
+const { copyExtension, driver, pageAt, until, sleep } = require("./extension-copy");
 
 const PORT = process.env.EXTENSION_PORT || "8097";
 const HARPO = `http://localhost:${PORT}`;
 const NAME = `harpo-extension-chrome-${process.pid}`;
 const SHOTS = process.env.HARPO_SHOTS; // a folder for pictures of the extension's window
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const results = [];
 function check(name, ok, detail = "") {
     results.push(ok);
     console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? "  [" + detail + "]" : ""}`);
-}
-async function until(probe, ms = 10000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-        const value = await Promise.resolve().then(probe).catch(() => null);
-        if (value) {
-            return value;
-        }
-    }
-    return null;
 }
 function appCode(key) {
     const bits = [...key.replace(/\s/g, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
@@ -76,23 +66,24 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
             process.env.HARPO_IMAGE || "harpo:latest");
         await until(() => fetch(`${HARPO}/healthz`).then((r) => r.ok), 60000);
 
-        browser = await puppeteer.launch({ headless: true, pipe: true, enableExtensions: [extensionCopy.folder], args: ["--host-resolver-rules=MAP *.test 127.0.0.1"] });
-        const extension = await until(async () => (await browser.extensions()).get(ID));
+        browser = await puppeteer.launch({ headless: true, pipe: true, protocolTimeout: 40000, enableExtensions: [extensionCopy.folder], args: ["--host-resolver-rules=MAP *.test 127.0.0.1"] });
         const own = extensionCopy.pages;
         const press = (page, selector) => Promise.all([page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate((s) => document.querySelector(s).click(), selector)]);
         const text = (page) => page.evaluate(() => document.body.innerText);
         const picture = async (page, name) => { if (SHOTS) { await page.screenshot({ path: path.join(SHOTS, `extension-${name}.png`) }); } };
 
         // ---- setting it up ----
-        const settingsTarget = await until(async () => browser.targets().find((t) => t.url() === `${own}options.html`));
-        check("the settings open when it is installed", !!settingsTarget);
-        const settings = await settingsTarget.asPage();
+        const settings = await pageAt(browser, `${own}options.html`);
+        check("the settings open when it is installed", !!settings);
+        const web = await browser.newPage();
+        web.target().mine = true;
+        const { open, close, click, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, extensionCopy, web, HARPO); // only now: Chrome opens the settings in an empty tab if there is one
+        await settings.bringToFront(); // nothing can be clicked in a tab behind another one
         const typeAddress = async (address) => {
             await settings.waitForSelector("#address-form:not([hidden])");
             await settings.$eval("#address", (e, v) => { e.value = v; }, address);
             await settings.click("#address-form button");
         };
-        const problemOf = (page) => until(() => page.$eval("#message.problem:not([hidden])", (e) => e.textContent));
         const problems = [];
         for (const [typed, expected] of [["http://harpo.example.com", "https://"], ["not an address", "not an address"], ["https://ann:secret@harpo.example.com", "Leave out"], [`localhost:${SITES}`, "does not answer"], [site("localhost"), "no Harpo"]]) {
             await typeAddress(typed);
@@ -103,10 +94,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await picture(settings, "settings");
 
         // Harpo's own window, with whatever way to sign in there is.
-        const authWindow = () => until(async () => {
-            const target = browser.targets().find((t) => t.url().startsWith(HARPO) && ["page", "webview", "other"].includes(t.type()) && !t.mine);
-            return target && (await target.page() ?? await target.asPage());
-        });
+        const authWindow = () => pageAt(browser, HARPO, (t) => !t.mine);
         const signIn = async (page, username, codeOf) => {
             await page.waitForSelector('input[name="Model.Username"]');
             await page.type('input[name="Model.Username"]', username);
@@ -157,27 +145,6 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await add("Elsewhere", "https://elsewhere.example", "kim", "for a desktop program");
 
         // ---- the window ----
-        const web = await browser.newPage();
-        web.target().mine = true;
-        const open = async (address) => {
-            if (address) {
-                await web.goto(address, { waitUntil: "load" });
-            }
-            await web.bringToFront();
-            await web.triggerExtensionAction(extension);
-            const target = await until(() => browser.targets().find((t) => t.url() === `${own}popup.html`));
-            const popup = await target.asPage();
-            await popup.waitForFunction(() => document.querySelector("#found li, #connect:not([hidden]), #message.problem:not([hidden])") || document.querySelector("#website")?.textContent.includes("not a website"), { timeout: 10000 });
-            popup.requests = [];
-            popup.on("request", (r) => { if (r.url().startsWith(HARPO)) { popup.requests.push(r.url().split("/").pop()); } });
-            return popup;
-        };
-        const isClosed = () => until(() => !browser.targets().some((t) => t.url() === `${own}popup.html`), 5000);
-        const close = async (popup) => { await popup.close().catch(() => { }); await isClosed(); };
-        const click = (popup, label, list = "#found") => popup.evaluate((label, list) => {
-            const b = [...document.querySelectorAll(`${list} button`)].find((b) => b.textContent === label && b.offsetParent);
-            b.click();
-        }, label, list);
         const values = (frame = web) => frame.evaluate(() => Object.fromEntries([...document.querySelectorAll("input")].map((i) => [i.name, i.value])));
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -237,9 +204,9 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await popup.waitForFunction(() => document.querySelector("#hits .name"));
         const hits = await popup.$$eval("#hits li", (l) => l.map((e) => e.innerText));
         check("the search finds it, only to copy", hits.length === 1 && hits[0].includes("Elsewhere") && hits[0].includes("Saved for elsewhere.example") && hits[0].includes("Copy password") && !/^Fill/m.test(hits[0]), hits.join(" | "));
-        await popup.evaluate(() => { navigator.clipboard.writeText = async (t) => { window.copied = t; }; });
-        await click(popup, "Copy password", "#hits");
-        check("Copy puts the password on the clipboard and says so", !!await until(() => popup.evaluate(() => window.copied === "for a desktop program" && document.querySelector("#message").textContent === "Password copied.")), await text(popup));
+        const copiedPassword = await copied(popup, () => click(popup, "Copy password", "#hits"));
+        check("Copy puts the password on the clipboard and says so", copiedPassword === "for a desktop program" && await popup.$eval("#message", (e) => e.textContent) === "Password copied.", copiedPassword);
+        check("Copy username the username", await copied(popup, () => click(popup, "Copy username", "#hits")) === "kim");
         await picture(popup, "search");
         await close(popup);
 
@@ -280,26 +247,27 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await close(popup);
 
         // ---- one-time codes ----
+        const copies = [];
         for (const [name, page, read] of [["a one-time code goes into its field, and not into the one for the postal code", "/code", (v) => v.zip === "" && v.otp], ["and into six boxes, one digit each", "/boxes", (v) => Object.values(v).join("")]]) {
             popup = await open(site("shop.test", page));
             const before = appCode(SECRET);
+            const copiedCode = await copied(popup, () => click(popup, "Copy code"));
+            copies.push(copiedCode === before || copiedCode === appCode(SECRET));
             await click(popup, "Fill code");
             await isClosed();
             const got = read(await values());
             check(name, got === before || got === appCode(SECRET), JSON.stringify(await values()));
         }
 
+        check("Copy code copies it", copies.length === 2 && copies.every(Boolean));
+
         // ---- a page that moves away ----
         popup = await open(site("shop.test", "/form"));
         await web.goto(site("other.test", "/form"));
-        if (browser.targets().some((t) => t.url() === `${own}popup.html`)) {
-            await click(popup, "Fill");
-            said = await refused(popup);
-            check("a page that has moved to another website gets nothing", said.includes("cannot reach this page") && same(await values(), { user: "", pass: "" }) && !popup.requests.includes("password"), said);
-            await close(popup);
-        } else {
-            check("a page that has moved to another website gets nothing", same(await values(), { user: "", pass: "" }));
-        }
+        await click(popup, "Fill");
+        said = await refused(popup);
+        check("a page that has moved to another website gets nothing", said.includes("cannot reach this page") && same(await values(), { user: "", pass: "" }) && !popup.requests.includes("password"), said);
+        await close(popup);
         for (const [where, host] of [["another website", "other.test"], ["another page of the same website", "shop.test"]]) {
             popup = await open(site("shop.test", "/form"));
             await popup.evaluate(() => { // Harpo's answer comes only when the page has moved
@@ -352,12 +320,14 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await press(setUp, '#set-up button[type="submit"]');
         await popup.click("#connect-button").catch(() => { });
         const second = await authWindow();
+        await close(popup); // as it does by itself when somebody clicks into the other window
         // Each code is good once: the next one.
         const used = appCode(codeKey);
         await until(() => appCode(codeKey) !== used, 31000);
         await signIn(second, "bob", () => appCode(codeKey));
         await agree(second);
         check("connecting works with a one-time code", !!await until(() => settings.evaluate(async () => (await chrome.storage.session.get("session")).session?.username === "bob")));
+        check("and the window is back by itself", !!await until(windowTarget) && !!(popup = await ready()));
         await close(popup);
         popup = await open(site("shop.test", "/form"));
         check("and shows the vaults of whoever is signed in now", (await text(popup)).includes("bob") && (await text(popup)).includes("Nothing is saved for this website."), await text(popup));
@@ -369,8 +339,8 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         const token = await settings.evaluate(async () => (await chrome.storage.session.get("session")).session.token);
         await settings.click("#disconnect");
         await settings.waitForSelector("#connect:not([hidden])");
-        const after = await fetch(`${HARPO}/api/extension/search`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: '{"term":"a"}' });
-        check("Disconnect ends the connection at Harpo, too", after.status === 401, String(after.status));
+        const after = () => fetch(`${HARPO}/api/extension/search`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: '{"term":"a"}' });
+        check("Disconnect ends the connection at Harpo, too", !!await until(async () => (await after()).status === 401, 5000));
         popup = await open("about:blank");
         check("without a connection the window offers to connect", (await text(popup)).includes("Connect the extension to Harpo."), await text(popup));
     } catch (err) {

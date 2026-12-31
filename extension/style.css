@@ -10,6 +10,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.spoken { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 
 body {
     margin: 0;
@@ -33,9 +34,11 @@ h2 { margin: 28px 0 8px; font-size: 16px; }
 .muted { color: var(--muted); }
 .window #connect { padding: 4px 12px 14px; }
 
-#message { margin: 10px 12px 0; padding: 8px 10px; border-radius: 7px; background: #e6f4ee; color: #05603a; overflow-wrap: anywhere; }
-#message.problem { background: #fdecea; color: var(--danger); }
-.page #message { margin: 16px 0; }
+/* Always there, so that screen readers notice when a text appears. */
+#message:not(:empty), #problem:not(:empty) { margin: 10px 12px 0; padding: 8px 10px; border-radius: 7px; background: #e6f4ee; color: #05603a; overflow-wrap: anywhere; }
+#problem:not(:empty) { background: #fdecea; color: var(--danger); }
+#message, #problem { margin: 0; }
+.page #message:not(:empty), .page #problem:not(:empty) { margin: 16px 0; }
 
 ul { margin: 0; padding: 0; list-style: none; }
 .plain { padding-left: 20px; list-style: disc; }

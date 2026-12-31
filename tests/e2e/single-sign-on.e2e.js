@@ -23,7 +23,7 @@ const https = require("https");
 const os = require("os");
 const path = require("path");
 const puppeteer = require("puppeteer");
-const copyExtension = require("./extension-copy");
+const { copyExtension, pageAt } = require("./extension-copy");
 
 const PORT = process.env.SSO_PORT || "8443";
 const HQ = `https://hq.harpo.test:${PORT}`;
@@ -246,15 +246,12 @@ async function store(page, name) {
         await shot(ada, "sso-admin");
 
         // ---- the browser extension, in the browser's own profile ----
-        const pageAt = (address) => until(`a page at ${address}`, async () => {
-            const target = browser.targets().find((t) => t.url().startsWith(address) && ["page", "webview", "other"].includes(t.type()) && t.browserContext() === browser.defaultBrowserContext());
-            return target && (await target.page() ?? await target.asPage());
-        });
-        const settings = await pageAt(`${EXTENSION.pages}options.html`);
+        const inProfile = (address) => pageAt(browser, address, (t) => t.browserContext() === browser.defaultBrowserContext(), 30000);
+        const settings = await inProfile(`${EXTENSION.pages}options.html`);
         await settings.waitForSelector("#address-form:not([hidden])");
         await settings.type("#address", HQ.slice("https://".length)); // https is what is meant when nothing is said
         await settings.click("#address-form button");
-        const connecting = await pageAt(HQ);
+        const connecting = await inProfile(HQ);
         await connecting.waitForSelector(".provider-sign-in");
         await follow(connecting, ".provider-sign-in");
         await connecting.type("#username", "ben");

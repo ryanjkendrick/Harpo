@@ -12,7 +12,8 @@
         <span id="who" class="muted"></span>
         <button id="settings" class="quiet" type="button">Settings</button>
     </header>
-    <p id="message" role="status" hidden></p>
+    <p id="message" role="status"></p>
+    <p id="problem" role="alert"></p>
     <main id="connect" hidden>
         <p id="connect-text"></p>
         <button id="connect-button" class="primary" type="button"></button>
@@ -25,6 +26,7 @@
         <section id="search-section">
             <label for="search">Search all your vaults</label>
             <input id="search" type="search" autocomplete="off" spellcheck="false" maxlength="200">
+            <p id="count" class="spoken" role="status"></p>
             <ul id="hits"></ul>
         </section>
     </main>

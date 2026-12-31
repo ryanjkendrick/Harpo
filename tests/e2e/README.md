@@ -70,7 +70,14 @@ needs a stack you can spare. The others start and remove sites of their own.
   Harpo, as nobody can answer Chrome's question about that in a test: **try that question by
   hand**. Starts and removes a site of its own on port 8097, or `EXTENSION_PORT`, from the
   image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute. Connecting through single
-  sign-on is in `single-sign-on.e2e.js`.
+  sign-on is in `single-sign-on.e2e.js`. No test writes to the real clipboard.
+- **`extension-forms.e2e.js`** — which fields the extension fills in, on more than sixty small
+  forms: several forms on a page, components, pages that ask for the username first, one-time
+  codes, fields that nobody can see. For a website it gets wrong, add its form here. Only the
+  part that runs in a page, without Docker, in a few seconds.
+- **`extension-window.e2e.js`** — the extension's window and settings with a server in place of
+  Harpo that answers late, wrongly, from somewhere else or not at all, and the questions before
+  filling in. Without Docker, in about twenty seconds.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

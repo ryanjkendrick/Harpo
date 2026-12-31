@@ -1,5 +1,5 @@
 // Connects the extension to Harpo. Here and not in the window, which closes as soon as another one opens.
-import { Problem, disconnect, exchange, getAddress, requireHarpo, setSession } from "./harpo.js";
+import { Problem, disconnect, exchange, getAddress, requireHarpo, setSession, wordsFor } from "./harpo.js";
 
 const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -21,8 +21,10 @@ async function connect() {
     let answer;
     try {
         answer = new URL(await chrome.identity.launchWebAuthFlow({ url: `${address}/connect-extension?${query}`, interactive: true }));
-    } catch {
-        throw new Problem("The window was closed before the extension was connected.");
+    } catch (error) {
+        throw new Problem(/could not be loaded/i.test(error?.message)
+            ? `Harpo's page for connecting could not be opened. Open ${address} in a tab to see whether it works there.`
+            : "The window was closed before the extension was connected.");
     }
     const code = answer.searchParams.get("code");
     if (`${answer.origin}${answer.pathname}` !== redirectUri || answer.searchParams.get("state") !== state || !code) {
@@ -49,7 +51,7 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
             }
         },
         async (error) => {
-            const problem = error instanceof Problem ? error.message : "Something went wrong. Try again.";
+            const problem = wordsFor(error);
             // The window that asked is closed by now: it says so when it is opened again.
             await chrome.storage.session.set({ problem });
             answer({ problem });

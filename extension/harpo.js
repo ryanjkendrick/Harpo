@@ -37,6 +37,15 @@ export function permissionFor(address) {
     return { origins: [`${url.protocol}//${url.hostname}/*`] };
 }
 
+/** What to say about an error: only what was written for people. */
+export function wordsFor(error) {
+    if (error instanceof Problem) {
+        return error.message;
+    }
+    console.error(error);
+    return "Something went wrong. Try again.";
+}
+
 export const getAddress = async () => (await chrome.storage.local.get("address")).address ?? null;
 export const setAddress = (address) => address ? chrome.storage.local.set({ address }) : chrome.storage.local.remove("address");
 
@@ -80,15 +89,18 @@ export async function exchange(address, body) {
     return answer.body;
 }
 
+const tell = (session, what, body = {}) => send(session.address, `/api/extension/${what}`, {
+    keepalive: what === "disconnect", // also if the tab is closed right after the click
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` }, body: JSON.stringify(body),
+});
+
 /** One of the requests that need a connection. */
 export async function ask(what, body = {}) {
     const session = await getSession();
     if (!session) {
         throw new Problem("The extension is not connected to Harpo.", { connect: true });
     }
-    const answer = await send(session.address, `/api/extension/${what}`, {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` }, body: JSON.stringify(body),
-    });
+    const answer = await tell(session, what, body);
     if (answer.status === 200 && answer.body) {
         return answer.body;
     }
@@ -102,12 +114,17 @@ export async function ask(what, body = {}) {
     throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
 }
 
-/** Ends the connection at Harpo, if it can be reached, and here in any case. */
+/** Ends the connection here at once, and at Harpo. False if Harpo could not be told: there it goes on until it ends by itself. */
 export async function disconnect() {
-    try {
-        await ask("disconnect");
-    } catch {
-        // It ends by itself after hours without use, and is listed on "Your account" until then.
+    const session = await getSession();
+    if (!session) {
+        return true;
     }
     await setSession(null);
+    try {
+        const { status } = await tell(session, "disconnect");
+        return status === 200 || status === 401; // 401: it had ended already
+    } catch {
+        return false;
+    }
 }

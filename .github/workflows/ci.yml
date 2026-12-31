@@ -126,8 +126,14 @@ jobs:
         working-directory: tests/e2e
         run: node extension-api.e2e.js
 
-      # The extension itself. Starts and removes a site of its own.
-      - name: The browser extension in Chrome (41 checks)
+      # The extension itself: which fields it fills in, then with a server in place of Harpo.
+      - name: The browser extension's forms and window (65 and 39 checks)
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        working-directory: tests/e2e
+        run: forms=0; node extension-forms.e2e.js || forms=$?; node extension-window.e2e.js && exit $forms
+
+      # And with a real Harpo. Starts and removes a site of its own.
+      - name: The browser extension in Chrome (44 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         env:
