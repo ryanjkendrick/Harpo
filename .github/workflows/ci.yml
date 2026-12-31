@@ -133,7 +133,7 @@ jobs:
 
       # The extension itself: which fields it fills in, then with a server in place of Harpo.
       # Firefox is the one that GitHub's runners have.
-      - name: The browser extension's forms and window (91 and 52 checks in Chrome, 91 and 53 in Firefox)
+      - name: The browser extension's forms and window (91 and 54 checks in Chrome, 91 and 55 in Firefox)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: |

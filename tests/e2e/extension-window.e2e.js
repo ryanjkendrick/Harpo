@@ -70,7 +70,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         browser = await launch(copy, ["shop.test", "other.test", "router.test", "shop.example.com", "login.example.com"], 20000);
         const settings = await pageAt(browser, `${copy.pages}options.html`);
         const web = await browser.newPage();
-        const { open, close, click, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, copy, web, HARPO);
+        const { open, close, click, clipboard, isClosed, problemOf, windowTarget, ready, copied } = await driver(browser, copy, web, HARPO);
         await settings.bringToFront(); // nothing can be clicked in a tab behind another one
         const values = (frame = web) => frame.evaluate(() => [...document.querySelectorAll("input")].map((i) => i.value));
         const kept = () => settings.evaluate(async () => ({ address: (await chrome.storage.local.get("address")).address, token: (await chrome.storage.session.get("session")).session?.token }));
@@ -281,10 +281,28 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const slowly = (given) => async () => { await sleep(2000); return given; }; // longer than a click counts, see firefox.js
         answers = { "/api/extension/password": slowly({ password: "correct horse" }), "/api/extension/code": slowly({ code: "123456", secondsLeft: 20 }) };
         popup = await open(site("shop.test"));
+        // Firefox refuses it without a click. In Chrome the test has to.
+        if (FIREFOX) {
+            await browser.emptyClipboard();
+        } else {
+            await popup.evaluate(() => { navigator.clipboard.write = async () => { throw new DOMException("no", "NotAllowedError"); }; });
+        }
+        await popup.evaluate(() => { [...document.querySelectorAll("#found button")].find((b) => b.textContent === "Copy username").click(); });
+        const notAllowed = await problemOf(popup);
+        check("if the browser refuses to copy, it says so", notAllowed === "The browser did not allow copying. Click the button again." && !(await popup.$("#message:not(:empty)")) && !(await clipboard(popup)), notAllowed);
         const late = [];
         for (const label of ["Copy password", "Copy code"]) {
             late.push(await copied(popup, () => click(popup, label)), await until(() => popup.$eval("#message:not(:empty)", (e) => e.textContent)));
         }
+        const both = await copied(popup, async () => {
+            seen.length = 0;
+            await click(popup, "Copy password");
+            await until(() => asked("/password").length === 1);
+            await click(popup, "Copy username");
+        });
+        await sleep(2500); // until the password has come
+        const lasting = [both, await clipboard(popup), await popup.evaluate(() => document.querySelector("#message").textContent + document.querySelector("#problem").textContent)];
+        check("but does not replace what somebody has copied meanwhile", same(lasting, ["ann", "ann", "Username copied."]), JSON.stringify(lasting));
         check("what Harpo sends late is copied, too", same(late, ["correct horse", "Password copied.", "123456", "One-time code (good for 20 more seconds) copied."]), JSON.stringify([late, await popup.$eval("#problem", (e) => e.textContent)]));
         answers = { "/api/extension/password": () => ({ status: 429, answer: { error: "Too many passwords. Wait a minute." } }) };
         await click(popup, "Copy password");
@@ -342,14 +360,21 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         check("Disconnect says so if Harpo could not be told", left?.includes("did not confirm") && left.includes("Your account") && !(await kept()).token && await state(`Not connected to ${HARPO}`), left);
 
         // ---- from the window, and back to it ----
-        let moved;
-        const hasMoved = new Promise((done) => { moved = done; });
-        answers = { "/connect-extension": async (...all) => { await hasMoved; usual["/connect-extension"](...all); } };
-        popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); setTimeout(() => window.close()); });
-        await isClosed();
-        await web.goto(site("other.test"));
-        moved();
+        /** Clicks Connect. Harpo answers once the window is closed, as it is for people when the other one opens, and `work` is done. */
+        const connectAndLeave = async (answer, work) => {
+            let goOn;
+            const mayGoOn = new Promise((done) => { goOn = done; });
+            answers = { "/connect-extension": async (...all) => { await mayGoOn; answer(...all); } };
+            seen.length = 0;
+            popup = await open(site("shop.test"));
+            await click(popup, "Connect", "#connect");
+            await until(() => seen.some((s) => s.path === "/connect-extension")); // Chrome may have to start the extension's other part first
+            await popup.close().catch(() => { }); // closed already
+            await isClosed();
+            await work?.();
+            goOn();
+        };
+        await connectAndLeave(usual["/connect-extension"], () => web.goto(site("other.test")));
         const again = await until(windowTarget);
         popup = again && await ready();
         const seenThere = await popup?.evaluate(() => document.body.innerText);
@@ -357,10 +382,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         if (popup) { await close(popup); }
 
         await settings.evaluate(() => chrome.storage.session.remove("session"));
-        answers = { "/connect-extension": back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`) };
-        popup = await open(site("shop.test"));
-        await popup.evaluate(() => { document.querySelector("#connect-button").click(); setTimeout(() => window.close()); });
-        await isClosed();
+        await connectAndLeave(back((q) => `${q.get("redirect_uri")}?error=access_denied&state=${q.get("state")}`));
         await until(() => settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem));
         const twice = [];
         for (let i = 0; i < 2; i++) {

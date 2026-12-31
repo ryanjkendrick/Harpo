@@ -147,12 +147,24 @@ function button(text, title, work, className = "") {
     return made;
 }
 
+let copies = 0;
+
 /** Copies the text once it is there. To be called in the click itself: Firefox refuses what comes some seconds after one, so it is promised the text. */
 async function copy(promise) {
-    const text = promise.then(({ text }) => new Blob([text], { type: "text/plain" }));
+    const mine = ++copies;
+    const text = promise.then(({ text }) => {
+        if (mine !== copies) {
+            throw new Error("Something else has been copied since."); // and stays on the clipboard
+        }
+        return new Blob([text], { type: "text/plain" });
+    });
     const refused = navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(() => false, () => true);
     const { what } = await promise; // if Harpo refuses, that is what to say
-    if (await refused) {
+    const wasRefused = await refused;
+    if (mine !== copies) {
+        return;
+    }
+    if (wasRefused) {
         throw new Problem("The browser did not allow copying. Click the button again.");
     }
     say(`${what} copied.`);

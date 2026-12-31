@@ -103,6 +103,7 @@ async function driver(browser, copy, web, harpo) {
             [...document.querySelectorAll(`${list} button`)].find((b) => b.textContent === label && b.offsetParent).click();
         }, label, list),
         problemOf: (page) => until(() => page.$eval("#problem:not(:empty)", (e) => e.textContent)),
+        clipboard: (popup) => browser.clipboard ? browser.clipboard() : popup.evaluate(() => window.copied),
         /** What is copied. In Chrome it does not get to the clipboard, as that belongs to whoever runs the test. */
         copied: async (popup, press) => {
             if (browser.clipboard) {
