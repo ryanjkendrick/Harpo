@@ -13,6 +13,7 @@
     "test:accounts": "node accounts.e2e.js",
     "test:sso": "node single-sign-on.e2e.js",
     "shots": "node manual-screenshots.js",
+    "shots:extension": "node extension-screenshots.js",
     "test:all": "node offline-vault.e2e.js && node ui.e2e.js && node session.e2e.js && node idle-tab.e2e.js && npm run test:extension && node accounts.e2e.js && node single-sign-on.e2e.js"
   },
   "dependencies": {

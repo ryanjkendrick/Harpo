@@ -25,10 +25,11 @@ person running the server, read those too.
 11. [Your personal vault](#your-personal-vault)
 12. [Groups and members](#groups-and-members)
 13. [Vault health](#vault-health)
-14. [The offline vault](#the-offline-vault)
-15. [On a phone or tablet](#on-a-phone-or-tablet)
-16. [Administration](#administration) (site administrators)
-17. [Who can do what](#who-can-do-what)
+14. [The browser extension](#the-browser-extension)
+15. [The offline vault](#the-offline-vault)
+16. [On a phone or tablet](#on-a-phone-or-tablet)
+17. [Administration](#administration) (site administrators)
+18. [Who can do what](#who-can-do-what)
 
 ## The ideas in one minute
 
@@ -221,6 +222,9 @@ Passwords are shown as dots until you ask for them.
   code appears with a countdown ring showing how long it stays valid,
   a copy button, and a hide button. The code refreshes itself at each rollover
   and disappears on its own after two minutes.
+
+To sign in to a website, the [browser extension](#the-browser-extension) is quicker, and safer than copying:
+it checks that you are on the right one.
 
 Each reveal and copy of a password or 2FA code is recorded in the audit log
 with your name. That is not a reason to avoid them, it is the point: shared
@@ -505,8 +509,8 @@ group page shows after you remove a member.
 
 ![The passwords a former member still knows](manual/rotate.png)
 
-- **How they know it:** they set it, saw it (revealed or copied it), exported
-  it, or had it in an offline copy. *Same password as …* means the entry shares
+- **How they know it:** they set it, saw it (revealed or copied it, or filled it in with the
+  browser extension), exported it, or had it in an offline copy. *Same password as …* means the entry shares
   its password with one they know.
 - **2FA too:** they also have the entry's 2FA secret, from an export, an offline
   copy or because they set it. Set up 2FA again as well as changing the password.
@@ -522,6 +526,73 @@ The list is only as complete as the audit log, which is why it says how far back
 the log goes. Harpo does not record who reads notes, so recovery codes kept there
 cannot be listed, and site administrators can open every group. If in doubt,
 rotate.
+
+## The browser extension
+
+Harpo's extension for Chrome, Edge and Firefox fills in usernames, passwords and one-time codes on
+the websites they belong to, so that you don't have to copy and paste them. It is also safer: it
+offers a password only on the website that it was saved for, and nothing on a fake one.
+
+The extension isn't in the browsers' stores yet. If your organisation already lets people try it,
+ask your administrator how to install it. Administrators can also switch it off.
+
+**Connecting it.** After installing it, its settings open. Type the address of your Harpo, as you
+open it in the browser, and choose **Connect**. The browser asks whether the extension may access
+that address: allow it. A window with Harpo opens. Sign in there as always, unless you are signed in
+already, and choose **Connect**.
+
+<img src="manual/extension-settings.png" alt="The settings of the extension, before connecting" width="560">
+
+**Filling in a password.** Go to the website's sign-in page and click Harpo's icon in the toolbar,
+or press Alt+Shift+H (on a Mac, Option+Shift+H). If you don't see the icon, look in the browser's
+menu for extensions and pin it there. A small window lists the entries that were saved for this
+website:
+
+<img src="manual/extension-window.png" alt="The extension's window at a website with one entry" width="360">
+
+- **Fill** puts the username and password into the page. Then press the website's own button to sign
+  in: the extension never does that for you. If the website asks for the username first and for the
+  password on the next page, open the window and click **Fill** on both.
+- **Fill code** puts in the one-time code, if the entry has one.
+- **Copy username**, **Copy password** and **Copy code** are for when filling in doesn't work. A
+  copied password stays on the clipboard until you copy something else.
+- The **name** of the entry opens its vault in Harpo, for example to read its notes or change it.
+
+**When it asks first.** If an entry was saved for `example.com` and you are at `login.example.com`,
+the extension shows both and asks. Choose **Fill in here** only if both belong to the same website.
+It also asks on websites without encryption (`http`), where somebody on the network could read what
+you send.
+
+<img src="manual/extension-similar.png" alt="The question at a similar address" width="360">
+
+**Searching.** The box at the bottom finds entries in all your vaults, by name, address or username.
+You can only copy those, for example for a program that isn't a website. **Be careful if a website's
+own entry is missing**: look at the address of the page before you paste a password into it. It may
+not be the website you think it is.
+
+Good to know:
+
+- It does nothing until you click its icon or press the shortcut, and doesn't see the pages you
+  visit before that.
+- It stays connected as long as you are signed in to Harpo, and no longer than the browser is open.
+  Usually that means connecting it once a day, which is quick if you are signed in to Harpo already.
+  Changing your password disconnects it as well.
+- **Lock your computer** when you leave it. While the extension is connected, whoever uses your
+  browser can use it.
+- It finds your personal vault and the groups you are a member of. Site administrators don't find
+  every group they can see on Harpo's pages.
+- What you fill in or copy is in the audit log, and at which website you filled it in. For your
+  personal vault, the log names neither the entry nor the website.
+- You can't add or change anything with it. When you have a new password, save it in Harpo as
+  before, with the website's address: without one, the extension can't offer it there.
+- To disconnect it, click your name at the top right in Harpo, or open the extension's settings.
+  **Use another Harpo** there also forgets the address.
+
+If an entry isn't offered, compare the address in it with that of the page. For a device on your
+network, such as a router, it often has to begin with `http://`. The
+[guide](browser-extension.md#which-entries-it-offers-where) has a table of what matches what, and
+[what to do](browser-extension.md#when-something-doesnt-work) when something doesn't work. What the
+extension sends and keeps is in its [privacy statement](extension-privacy.md).
 
 ## The offline vault
 
@@ -700,9 +771,9 @@ site and address, with sign-ins, membership changes, 2FA events, offline syncs
 and report views alongside. Events from every site are shown together,
 newest first.
 
-- The chips narrow the list to **Reveals** (passwords and 2FA codes shown or
-  copied, vaults or all groups exported), **Changes** (membership, icons, takeovers,
-  imports), **Deletions**, **Sign-ins** (sign-ins and sign-outs, refused and
+- The chips narrow the list to **Reveals** (passwords and 2FA codes shown,
+  copied or filled in with the browser extension, vaults or all groups exported), **Changes** (membership, icons, takeovers,
+  imports, the browser extension connected or disconnected), **Deletions**, **Sign-ins** (sign-ins and sign-outs, refused and
   blocked attempts, and sessions Harpo ended because an account was disabled, its
   role changed or it could not be re-checked in time), or **Background** (offline syncs and report views). In the
   full list, background events and ordinary sign-ins and sign-outs are dimmed.
@@ -809,6 +880,7 @@ you have used it.
 | Create a new group | ✓ | ✓ | ✓ | ✓ |
 | Vault health report | | | own groups | whole vault |
 | Offline copy | own groups | own groups | own groups | own groups |
+| Fill in and copy with the browser extension | own groups | own groups | own groups | own groups |
 | Open someone else's personal vault | | | | |
 | Accounts, single sign-on, others' one-time codes, audit log, icon catalogue, backups, restore or purge deleted groups, take over a personal vault | | | | ✓ |
 
@@ -823,4 +895,5 @@ the provider or a list on the server with single sign-on.
 *The screenshots in this manual come from a throwaway demonstration site with
 made-up accounts and passwords. They are regenerated with
 `tests/e2e/manual-screenshots.js`, except the one of the accounts, which
-`tests/e2e/accounts.e2e.js` takes, and those of single sign-on, from `tests/e2e/single-sign-on.e2e.js`.*
+`tests/e2e/accounts.e2e.js` takes, those of single sign-on, from `tests/e2e/single-sign-on.e2e.js`, and those of the
+browser extension, from `tests/e2e/extension-screenshots.js`.*
