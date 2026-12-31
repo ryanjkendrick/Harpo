@@ -8,7 +8,7 @@ public class ExtensionOptions
     /// <summary>Whether it can be connected. Off also ends the connections there are.</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>For extensions that people build themselves: their ids, separated by commas, spaces or line breaks. Without its id here, one that is connected no longer is.</summary>
+    /// <summary>For extensions that people build themselves: their ids, separated by commas, spaces or line breaks. Removing an id also ends the connections of that extension.</summary>
     public string AllowedIds { get; set; } = "";
 }
 

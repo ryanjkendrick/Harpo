@@ -14,12 +14,17 @@ public static class BrowserSession
     /// </summary>
     public static async Task EndEarlierAsync(CookieSigningInContext context)
     {
-        // Read here and not by the cookie handler, which gives nothing for an expired one.
-        var cookie = context.Options.CookieManager.GetRequestCookie(context.HttpContext, context.Options.Cookie.Name!);
-        var earlier = cookie is null ? null : context.Options.TicketDataFormat.Unprotect(cookie)?.Principal.FindFirstValue(HarpoClaims.SessionId);
+        var earlier = Find(context.HttpContext, context.Options)?.FindFirstValue(HarpoClaims.SessionId);
         if (earlier is not null && earlier != context.Principal?.FindFirstValue(HarpoClaims.SessionId))
         {
             await context.HttpContext.RequestServices.GetRequiredService<SessionService>().EndAsync(earlier, CancellationToken.None);
         }
     }
+
+    /// <summary>
+    /// Whose cookie the browser sent, also if it has expired, for which the cookie handler gives nobody. Good for
+    /// ending the session it names, and for nothing else.
+    /// </summary>
+    public static ClaimsPrincipal? Find(HttpContext http, CookieAuthenticationOptions options) =>
+        options.CookieManager.GetRequestCookie(http, options.Cookie.Name!) is { } cookie ? options.TicketDataFormat.Unprotect(cookie)?.Principal : null;
 }

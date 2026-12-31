@@ -91,6 +91,7 @@ public class WebsiteTests
     [InlineData("https://a\u2100b.com")]
     [InlineData("https://xn--\u00AD")]
     [InlineData("https://\u0301a.com")]
+    [InlineData("https://-a$b.com")]
     public void Not_every_entry_has_a_website(string saved) => Assert.Null(Website.OfEntry(saved));
 
     [Theory]
@@ -352,8 +353,12 @@ public class ExtensionTests : IAsyncLifetime
         using var site = new LocalSite();
         var extension = new ExtensionService(site.Site.Db, site.Sessions, site.Site.Audit, Options.Create(_options), site.Site.Time, NullLogger<ExtensionService>.Instance);
         var ada = await site.SetUpAsync();
+        await site.AddAsync(ada, "bob");
+        var bob = (await site.TrySignInAsync("bob"))!;
         var token = (await extension.ConnectAsync(await extension.GrantAsync(ada, Address, Challenge), Secret, Address))!.Token;
+        var bobs = (await extension.ConnectAsync(await extension.GrantAsync(bob, Address, Challenge), Secret, Address))!.Token;
         Assert.NotNull(await extension.FindUserAsync(token));
+        var code = await extension.GrantAsync(ada, Address, Challenge); // for a second connection, just before
 
         if (what == "password")
         {
@@ -366,6 +371,8 @@ public class ExtensionTests : IAsyncLifetime
         }
 
         Assert.Null(await extension.FindUserAsync(token));
+        Assert.Null(await extension.ConnectAsync(code, Secret, Address));
+        Assert.NotNull(await extension.FindUserAsync(bobs));
         Assert.True(await site.IsLiveAsync(ada));
         var user = (await site.Sessions.FindMemberAsync(ada.SessionId!))!;
         await site.Sessions.RequireLiveAsync(user);
@@ -693,10 +700,6 @@ public class ExtensionTests : IAsyncLifetime
     [InlineData("http", "harpo.localhost", "", true)]
     [InlineData("http", "127.0.0.1:8081", "", true)]
     [InlineData("http", "[::1]:8081", "", true)]
-    // A proxy that asks for localhost, whatever the browser asked for.
-    [InlineData("http", "localhost:8080", "X-Forwarded-For", false)]
-    [InlineData("http", "localhost:8080", "X-Original-For", false)]
-    [InlineData("http", "localhost:8080", "Via", false)]
     public void The_token_travels_only_encrypted(string scheme, string host, string header, bool expected)
     {
         var context = new DefaultHttpContext();
@@ -706,6 +709,18 @@ public class ExtensionTests : IAsyncLifetime
             context.Request.Headers[header] = "x";
         }
         Assert.Equal(expected, ExtensionEndpoints.IsSafe(context.Request));
+    }
+
+    [Fact]
+    public void A_proxy_that_asks_for_localhost_whatever_the_browser_asked_for_is_not_safe()
+    {
+        foreach (var header in new[] { "Forwarded", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Original-For", "X-Original-Proto" })
+        {
+            var context = new DefaultHttpContext();
+            (context.Request.Scheme, context.Request.Host) = ("http", new HostString("localhost:8080"));
+            context.Request.Headers[header] = "x";
+            Assert.False(ExtensionEndpoints.IsSafe(context.Request), header);
+        }
     }
 
     [Fact]

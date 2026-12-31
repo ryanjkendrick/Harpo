@@ -87,15 +87,15 @@ and hoping that you agree: the code never reaches them.
 
 Harpo accepts only the official extensions' addresses. People who build their own can add theirs
 with a setting, and the page says then that it isn't one of Harpo's own. Taking an extension out of
-the setting disconnects it at the next start. There are no official ones yet, as the stores give out their ids, so until then the
-setting is the only way.
+the setting disconnects it at the next start. There are no official ones yet, as the stores give out
+their ids, so until then the setting is the only way.
 
 **The token**
 
 - belongs to the session you signed in with. Signing out of Harpo, a disabled account or a removed
   single sign-on link ends both. Changing your password or setting up one-time codes ends it too,
-  also in the browser you do that in, which stays signed in itself. So Harpo's checks every 15 minutes with Active
-  Directory or the provider cover the extension without anything new.
+  also in the browser you do that in, which stays signed in itself. So Harpo's checks every 15
+  minutes with Active Directory or the provider cover the extension without anything new.
 - is kept in the browser's memory, never on disk, and pages can't read it.
 - is stored in Harpo only as a hash. Somebody who gets hold of the database or a backup can't use
   it.
@@ -111,9 +111,10 @@ disconnects the extension. If the cookie is gone altogether, because somebody cl
 know that it is the same browser. So the extension ends its old connection itself when it is connected
 again (step 2), and until then it is on **Your account**.
 
-**Harpo has to be on HTTPS**, with a certificate the browser trusts, for every request. The only exception
-is `localhost`, without a proxy. Behind a proxy, Harpo has to be told that it is
-(`ASPNETCORE_FORWARDEDHEADERS_ENABLED`, which the compose file sets).
+**Harpo has to be on HTTPS**, with a certificate the browser trusts, for every request. The only
+exception is `localhost`, without a proxy. Behind a proxy, Harpo has to be told that it is
+(`ASPNETCORE_FORWARDEDHEADERS_ENABLED`, which the compose file sets). Harpo can't always tell how the
+browser got to the proxy, so the extension refuses other addresses itself as well (step 2).
 
 ## What Harpo offers the extension
 

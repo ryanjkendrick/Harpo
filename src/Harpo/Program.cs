@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 // We ship the SQLCipher build of SQLite (optional full-file encryption via
 // Harpo:DatabaseKey); with the Sqlite.Core packages the provider must be
@@ -304,26 +305,37 @@ app.MapGet("/api/icons/{id:guid}", async (Guid id, IconService icons, HttpContex
     return Results.File(icon.Value.Data, icon.Value.ContentType);
 }).RequireAuthorization();
 
-app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions, SignInAudit signIns) =>
+app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, SessionService sessions, SignInAudit signIns, IOptionsMonitor<CookieAuthenticationOptions> cookies) =>
 {
-    try
+    var user = context.User;
+    if (user.Identity?.IsAuthenticated == true)
     {
-        await antiforgery.ValidateRequestAsync(context);
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return Results.BadRequest();
+        }
     }
-    catch (AntiforgeryValidationException)
+    else
     {
-        return Results.BadRequest();
+        // From a page left open for longer than its cookie lasts. The page's token is made for whoever the cookie names, so
+        // it cannot be checked any more. The session may still be there, kept going by the extension. The cookie does not
+        // come with a request from another website (SameSite), so nobody else can do this.
+        user = BrowserSession.Find(context, cookies.Get(CookieAuthenticationDefaults.AuthenticationScheme)) ?? user;
     }
     // Ending the session, not just deleting this browser's cookie, is what signs
     // out every other tab and every page still open on it.
-    if (await sessions.EndAsync(context.User.FindFirstValue(HarpoClaims.SessionId))
-        && context.User.Identity?.Name is { Length: > 0 } username)
+    if (await sessions.EndAsync(user.FindFirstValue(HarpoClaims.SessionId))
+        && user.Identity?.Name is { Length: > 0 } username)
     {
         await signIns.SignedOutAsync(username);
     }
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     // Someone from a provider is still signed in there, so that page offers to end that too.
-    return Results.LocalRedirect(context.User.HasClaim(c => c.Type == HarpoClaims.LinkId) ? "/login?SignedOut=true" : "/login");
+    return Results.LocalRedirect(user.HasClaim(c => c.Type == HarpoClaims.LinkId) ? "/login?SignedOut=true" : "/login");
 }).AllowAnonymous();
 
 app.Run();

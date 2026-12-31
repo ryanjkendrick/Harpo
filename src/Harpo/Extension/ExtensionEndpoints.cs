@@ -30,14 +30,15 @@ public static class ExtensionEndpoints
     /// <param name="Match">same, similar, notEncrypted, otherPort or none; null if no website was named.</param>
     public sealed record FoundEntry(Guid Id, string Name, string Username, string Vault, bool HasCode, string? SavedFor, string? Match);
 
-    private static readonly string[] _fromProxies = ["Forwarded", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto", "X-Original-For", "X-Original-Proto"];
+    internal static readonly string[] FromProxies = ["Forwarded", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Original-For", "X-Original-Proto"];
 
     /// <summary>
     /// The token goes over the network with every request, so only encrypted, or not over the network at all.
     /// Some proxies ask for "localhost" whatever the browser asked for, so with a sign of one that does not count.
+    /// One that adds nothing cannot be told, so the extension itself has to refuse an address without https as well.
     /// </summary>
     public static bool IsSafe(HttpRequest request) =>
-        request.IsHttps || (!_fromProxies.Any(request.Headers.ContainsKey)
+        request.IsHttps || (!FromProxies.Any(request.Headers.ContainsKey)
             && (request.Host.Host is "localhost" or "127.0.0.1" or "[::1]" || request.Host.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)));
 
     public static void MapExtensionEndpoints(this IEndpointRouteBuilder app)

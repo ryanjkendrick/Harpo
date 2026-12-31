@@ -32,7 +32,7 @@ function check(name, ok, detail = "") {
     try {
         await Promise.all([start(NAME, BASE, `Harpo__Extension__AllowedIds=${ID}`),
             start(SHORT_NAME, SHORT, `Harpo__Extension__AllowedIds=${ID}`, `Auth__SessionHours=${SHORT_HOURS}`)]);
-        browser = await puppeteer.launch({ headless: "new" });
+        browser = await puppeteer.launch({ headless: "new", args: ["--host-resolver-rules=MAP harpo.example 127.0.0.1"] });
 
         const newPage = async () => {
             const page = await (await browser.createBrowserContext()).newPage();
@@ -77,18 +77,23 @@ function check(name, ok, detail = "") {
         };
 
         // ---- somebody who uses only the extension for longer than a session, meanwhile ----
-        const onlyTheExtension = async () => {
+        const onlyTheExtension = async (signOut) => {
             const page = await newPage();
             await page.goto(`${SHORT}/login`, { waitUntil: "networkidle2" });
             await fillSignIn(page, "alice");
             const signedIn = Date.now();
             const token = await connect(page, SHORT);
             const search = async () => (await ask("search", { term: "a" }, bearer(token), SHORT)).status;
-            await page.goto("about:blank");
+            await page.goto(signOut ? `${SHORT}/account` : "about:blank", { waitUntil: "networkidle2" });
             for (; Date.now() - signedIn < SHORT_HOURS * 3600 * 1000 + 6000; await sleep(5000)) {
                 await search();
             }
             const before = await search();
+            if (signOut) { // on a page as it was two minutes ago
+                await press(page, 'form[action*="logout"] button');
+                const end = at(page), left = await search();
+                return () => check("signing out on a page left open for longer than that disconnects the extension, too", before === 200 && end === "/login" && left === 401, `${before} ${end} ${left}`);
+            }
             await page.goto(`${SHORT}/account`, { waitUntil: "networkidle2" });
             const asked = at(page);
             await fillSignIn(page, "alice");
@@ -96,7 +101,7 @@ function check(name, ok, detail = "") {
             return () => check("whoever used only the extension for a whole session signs in to Harpo again, and the old connection ends",
                 before === 200 && asked === "/login" && back === "/account" && after === 401, `${before} ${asked} ${back} ${after}`);
         };
-        const later = onlyTheExtension().catch((err) => () => check("the extension on its own", false, err.stack));
+        const later = [false, true].map((signOut) => onlyTheExtension(signOut).catch((err) => () => check("the extension on its own", false, err.stack)));
 
         // ---- connecting ----
         const about = await (await fetch(`${BASE}/api/extension`)).json();
@@ -135,6 +140,11 @@ function check(name, ok, detail = "") {
             check(`${name} gets no button`, !(await page.$(".connect-extension button[type=submit]")) && !page.sent && (await text(page)).includes("cannot be connected")
                 && /form-action 'self';/.test(policy), `${page.url()} ${policy}`);
         }
+
+        const plainPage = await newPage();
+        await plainPage.goto(connectUrl(first.challenge, {}, `http://harpo.example:${PORT}`), { waitUntil: "networkidle2" });
+        await fillSignIn(plainPage, "alice");
+        check("without https, nobody can connect it", at(plainPage) === "/connect-extension" && (await text(plainPage)).includes("Harpo has to be opened with https") && !(await plainPage.$(".connect-extension button[type=submit]")), plainPage.url());
 
         // ---- an entry ----
         await page.goto(`${BASE}/`, { waitUntil: "networkidle2" });
@@ -228,7 +238,9 @@ function check(name, ok, detail = "") {
         await fillSignIn(off, "alice");
         check("switched off, nobody can connect it", (await text(off)).includes("switched off on this site") && !(await off.$(".connect-extension button[type=submit]")) && (await ask("search", {})).status === 404
             && (await (await fetch(`${BASE}/api/extension`)).json()).enabled === false, off.url());
-        (await later)();
+        for (const show of await Promise.all(later)) {
+            show();
+        }
     } catch (err) {
         check("suite ran to completion", false, err.stack);
     } finally {

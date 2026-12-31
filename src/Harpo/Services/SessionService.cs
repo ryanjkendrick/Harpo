@@ -372,8 +372,18 @@ public sealed class SessionService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await DeleteAsync(db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId), ct);
-        await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
+        await DisconnectExtensionAsync(db, user, ct);
     }
+
+    /// <summary>Somebody's extension is no longer connected to the session they are using, which goes on.</summary>
+    internal async Task DisconnectExtensionAsync(HarpoDbContext db, UserContext user, CancellationToken ct = default)
+    {
+        await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
+        ExtensionDisconnected?.Invoke(user.SessionId);
+    }
+
+    /// <summary>For <see cref="Extension.ExtensionService"/>, which may have given out a code for the session just before.</summary>
+    internal event Action<string?>? ExtensionDisconnected;
 
     /// <summary>
     /// Whether a request with the cookie shows that somebody is there. An open page's own connection does not:
