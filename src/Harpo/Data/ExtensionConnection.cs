@@ -11,6 +11,8 @@ public class ExtensionConnection
     public string SessionId { get; set; } = "";
     /// <summary>SHA-256 of the token, which only the extension has. It is random, so there is nothing to guess.</summary>
     public string TokenHash { get; set; } = "";
+    /// <summary>Which extension it is: it stops working when the site no longer allows that one.</summary>
+    public string ExtensionId { get; set; } = "";
     /// <summary>For people to tell their browsers apart.</summary>
     public string Browser { get; set; } = "";
     public DateTime ConnectedAtUtc { get; set; }

@@ -11,7 +11,7 @@
 <div class="login-card connect-extension">
     <div class="login-brand">
         <span class="login-logo"><HarpoLogo Size="60" /></span>
-        <h1>@(_problem is null ? "Connect the Harpo extension in this browser?" : "The extension cannot be connected")</h1>
+        <h1>@(_problem is not null ? "The extension cannot be connected" : _isOfficial ? "Connect the Harpo extension in this browser?" : "Connect this extension to Harpo?")</h1>
     </div>
 
     @if (_problem is not null)
@@ -21,6 +21,10 @@
     }
     else
     {
+        @if (!_isOfficial)
+        {
+            <div class="alert alert-warning">This is not one of Harpo's own extensions. A site administrator has allowed it on this site.</div>
+        }
         <p>
             You are signed in as <span class="mono">@_user!.Username</span>. The extension will be able to find the passwords in your own
             vault and in the groups you are a member of, and fill them in or copy them when you ask it to.
@@ -55,14 +59,16 @@
     private static readonly object Agreed = new();
     private UserContext? _user;
     private string? _problem;
+    private bool _isOfficial;
 
     protected override async Task OnInitializedAsync()
     {
         _user = UserContext.FromPrincipal((await AuthState).User);
         var extension = Extension.Find(Address);
+        _isOfficial = extension?.IsOfficial ?? false;
         _problem = !Extension.Enabled ? "The browser extension is switched off on this site."
             : extension is null ? "The request did not come from an extension that this site knows. If you built the extension yourself, a site administrator can allow it with Harpo__Extension__AllowedIds."
-            : Kind != "code" || Method != "S256" || !ExtensionService.IsChallenge(Challenge) || State is { Length: > 200 } ? "The extension and this Harpo do not understand each other. One of them may need an update."
+            : Kind != "code" || Method != "S256" || !ExtensionService.IsChallenge(Challenge) || State is { Length: > 200 } ? "This version of the extension does not work with this version of Harpo. One of them may need an update."
             : !ExtensionEndpoints.IsSafe(HttpContext!.Request) ? "Harpo has to be opened with https for this. If it is, a site administrator has to set up the proxy in front of Harpo so that Harpo can tell."
             : null;
         if (_problem is null)

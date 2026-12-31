@@ -57,8 +57,10 @@ needs a stack you can spare. The others start and remove sites of their own.
   finds an entry for a website and gets its password, and not for another website.
   The token must open no other address of Harpo's, and a cookie nothing here. Also
   *Your account*, the audit log, signing out, and the extension switched off.
-  Starts and removes a site of its own on port 8095, or `EXTENSION_PORT`, from the
-  image in `HARPO_IMAGE` (default `harpo:latest`). About 15 seconds.
+  Meanwhile somebody on a second site, where a session lasts two minutes, uses only
+  the extension until Harpo's pages ask them to sign in again.
+  Starts and removes both sites, on port 8095, or `EXTENSION_PORT`, and the next one,
+  from the image in `HARPO_IMAGE` (default `harpo:latest`). About two and a half minutes.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

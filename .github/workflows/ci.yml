@@ -120,8 +120,8 @@ jobs:
         working-directory: tests/e2e
         run: node idle-tab.e2e.js
 
-      # Starts and removes a site of its own.
-      - name: Harpo's side of the browser extension (26 checks)
+      # Starts and removes two sites of its own.
+      - name: Harpo's side of the browser extension (29 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: node extension-api.e2e.js

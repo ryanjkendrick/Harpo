@@ -630,7 +630,8 @@ public class VaultService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entry = await RequireEntryAsync(db, user, entryId, ct);
-        var detail = extension?.Check(entry.Url) ?? "";
+        var described = await DescribeEntryAsync(db, entry, ct);
+        var detail = extension?.Check(entry.Url, isPersonal: described == PersonalEntryDescription) ?? "";
         if (entry.EncryptedTotpSecret is null)
         {
             throw new VaultNotFoundException("This entry has no 2FA secret.");
@@ -640,7 +641,7 @@ public class VaultService
 
         if (_recentTotpAudits.TryAcquire((user.Username, entryId, detail), TimeSpan.FromMinutes(2), out _))
         {
-            await _audit.RecordAsync(user, AuditActions.TotpReveal, await DescribeEntryAsync(db, entry, ct), detail,
+            await _audit.RecordAsync(user, AuditActions.TotpReveal, described, detail,
                 groupId: entry.GroupId, entryId: entry.Id);
         }
         return code;
@@ -743,14 +744,15 @@ public class VaultService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entry = await RequireEntryAsync(db, user, entryId, ct);
-        var detail = extension?.Check(entry.Url) ?? "";
+        var described = await DescribeEntryAsync(db, entry, ct);
+        var detail = extension?.Check(entry.Url, isPersonal: described == PersonalEntryDescription) ?? "";
         var latest = await LatestRevisionAsync(db, entry.Id, ct)
             ?? throw new VaultNotFoundException("This entry has no password yet (it may still be replicating).");
         var plaintext = _crypto.Decrypt(latest.EncryptedPassword);
         await _audit.RecordAsync(
             user,
             purpose == RevealPurpose.Copy ? AuditActions.PasswordCopy : AuditActions.PasswordReveal,
-            await DescribeEntryAsync(db, entry, ct), detail,
+            described, detail,
             groupId: entry.GroupId, entryId: entry.Id);
         return plaintext;
     }

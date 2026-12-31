@@ -131,6 +131,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                 await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             }
         };
+        options.Events.OnSigningIn = BrowserSession.EndEarlierAsync;
     });
 // Cookie lifetime follows the session's (Auth:SessionHours, Auth:SlidingExpiration).
 builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)

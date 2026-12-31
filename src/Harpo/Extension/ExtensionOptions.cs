@@ -8,7 +8,7 @@ public class ExtensionOptions
     /// <summary>Whether it can be connected. Off also ends the connections there are.</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>For extensions that people build themselves: their ids, separated by commas or spaces.</summary>
+    /// <summary>For extensions that people build themselves: their ids, separated by commas, spaces or line breaks. Without its id here, one that is connected no longer is.</summary>
     public string AllowedIds { get; set; } = "";
 }
 
@@ -20,6 +20,8 @@ public sealed partial record ExtensionAddress(string Id, string Origin, string B
 {
     /// <summary>Harpo's own. None yet: the stores give out the ids.</summary>
     internal static readonly string[] Official = [];
+
+    public bool IsOfficial => Official.Contains(Id);
 
     /// <summary>The extension that receives what is sent to <paramref name="address"/>; null if that is not an extension's.</summary>
     public static ExtensionAddress? Of(string? address) =>

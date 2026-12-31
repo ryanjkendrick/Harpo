@@ -15,7 +15,7 @@ public sealed record NewConnection(string Token, UserContext User);
 public sealed record MyConnection(Guid Id, string Browser, DateTime ConnectedAtUtc, DateTime LastUsedAtUtc, bool IsThisSession);
 
 /// <summary>Too many passwords in a minute.</summary>
-public sealed class ExtensionLimitException(TimeSpan retryAfter) : Exception("That was a lot of passwords in a short time. Wait a moment.")
+public sealed class ExtensionLimitException(TimeSpan retryAfter) : Exception("Too many passwords were requested in a short time. Wait a moment, then try again.")
 {
     public TimeSpan RetryAfter { get; } = retryAfter;
 }
@@ -49,7 +49,7 @@ public sealed class ExtensionService(
 
     public bool Enabled => options.Value.Enabled;
 
-    private static string[] Split(string ids) => ids.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private static string[] Split(string ids) => ids.Split([',', ';', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>Before the first request.</summary>
     public async Task StartAsync()
@@ -58,13 +58,11 @@ public sealed class ExtensionService(
         {
             logger.LogWarning("Harpo:Extension:AllowedIds has '{Id}', which is not the id of an extension. In Chrome and Edge that is 32 letters from a to p", id);
         }
-        if (!Enabled)
+        var allowed = Enabled ? _allowed.ToList() : [];
+        await using var db = await dbFactory.CreateDbContextAsync();
+        if (await db.ExtensionConnections.Where(c => !allowed.Contains(c.ExtensionId)).ExecuteDeleteAsync() is > 0 and var ended)
         {
-            await using var db = await dbFactory.CreateDbContextAsync();
-            if (await db.ExtensionConnections.ExecuteDeleteAsync() is > 0 and var ended)
-            {
-                logger.LogInformation("The browser extension is switched off: ended {Count} connection(s)", ended);
-            }
+            logger.LogInformation("Ended {Count} connection(s) of a browser extension that is switched off or no longer allowed", ended);
         }
     }
 
@@ -115,6 +113,7 @@ public sealed class ExtensionService(
             return null;
         }
 
+        var extension = ExtensionAddress.Of(grant.Address)!;
         var token = NewSecret();
         var now = time.GetUtcNow().UtcDateTime;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -125,12 +124,12 @@ public sealed class ExtensionService(
             db.ExtensionConnections.Add(new ExtensionConnection
             {
                 Id = Guid.NewGuid(), SessionId = grant.SessionId, TokenHash = Hash(token),
-                Browser = ExtensionAddress.Of(grant.Address)!.Browser, ConnectedAtUtc = now, LastUsedAtUtc = now,
+                ExtensionId = extension.Id, Browser = extension.Browser, ConnectedAtUtc = now, LastUsedAtUtc = now,
             });
             await db.SaveChangesAsync(ct);
         }
         logger.LogInformation("{User} connected the browser extension", user.Username);
-        await audit.RecordAsync(user, AuditActions.ExtensionConnect, "browser extension", ExtensionAddress.Of(grant.Address)!.Browser);
+        await audit.RecordAsync(user, AuditActions.ExtensionConnect, "browser extension", extension.Browser);
         return new NewConnection(token, user);
     }
 
@@ -144,6 +143,7 @@ public sealed class ExtensionService(
         var hash = Hash(token);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         if (await db.ExtensionConnections.AsNoTracking().SingleOrDefaultAsync(c => c.TokenHash == hash, ct) is not { } connection
+            || !_allowed.Contains(connection.ExtensionId)
             || await sessions.FindMemberAsync(connection.SessionId, ct) is not { } user)
         {
             return null;

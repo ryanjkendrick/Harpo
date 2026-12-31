@@ -25,26 +25,40 @@ public sealed record Website
     private readonly int _port;
     private readonly bool _isName, _isDefaultPort;
 
-    private Website(Uri uri)
+    private Website(Uri uri, string host)
     {
-        (_scheme, _port, _isDefaultPort) = (uri.Scheme, uri.Port, uri.IsDefaultPort);
-        _isName = uri.HostNameType == UriHostNameType.Dns;
-        // As browsers write names in other alphabets: xn--…
-        _host = (_isName ? uri.IdnHost : uri.Host).ToLowerInvariant();
+        (_scheme, _host, _port, _isDefaultPort) = (uri.Scheme, host, uri.Port, uri.IsDefaultPort);
+        _isName = uri.HostNameType is UriHostNameType.Dns or UriHostNameType.Basic;
     }
 
     public override string ToString() => $"{_scheme}://{_host}{(_isDefaultPort ? "" : $":{_port}")}";
 
     /// <summary>The website of an entry, whose address is a line of free text. Null if it has none.</summary>
-    public static Website? OfEntry(string url) => Parse(VaultService.NormalizeUrl(url)) is { } uri ? new Website(uri) : null;
+    public static Website? OfEntry(string url) => Parse(VaultService.NormalizeUrl(url))?.Website;
 
     /// <summary>What the extension names: the origin and nothing more. Null if it is something else.</summary>
     public static Website? OfPage(string? origin) =>
-        origin is { Length: <= 300 } && Parse(origin) is { UserInfo: "", PathAndQuery: "/", Fragment: "" } uri ? new Website(uri) : null;
+        origin is { Length: <= 300 } && Parse(origin) is ({ UserInfo: "", PathAndQuery: "/", Fragment: "" }, var website) ? website : null;
 
-    private static Uri? Parse(string address) =>
-        Uri.TryCreate(address, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
-            && uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6 && uri.Host.Length > 0 ? uri : null;
+    private static (Uri Uri, Website Website)? Parse(string address)
+    {
+        try
+        {
+            return Uri.TryCreate(address, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+                && (uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6
+                    // Not good names for a host, but browsers take them: _test.example.com
+                    || (uri.HostNameType == UriHostNameType.Basic && uri.Host.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
+                // As browsers write names in other alphabets: xn--…
+                && (uri.HostNameType == UriHostNameType.Dns ? uri.IdnHost : uri.Host).ToLowerInvariant() is { Length: > 0 } host
+                ? (uri, new Website(uri, host)) : null;
+        }
+        catch (UriFormatException)
+        {
+            // Some names that TryCreate lets through cannot be written like that, such as one with an invisible
+            // character in it. Anybody can save one, and it must not get in the way of the other entries.
+            return null;
+        }
+    }
 
     /// <summary>For an entry saved for this website: whether it is for the page.</summary>
     public WebsiteMatch Match(Website page)
@@ -77,7 +91,8 @@ public sealed record Website
 public sealed record ExtensionUse(Website? Page = null, bool SimilarToo = false)
 {
     /// <summary>For the audit trail. Throws <see cref="OtherWebsiteException"/> if the entry was saved for another website.</summary>
-    public string Check(string url)
+    /// <param name="isPersonal">In a personal vault: site administrators read the trail, and which website it is stays with the owner.</param>
+    public string Check(string url, bool isPersonal)
     {
         if (Page is null)
         {
@@ -86,7 +101,8 @@ public sealed record ExtensionUse(Website? Page = null, bool SimilarToo = false)
         var saved = Website.OfEntry(url);
         var match = saved?.Match(Page) ?? WebsiteMatch.None;
         return match == WebsiteMatch.Same || (match == WebsiteMatch.Similar && SimilarToo)
-            ? $"filled in at {Page}{(match == WebsiteMatch.Similar ? $", saved for {saved}" : "")}, with the browser extension"
+            ? isPersonal ? "filled in with the browser extension"
+                : $"filled in at {Page}{(match == WebsiteMatch.Similar ? $", saved for {saved}" : "")}, with the browser extension"
             : throw new OtherWebsiteException(match, saved);
     }
 }

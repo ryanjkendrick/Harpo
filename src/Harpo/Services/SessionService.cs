@@ -367,11 +367,12 @@ public sealed class SessionService
         return await DeleteAsync(db.UserSessions.Where(s => s.Username == normalized), ct);
     }
 
-    /// <summary>Ends every session of someone, on this site, but the one they are using.</summary>
+    /// <summary>Ends every session of someone, on this site, but the one they are using, and disconnects their extension from that.</summary>
     public async Task EndOthersAsync(UserContext user, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await DeleteAsync(db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId), ct);
+        await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
     }
 
     /// <summary>

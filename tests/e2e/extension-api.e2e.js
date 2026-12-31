@@ -1,7 +1,7 @@
 // Harpo's side of the browser extension, with a real browser and no extension: this suite takes the part of one.
 // It opens Harpo's page as an extension would, catches what is sent to the extension's address, and asks for
 // passwords with the token. Also what the token must not open, and what a cookie must not open.
-// Starts and removes a site of its own. Needs Docker and an image: HARPO_IMAGE, by default harpo:latest.
+// Starts and removes two sites of its own; on the second, sessions are over after two minutes. Needs Docker and an image: HARPO_IMAGE, by default harpo:latest.
 const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const puppeteer = require("puppeteer");
@@ -9,10 +9,18 @@ const puppeteer = require("puppeteer");
 const PORT = process.env.EXTENSION_PORT || "8095";
 const BASE = `http://localhost:${PORT}`;
 const NAME = `harpo-extension-${process.pid}`;
+const SHORT = `http://localhost:${Number(PORT) + 1}`, SHORT_NAME = `${NAME}-short`, SHORT_HOURS = 0.034;
 const ID = "abcdefghijklmnopabcdefghijklmnop";
 const ADDRESS = `https://${ID}.chromiumapp.org/harpo`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const start = async (name, base, ...settings) => {
+    docker("run", "-d", "--name", name, "-p", `127.0.0.1:${new URL(base).port}:8080`, ...["Harpo__SiteId=ext", "Harpo__MasterKey=extension-test-key", "Auth__Mode=Development",
+        "Auth__DevUsers__0__Username=alice", "Auth__DevUsers__0__Password=alice", "Auth__DevUsers__0__IsSiteAdmin=true", ...settings].flatMap((s) => ["-e", s]), process.env.HARPO_IMAGE || "harpo:latest");
+    for (let i = 0; i < 120 && !(await fetch(`${base}/healthz`).then((r) => r.ok, () => false)); i++) {
+        await sleep(500);
+    }
+};
 const results = [];
 function check(name, ok, detail = "") {
     results.push(ok);
@@ -22,13 +30,8 @@ function check(name, ok, detail = "") {
 (async () => {
     let browser;
     try {
-        docker("run", "-d", "--name", NAME, "-p", `127.0.0.1:${PORT}:8080`, "-e", "Harpo__SiteId=ext", "-e", "Harpo__MasterKey=extension-test-key",
-            "-e", "Auth__Mode=Development", "-e", `Harpo__Extension__AllowedIds=${ID}`, "-e", "Auth__DevUsers__0__IsSiteAdmin=true",
-            ...["alice", "bob"].flatMap((name, i) => ["-e", `Auth__DevUsers__${i}__Username=${name}`, "-e", `Auth__DevUsers__${i}__Password=${name}`]),
-            process.env.HARPO_IMAGE || "harpo:latest");
-        for (let i = 0; i < 120 && !(await fetch(`${BASE}/healthz`).then((r) => r.ok, () => false)); i++) {
-            await sleep(500);
-        }
+        await Promise.all([start(NAME, BASE, `Harpo__Extension__AllowedIds=${ID}`),
+            start(SHORT_NAME, SHORT, `Harpo__Extension__AllowedIds=${ID}`, `Auth__SessionHours=${SHORT_HOURS}`)]);
         browser = await puppeteer.launch({ headless: "new" });
 
         const newPage = async () => {
@@ -55,23 +58,45 @@ function check(name, ok, detail = "") {
         };
         const at = (page) => new URL(page.url()).pathname;
         const text = (page) => page.evaluate(() => document.body.innerText);
-        const connectUrl = (challenge, more = {}) => `${BASE}/connect-extension?${new URLSearchParams({
+        const connectUrl = (challenge, more = {}, base = BASE) => `${base}/connect-extension?${new URLSearchParams({
             response_type: "code", redirect_uri: ADDRESS, code_challenge: challenge, code_challenge_method: "S256", state: "a b&c=d", ...more })}`;
         const newSecret = () => {
             const verifier = crypto.randomBytes(32).toString("base64url");
             return { verifier, challenge: crypto.createHash("sha256").update(verifier).digest("base64url") };
         };
-        const ask = async (what, body, headers = {}) => {
-            const r = await fetch(`${BASE}/api/extension/${what}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+        const ask = async (what, body, headers = {}, base = BASE) => {
+            const r = await fetch(`${base}/api/extension/${what}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
             return { status: r.status, body: await r.json().catch(() => null) };
         };
         const bearer = (token) => ({ Authorization: `Bearer ${token}` });
-        const connect = async (page) => {
+        const connect = async (page, base = BASE) => {
             const { verifier, challenge } = newSecret();
-            await page.goto(connectUrl(challenge), { waitUntil: "networkidle2" });
+            await page.goto(connectUrl(challenge, {}, base), { waitUntil: "networkidle2" });
             await press(page, ".connect-extension button[type=submit]");
-            return (await ask("connect", { code: page.sent.searchParams.get("code"), verifier, redirectUri: ADDRESS })).body?.token;
+            return (await ask("connect", { code: page.sent.searchParams.get("code"), verifier, redirectUri: ADDRESS }, {}, base)).body?.token;
         };
+
+        // ---- somebody who uses only the extension for longer than a session, meanwhile ----
+        const onlyTheExtension = async () => {
+            const page = await newPage();
+            await page.goto(`${SHORT}/login`, { waitUntil: "networkidle2" });
+            await fillSignIn(page, "alice");
+            const signedIn = Date.now();
+            const token = await connect(page, SHORT);
+            const search = async () => (await ask("search", { term: "a" }, bearer(token), SHORT)).status;
+            await page.goto("about:blank");
+            for (; Date.now() - signedIn < SHORT_HOURS * 3600 * 1000 + 6000; await sleep(5000)) {
+                await search();
+            }
+            const before = await search();
+            await page.goto(`${SHORT}/account`, { waitUntil: "networkidle2" });
+            const asked = at(page);
+            await fillSignIn(page, "alice");
+            const back = at(page), after = await search();
+            return () => check("whoever used only the extension for a whole session signs in to Harpo again, and the old connection ends",
+                before === 200 && asked === "/login" && back === "/account" && after === 401, `${before} ${asked} ${back} ${after}`);
+        };
+        const later = onlyTheExtension().catch((err) => () => check("the extension on its own", false, err.stack));
 
         // ---- connecting ----
         const about = await (await fetch(`${BASE}/api/extension`)).json();
@@ -82,7 +107,7 @@ function check(name, ok, detail = "") {
         await page.goto(connectUrl(first.challenge), { waitUntil: "networkidle2" });
         check("somebody who is not signed in signs in first", at(page) === "/login", page.url());
         await fillSignIn(page, "alice");
-        check("and is asked then, with nothing sent before", at(page) === "/connect-extension" && !page.sent && (await text(page)).includes("Connect the Harpo extension in this browser?"), page.url());
+        check("and is asked then, with nothing sent before", at(page) === "/connect-extension" && !page.sent && (await text(page)).includes("Connect this extension to Harpo?") && (await text(page)).includes("not one of Harpo's own extensions"), page.url());
         check("the page says who is signed in", (await text(page)).includes("You are signed in as alice."));
         await press(page, ".connect-extension button[type=submit]");
         const sent = page.sent;
@@ -139,6 +164,12 @@ function check(name, ok, detail = "") {
         const elsewhere = await ask("password", { id: entry?.id, website: "https://evil.test", similar: true }, bearer(token));
         check("but not on another website", elsewhere.status === 409 && !JSON.stringify(elsewhere.body).includes("horse"), JSON.stringify(elsewhere));
 
+        const senseless = await fetch(`${BASE}/api/extension/entries`, { method: "POST", headers: { "Content-Type": "application/json", ...bearer(token) }, body: "{" });
+        check("a request that makes no sense gets an answer in JSON", senseless.status === 400 && typeof (await senseless.json().catch(() => ({}))).error === "string", String(senseless.status));
+        const plain = await new Promise((done) => require("http").request({ host: "127.0.0.1", port: PORT, path: "/api/extension/search", method: "POST",
+            headers: { Host: "harpo.example", "Content-Type": "application/json", ...bearer(token) } }, (r) => { r.resume(); done(r.statusCode); }).end('{"term":"shop"}'));
+        check("nothing without https, but on the same computer", plain === 400, String(plain));
+
         // ---- the token opens nothing else, and a cookie nothing here ----
         const open = [];
         for (const path of ["/", "/account", "/account/codes", "/groups", "/health", "/admin", "/connect-extension", new URL(vault || "/", BASE).pathname,
@@ -163,7 +194,8 @@ function check(name, ok, detail = "") {
         await page.goto(`${BASE}/admin`, { waitUntil: "networkidle2" });
         await page.waitForFunction(() => document.body.innerText.includes("extension.connect"), { timeout: 10000 }).catch(() => { });
         const log = await text(page);
-        check("the audit log has the connection and the website", log.includes("extension.connect") && log.includes("filled in at https://www.example.com, with the browser extension"));
+        check("the audit log has the connection and what was filled in, and names no website of a personal vault",
+            log.includes("extension.connect") && log.includes("filled in with the browser extension") && !log.includes("example.com"), log.slice(0, 1500));
 
         const other = await newPage();
         await other.goto(`${BASE}/login`, { waitUntil: "networkidle2" });
@@ -190,21 +222,20 @@ function check(name, ok, detail = "") {
 
         // ---- switched off ----
         docker("rm", "-f", "-v", NAME);
-        docker("run", "-d", "--name", NAME, "-p", `127.0.0.1:${PORT}:8080`, "-e", "Harpo__SiteId=ext", "-e", "Harpo__MasterKey=extension-test-key", "-e", "Auth__Mode=Development",
-            "-e", "Harpo__Extension__Enabled=false", "-e", "Auth__DevUsers__0__Username=alice", "-e", "Auth__DevUsers__0__Password=alice", process.env.HARPO_IMAGE || "harpo:latest");
-        for (let i = 0; i < 120 && !(await fetch(`${BASE}/healthz`).then((r) => r.ok, () => false)); i++) {
-            await sleep(500);
-        }
+        await start(NAME, BASE, "Harpo__Extension__Enabled=false");
         const off = await newPage();
         await off.goto(connectUrl(first.challenge), { waitUntil: "networkidle2" });
         await fillSignIn(off, "alice");
         check("switched off, nobody can connect it", (await text(off)).includes("switched off on this site") && !(await off.$(".connect-extension button[type=submit]")) && (await ask("search", {})).status === 404
             && (await (await fetch(`${BASE}/api/extension`)).json()).enabled === false, off.url());
+        (await later)();
     } catch (err) {
         check("suite ran to completion", false, err.stack);
     } finally {
         await browser?.close();
-        try { docker("rm", "-f", "-v", NAME); } catch { /* it did not start */ }
+        for (const name of [NAME, SHORT_NAME]) {
+            try { docker("rm", "-f", "-v", name); } catch { /* it did not start */ }
+        }
     }
     const passed = results.filter(Boolean).length;
     console.log(`\n${passed}/${results.length} checks passed`);

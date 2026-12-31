@@ -6,6 +6,10 @@ using Harpo.Data;
 using Harpo.Extension;
 using Harpo.Security;
 using Harpo.Services;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -66,6 +70,9 @@ public class WebsiteTests
     [InlineData("https://MÜNCHEN.de", "https://login.xn--mnchen-3ya.de", WebsiteMatch.Similar)]
     [InlineData("https://straße.de", "https://strasse.de", WebsiteMatch.None)]
     [InlineData("https://Example.COM:443", "https://example.com", WebsiteMatch.Same)]
+    // Not good names, but browsers open them.
+    [InlineData("https://_test.example.com", "https://_test.example.com", WebsiteMatch.Same)]
+    [InlineData("https://example.com", "https://-a.example.com", WebsiteMatch.Similar)]
     public void An_entry_belongs_to_a_website(string saved, string page, WebsiteMatch expected) =>
         Assert.Equal(expected, Website.OfEntry(saved)!.Match(Website.OfPage(page)!));
 
@@ -79,6 +86,11 @@ public class WebsiteTests
     [InlineData("file:///etc/passwd")]
     [InlineData("https://")]
     [InlineData("https://example.com\\@evil.test")]
+    // .NET takes these for addresses, and fails when it has to write the name as browsers do.
+    [InlineData("https://a\u200Db.com")]
+    [InlineData("https://a\u2100b.com")]
+    [InlineData("https://xn--\u00AD")]
+    [InlineData("https://\u0301a.com")]
     public void Not_every_entry_has_a_website(string saved) => Assert.Null(Website.OfEntry(saved));
 
     [Theory]
@@ -93,6 +105,7 @@ public class WebsiteTests
     [InlineData("chrome-extension://abcdefghijklmnopabcdefghijklmnop")]
     [InlineData("file:///")]
     [InlineData("data:text/html,x")]
+    [InlineData("https://a\u200Db.com")]
     public void Only_an_origin_is_taken_for_a_page(string? origin) => Assert.Null(Website.OfPage(origin));
 
     [Theory]
@@ -129,7 +142,17 @@ public class ExtensionTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(_extension).AddSingleton(_site.Vault).AddSingleton(Options.Create(_options)).AddSingleton(Options.Create(new SiteOptions { SiteId = "hq" }));
+        builder.Services.AddSingleton(_site.Sessions);
+        builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
+        {
+            options.Events.OnSigningIn = BrowserSession.EndEarlierAsync;
+            (options.TimeProvider, options.ExpireTimeSpan) = (_site.Time, _site.Sessions.Lifetime);
+        });
         _app = builder.Build();
+        _app.UseAuthentication();
+        _app.MapGet("/in", async (string session, HttpContext http) => await http.SignInAsync(
+            new ClaimsPrincipal(new ClaimsIdentity([new(HarpoClaims.SessionId, session)], "test")), new AuthenticationProperties { IsPersistent = false }));
+        _app.MapGet("/who", (HttpContext http) => http.User.FindFirstValue(HarpoClaims.SessionId) ?? "nobody");
         _app.MapExtensionEndpoints();
         await _app.StartAsync();
         _http = new HttpClient { BaseAddress = new Uri(_app.Urls.Single()) };
@@ -270,7 +293,106 @@ public class ExtensionTests : IAsyncLifetime
         Assert.Equal(2, (await AuditAsync(AuditActions.ExtensionDisconnect)).Count);
     }
 
+    [Fact]
+    public async Task Only_the_newest_code_of_a_browser_is_good()
+    {
+        var bob = await _site.SignInAsync("bob");
+        var (first, second) = (await _extension.GrantAsync(bob, Address, Challenge), await _extension.GrantAsync(bob, Address, Challenge));
+        Assert.Null(await _extension.ConnectAsync(first, Secret, Address));
+        Assert.NotNull(await _extension.ConnectAsync(second, Secret, Address));
+    }
+
+    [Fact]
+    public async Task A_code_sent_many_times_at_once_is_good_once()
+    {
+        using var site = new LocalSite(onDisk: true);
+        var extension = new ExtensionService(site.Site.Db, site.Sessions, site.Site.Audit, Options.Create(_options), site.Site.Time, NullLogger<ExtensionService>.Instance);
+        var code = await extension.GrantAsync(await site.SetUpAsync(), Address, Challenge);
+        var answers = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() => extension.ConnectAsync(code, Secret, Address))));
+        Assert.Single(answers, a => a is not null);
+    }
+
     // ---- it ends with the session ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // after hours with the extension only: the cookie runs out, and the session does not
+    public async Task Signing_in_again_ends_the_session_the_browser_had_and_its_connection(bool expired)
+    {
+        using var browser = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer() }) { BaseAddress = _http.BaseAddress };
+        var (first, elsewhere) = (await _site.SignInAsync("bob"), await _site.SignInAsync("bob"));
+        await browser.GetStringAsync($"/in?session={first.SessionId}");
+        var (token, other) = (await ConnectAsync(first), await ConnectAsync(elsewhere));
+        for (var hour = 0; expired && hour < 9; hour++)
+        {
+            _site.Time.Advance(TimeSpan.FromHours(1));
+            await _site.Sessions.RevalidateDueAsync();
+            Assert.NotNull(await _extension.FindUserAsync(token));
+            Assert.NotNull(await _extension.FindUserAsync(other));
+        }
+        Assert.Equal(expired ? "nobody" : first.SessionId, await browser.GetStringAsync("/who"));
+        Assert.True(await _site.Sessions.IsLiveAsync(first.SessionId));
+
+        var second = await _site.SignInAsync("bob");
+        await browser.GetStringAsync($"/in?session={second.SessionId}");
+
+        Assert.Equal(second.SessionId, await browser.GetStringAsync("/who"));
+        Assert.Null(await _extension.FindUserAsync(token));
+        Assert.False(await _site.Sessions.IsLiveAsync(first.SessionId));
+        Assert.NotNull(await _extension.FindUserAsync(other)); // another browser
+        await browser.GetStringAsync($"/in?session={second.SessionId}");
+        Assert.True(await _site.Sessions.IsLiveAsync(second.SessionId)); // the same one once more
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("one-time codes")]
+    public async Task Changing_how_one_signs_in_disconnects_the_extension_and_not_the_browser(string what)
+    {
+        using var site = new LocalSite();
+        var extension = new ExtensionService(site.Site.Db, site.Sessions, site.Site.Audit, Options.Create(_options), site.Site.Time, NullLogger<ExtensionService>.Instance);
+        var ada = await site.SetUpAsync();
+        var token = (await extension.ConnectAsync(await extension.GrantAsync(ada, Address, Challenge), Secret, Address))!.Token;
+        Assert.NotNull(await extension.FindUserAsync(token));
+
+        if (what == "password")
+        {
+            await site.Accounts.ChangePasswordAsync(ada, LocalSite.Password, "another good password", LocalSite.Address);
+        }
+        else
+        {
+            var key = Totp.Parse(site.Codes.BeginSetup(ada).Key);
+            await site.Codes.ConfirmSetupAsync(ada, Totp.Generate(key, site.Site.Time.GetUtcNow()), LocalSite.Password, null);
+        }
+
+        Assert.Null(await extension.FindUserAsync(token));
+        Assert.True(await site.IsLiveAsync(ada));
+        var user = (await site.Sessions.FindMemberAsync(ada.SessionId!))!;
+        await site.Sessions.RequireLiveAsync(user);
+        // Less than the session allows is fine; anything else that does not match it is not.
+        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => site.Sessions.RequireLiveAsync(user with { IsMemberOnly = false }));
+        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => site.Sessions.RequireLiveAsync(user with { Username = "bob" }));
+    }
+
+    [Fact]
+    public async Task An_extension_that_is_not_allowed_any_more_is_disconnected()
+    {
+        var other = new string('a', 32);
+        _options.AllowedIds += $"\n{other}";
+        var before = NewService();
+        var (alice, bob) = (await _site.SignInAsync("alice"), await _site.SignInAsync("bob"));
+        var stays = (await before.ConnectAsync(await before.GrantAsync(alice, Address, Challenge), Secret, Address))!.Token;
+        var address = $"https://{other}.chromiumapp.org/";
+        var goes = (await before.ConnectAsync(await before.GrantAsync(bob, address, Challenge), Secret, address))!.Token;
+
+        _options.AllowedIds = Id;
+        var after = NewService();
+        Assert.Null(await after.FindUserAsync(goes));
+        Assert.NotNull(await after.FindUserAsync(stays));
+        await after.StartAsync();
+        Assert.Null(await before.FindUserAsync(goes)); // gone, not only refused
+        Assert.NotNull(await after.FindUserAsync(stays));
+    }
 
     [Theory]
     [InlineData("signed out")]
@@ -424,6 +546,89 @@ public class ExtensionTests : IAsyncLifetime
         Assert.Equal(expected, (await AuditAsync(AuditActions.TotpReveal)).Select(e => e.Detail));
         Assert.All(copies, e => Assert.Equal((entry.Id, "alice"), (e.EntryId, e.Username)));
         Assert.Equal(3, AuditRow.Fold(copies).Count); // each website stays visible
+        Assert.Equal(3, AuditRow.Fold(await AuditAsync(AuditActions.TotpReveal)).Count);
+    }
+
+    [Fact]
+    public async Task Of_a_personal_vault_the_log_does_not_say_which_website_it_was()
+    {
+        var bob = await _site.SignInAsync("bob");
+        var vault = await _site.Groups.EnsurePersonalVaultAsync(bob);
+        var entry = await SaveAsync(bob, vault.Id, "Clinic", "https://clinic.example", "JBSWY3DPEHPK3PXP");
+        var token = await ConnectAsync(bob);
+        foreach (var what in new[] { "password", "code" })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await AskAsync(token, what, new { id = entry.Id, website = "https://login.clinic.example", similar = true })).Status);
+            Assert.Equal(HttpStatusCode.Conflict, (await AskAsync(token, what, new { id = entry.Id, website = "https://evil.test" })).Status);
+        }
+
+        await using var db = _site.Db.CreateDbContext();
+        Assert.DoesNotContain("clinic", JsonSerializer.Serialize(await db.AuditEvents.ToListAsync()), StringComparison.OrdinalIgnoreCase);
+        foreach (var action in new[] { AuditActions.PasswordCopy, AuditActions.TotpReveal })
+        {
+            Assert.Equal("filled in with the browser extension", Assert.Single(await AuditAsync(action)).Detail);
+        }
+    }
+
+    [Fact]
+    public async Task An_entry_with_an_odd_address_does_not_hide_the_others()
+    {
+        var alice = await _site.SignInAsync("alice");
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        await SaveAsync(alice, group.Id, "Good", "https://example.com");
+        var odd = await SaveAsync(alice, group.Id, "Odd", "https://exam\u200Dple.com");
+        var token = await ConnectAsync(alice);
+        Assert.Equal(["Good:same"], await NamesAsync(token, "entries", new { website = "https://example.com" }));
+        Assert.Equal(["Good:same", "Odd:none"], await NamesAsync(token, "search", new { term = "https", website = "https://example.com" }));
+        Assert.Equal(HttpStatusCode.Conflict, (await AskAsync(token, "password", new { id = odd.Id, website = "https://example.com" })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await AskAsync(token, "password", new { id = odd.Id })).Status); // to copy it
+    }
+
+    [Fact]
+    public async Task Somebody_removed_from_a_group_gets_nothing_from_it()
+    {
+        var (alice, bob) = (await _site.SignInAsync("alice"), await _site.SignInAsync("bob"));
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        await _site.Groups.AddMemberAsync(alice, group.Id, "bob", "", GroupRole.Member);
+        var entry = await SaveAsync(alice, group.Id, "Router", "https://example.com");
+        var token = await ConnectAsync(bob);
+        Assert.Equal(["Router:same"], await NamesAsync(token, "entries", new { website = "https://example.com" }));
+
+        await _site.Groups.RemoveMemberAsync(alice, group.Id, "bob");
+        Assert.Empty(await NamesAsync(token, "entries", new { website = "https://example.com" }));
+        Assert.Equal(HttpStatusCode.Forbidden, (await AskAsync(token, "password", new { id = entry.Id })).Status);
+    }
+
+    [Fact]
+    public async Task There_is_a_limit_to_how_many_entries_come_and_a_word_that_there_are_more()
+    {
+        var alice = await _site.SignInAsync("alice");
+        var group = await _site.Groups.CreateGroupAsync(alice, "Infra", "");
+        for (var i = 0; i < ExtensionEndpoints.MaxResults; i++)
+        {
+            await SaveAsync(alice, group.Id, $"E{i}", "https://example.com");
+        }
+        var token = await ConnectAsync(alice);
+        foreach (var more in new[] { false, true })
+        {
+            foreach (var (what, body) in new (string, object)[] { ("entries", new { website = "https://example.com" }), ("search", new { term = "example" }) })
+            {
+                var answer = (await AskAsync(token, what, body)).Body;
+                Assert.Equal((ExtensionEndpoints.MaxResults, more), (answer.GetProperty("entries").GetArrayLength(), answer.GetProperty("more").GetBoolean()));
+            }
+            await SaveAsync(alice, group.Id, "One more", "https://example.com");
+        }
+    }
+
+    [Fact]
+    public async Task A_request_that_is_refused_counts_as_well()
+    {
+        var token = await ConnectAsync(await _site.SignInAsync("bob"));
+        for (var i = 0; i < ExtensionService.PerMinute; i++)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await AskAsync(token, i % 2 == 0 ? "password" : "code", new { id = Guid.NewGuid() })).Status);
+        }
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await AskAsync(token, "password", new { id = Guid.NewGuid() })).Status);
     }
 
     [Fact]
@@ -479,19 +684,66 @@ public class ExtensionTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("https", "harpo.example", true)]
-    [InlineData("http", "harpo.example", false)]
-    [InlineData("http", "192.168.1.5:8080", false)]
-    [InlineData("http", "localhost.example", false)]
-    [InlineData("http", "localhost:8081", true)]
-    [InlineData("http", "harpo.localhost", true)]
-    [InlineData("http", "127.0.0.1:8081", true)]
-    [InlineData("http", "[::1]:8081", true)]
-    public void The_token_travels_only_encrypted(string scheme, string host, bool expected)
+    [InlineData("https", "harpo.example", "", true)]
+    [InlineData("https", "harpo.example", "X-Original-Proto", true)]
+    [InlineData("http", "harpo.example", "", false)]
+    [InlineData("http", "192.168.1.5:8080", "", false)]
+    [InlineData("http", "localhost.example", "", false)]
+    [InlineData("http", "localhost:8081", "", true)]
+    [InlineData("http", "harpo.localhost", "", true)]
+    [InlineData("http", "127.0.0.1:8081", "", true)]
+    [InlineData("http", "[::1]:8081", "", true)]
+    // A proxy that asks for localhost, whatever the browser asked for.
+    [InlineData("http", "localhost:8080", "X-Forwarded-For", false)]
+    [InlineData("http", "localhost:8080", "X-Original-For", false)]
+    [InlineData("http", "localhost:8080", "Via", false)]
+    public void The_token_travels_only_encrypted(string scheme, string host, string header, bool expected)
     {
         var context = new DefaultHttpContext();
         (context.Request.Scheme, context.Request.Host) = (scheme, new HostString(host));
+        if (header.Length > 0)
+        {
+            context.Request.Headers[header] = "x";
+        }
         Assert.Equal(expected, ExtensionEndpoints.IsSafe(context.Request));
+    }
+
+    [Fact]
+    public async Task Without_https_nothing_is_answered()
+    {
+        var bob = await _site.SignInAsync("bob");
+        var token = await ConnectAsync(bob);
+        var code = await _extension.GrantAsync(bob, Address, Challenge);
+        _http.DefaultRequestHeaders.Host = "harpo.example";
+        foreach (var what in new[] { "connect", "entries", "search", "password", "code", "disconnect" })
+        {
+            var (status, body) = await AskAsync(token, what, new { code, verifier = Secret, redirectUri = Address, term = "a", website = "https://example.com", id = Guid.NewGuid() });
+            Assert.Equal((HttpStatusCode.BadRequest, "Harpo has to be opened with https."), (status, body.GetProperty("error").GetString()));
+        }
+        Assert.NotNull(await _extension.FindUserAsync(token)); // still connected
+    }
+
+    [Theory]
+    [InlineData("{", "application/json")]
+    [InlineData("", "application/json")]
+    [InlineData("null", "application/json")]
+    [InlineData("""{"id":"x","website":1,"term":1,"code":1}""", "application/json")]
+    [InlineData("""{"term":"a"}""", "text/plain")]
+    [InlineData("""{"term":"a"}""", "application/json; charset=nonsense")]
+    [InlineData("too much", "application/json")]
+    public async Task What_makes_no_sense_gets_an_answer_the_extension_can_read(string body, string type)
+    {
+        var token = await ConnectAsync(await _site.SignInAsync("bob"));
+        body = body == "too much" ? $$"""{"term":"a","website":"https://example.com","code":"a","more":"{{new string('x', 16 * 1024)}}"}""" : body;
+        foreach (var what in new[] { "connect", "entries", "search", "password", "code" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/extension/{what}") { Content = new StringContent(body) };
+            request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(type);
+            request.Headers.Authorization = new("Bearer", token);
+            using var response = await _http.SendAsync(request);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.StartsWith("Harpo does not understand this request.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+        }
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Harpo.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -29,9 +30,15 @@ public static class ExtensionEndpoints
     /// <param name="Match">same, similar, notEncrypted, otherPort or none; null if no website was named.</param>
     public sealed record FoundEntry(Guid Id, string Name, string Username, string Vault, bool HasCode, string? SavedFor, string? Match);
 
-    /// <summary>The token goes over the network with every request, so only encrypted, or not over the network at all.</summary>
+    private static readonly string[] _fromProxies = ["Forwarded", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto", "X-Original-For", "X-Original-Proto"];
+
+    /// <summary>
+    /// The token goes over the network with every request, so only encrypted, or not over the network at all.
+    /// Some proxies ask for "localhost" whatever the browser asked for, so with a sign of one that does not count.
+    /// </summary>
     public static bool IsSafe(HttpRequest request) =>
-        request.IsHttps || request.Host.Host is "localhost" or "127.0.0.1" or "[::1]" || request.Host.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+        request.IsHttps || (!_fromProxies.Any(request.Headers.ContainsKey)
+            && (request.Host.Host is "localhost" or "127.0.0.1" or "[::1]" || request.Host.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)));
 
     public static void MapExtensionEndpoints(this IEndpointRouteBuilder app)
     {
@@ -44,14 +51,15 @@ public static class ExtensionEndpoints
             return Results.Ok(new { harpo = true, enabled = options.Value.Enabled, version = Version });
         });
 
-        api.MapPost("/connect", async (ConnectRequest request, ExtensionService extension, IOptions<Data.SiteOptions> site, HttpContext http, CancellationToken ct) =>
+        api.MapPost("/connect", async (ExtensionService extension, IOptions<Data.SiteOptions> site, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             return !extension.Enabled ? Off()
-                : !IsSafe(http.Request) ? Problem(StatusCodes.Status400BadRequest, "Harpo has to be opened with https.")
+                : !IsSafe(http.Request) ? NotEncrypted()
+                : await ReadAsync<ConnectRequest>(http, ct) is not { } request ? NotUnderstood()
                 : await extension.ConnectAsync(request.Code, request.Verifier, request.RedirectUri, ct) is { } connection
                     ? Results.Ok(new { token = connection.Token, username = connection.User.Username, site = site.Value.SiteId, version = Version })
-                    : Problem(StatusCodes.Status400BadRequest, "That took too long, or was done already. Connect again.");
+                    : Problem(StatusCodes.Status400BadRequest, "The request to connect has expired or was already used. Connect again.");
         });
 
         api.MapPost("/disconnect", (ExtensionService extension, HttpContext http, CancellationToken ct) => ForUserAsync(http, extension, ct, async (user, token) =>
@@ -60,18 +68,18 @@ public static class ExtensionEndpoints
             return Results.Ok(new { });
         }));
 
-        api.MapPost("/entries", (WebsiteRequest request, ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
-            ForUserAsync(http, extension, ct, async (user, _) => Website.OfPage(request.Website) is { } page
-                ? Found(await vault.GetEntriesForWebsiteAsync(user, page, MaxResults, ct), page)
+        api.MapPost("/entries", (ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
+            AnswerAsync<WebsiteRequest>(http, extension, ct, async (user, request) => Website.OfPage(request.Website) is { } page
+                ? Found(await vault.GetEntriesForWebsiteAsync(user, page, MaxResults + 1, ct), page)
                 : NoWebsite()));
 
-        api.MapPost("/search", (SearchRequest request, ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
-            ForUserAsync(http, extension, ct, async (user, _) => request.Website is null || Website.OfPage(request.Website) is not null
-                ? Found(await vault.SearchEntriesAsync(user, request.Term ?? "", MaxResults, ct), Website.OfPage(request.Website))
+        api.MapPost("/search", (ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
+            AnswerAsync<SearchRequest>(http, extension, ct, async (user, request) => request.Website is null || Website.OfPage(request.Website) is not null
+                ? Found(await vault.SearchEntriesAsync(user, request.Term ?? "", MaxResults + 1, ct), Website.OfPage(request.Website))
                 : NoWebsite()));
 
-        api.MapPost("/password", (SecretRequest request, ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
-            ForUserAsync(http, extension, ct, async (user, _) =>
+        api.MapPost("/password", (ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
+            AnswerAsync<SecretRequest>(http, extension, ct, async (user, request) =>
             {
                 if (UseOf(request) is not { } use)
                 {
@@ -81,8 +89,8 @@ public static class ExtensionEndpoints
                 return Results.Ok(new { password = await vault.RevealPasswordAsync(user, request.Id, RevealPurpose.Copy, ct, use) });
             }));
 
-        api.MapPost("/code", (SecretRequest request, ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
-            ForUserAsync(http, extension, ct, async (user, _) =>
+        api.MapPost("/code", (ExtensionService extension, VaultService vault, HttpContext http, CancellationToken ct) =>
+            AnswerAsync<SecretRequest>(http, extension, ct, async (user, request) =>
             {
                 if (UseOf(request) is not { } use)
                 {
@@ -94,6 +102,22 @@ public static class ExtensionEndpoints
             }));
     }
 
+    /// <summary>Null if it is not the JSON it should be, or too much. ASP.NET Core would answer with a page for people.</summary>
+    private static async Task<T?> ReadAsync<T>(HttpContext http, CancellationToken ct) where T : class
+    {
+        try
+        {
+            return http.Request.HasJsonContentType() ? await http.Request.ReadFromJsonAsync<T>(ct) : null;
+        }
+        catch (Exception ex) when (ex is JsonException or BadHttpRequestException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static Task<IResult> AnswerAsync<T>(HttpContext http, ExtensionService extension, CancellationToken ct, Func<UserContext, T, Task<IResult>> answer) where T : class =>
+        ForUserAsync(http, extension, ct, async (user, _) => await ReadAsync<T>(http, ct) is { } request ? await answer(user, request) : NotUnderstood());
+
     private static ExtensionUse? UseOf(SecretRequest request) =>
         request.Website is null ? new ExtensionUse()
         : Website.OfPage(request.Website) is { } page ? new ExtensionUse(page, request.Similar)
@@ -101,15 +125,16 @@ public static class ExtensionEndpoints
 
     private static IResult Found(List<EntryMatch> entries, Website? page) => Results.Ok(new
     {
-        entries = entries.Select(e =>
+        entries = entries.Take(MaxResults).Select(e =>
         {
             var saved = Website.OfEntry(e.Url);
             return new FoundEntry(e.EntryId, e.Name, e.Username, e.GroupName, e.HasCode, saved?.ToString(),
                 page is null ? null : NameOf(saved?.Match(page) ?? WebsiteMatch.None));
         }),
+        more = entries.Count > MaxResults,
     });
 
-    private static string NameOf(WebsiteMatch match) => System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(match.ToString());
+    private static string NameOf(WebsiteMatch match) => JsonNamingPolicy.CamelCase.ConvertName(match.ToString());
 
     private static async Task<IResult> ForUserAsync(
         HttpContext http, ExtensionService extension, CancellationToken ct, Func<UserContext, string, Task<IResult>> answer)
@@ -118,6 +143,10 @@ public static class ExtensionEndpoints
         if (!extension.Enabled)
         {
             return Off();
+        }
+        if (!IsSafe(http.Request))
+        {
+            return NotEncrypted();
         }
         var token = http.Request.Headers.Authorization.ToString() is var sent && sent.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? sent[7..].Trim() : null;
         if (await extension.FindUserAsync(token, ct) is not { } user)
@@ -148,6 +177,8 @@ public static class ExtensionEndpoints
     }
 
     private static IResult Off() => Problem(StatusCodes.Status404NotFound, "The browser extension is switched off on this site.");
+    private static IResult NotEncrypted() => Problem(StatusCodes.Status400BadRequest, "Harpo has to be opened with https.");
+    private static IResult NotUnderstood() => Problem(StatusCodes.Status400BadRequest, "Harpo does not understand this request. The extension or Harpo may need an update.");
     private static IResult NotConnected() => Problem(StatusCodes.Status401Unauthorized, "The extension is not connected any more. Connect it again.");
     private static IResult NoWebsite() => Problem(StatusCodes.Status400BadRequest, "That is not the address of a website.");
     private static IResult Problem(int status, string error) => Results.Json(new { error }, statusCode: status);

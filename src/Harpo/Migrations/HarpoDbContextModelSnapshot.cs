@@ -382,6 +382,10 @@ partial class HarpoDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("ConnectedAtUtc")
                     .HasColumnType("TEXT");
 
+                b.Property<string>("ExtensionId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
                 b.Property<DateTime>("LastUsedAtUtc")
                     .HasColumnType("TEXT");
 

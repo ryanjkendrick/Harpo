@@ -448,6 +448,8 @@ public sealed class AccountService
             await db.UserSessions.Where(s => s.Username == user.Username && s.Id != user.SessionId).ExecuteDeleteAsync(ct);
             await db.UserSessions.Where(s => s.Id == user.SessionId)
                 .ExecuteUpdateAsync(set => set.SetProperty(s => s.CredentialStamp, stamp), ct);
+            // Nor does this browser's extension stay connected: whoever changes a password may think that somebody has more than that.
+            await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
             await transaction.CommitAsync(ct);
         }
         _throttle.RecordSuccess(user.Username);

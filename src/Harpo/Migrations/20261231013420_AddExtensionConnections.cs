@@ -18,6 +18,7 @@ public partial class AddExtensionConnections : Migration
                 Id = table.Column<Guid>(type: "TEXT", nullable: false),
                 SessionId = table.Column<string>(type: "TEXT", nullable: false),
                 TokenHash = table.Column<string>(type: "TEXT", nullable: false),
+                ExtensionId = table.Column<string>(type: "TEXT", nullable: false),
                 Browser = table.Column<string>(type: "TEXT", nullable: false),
                 ConnectedAtUtc = table.Column<DateTime>(type: "TEXT", nullable: false),
                 LastUsedAtUtc = table.Column<DateTime>(type: "TEXT", nullable: false)
