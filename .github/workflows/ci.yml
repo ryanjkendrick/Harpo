@@ -126,6 +126,14 @@ jobs:
         working-directory: tests/e2e
         run: node extension-api.e2e.js
 
+      # The extension itself. Starts and removes a site of its own.
+      - name: The browser extension in Chrome (41 checks)
+        if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
+        working-directory: tests/e2e
+        env:
+          HARPO_SHOTS: ${{ github.workspace }}/e2e-logs
+        run: mkdir -p "$HARPO_SHOTS" && node extension.e2e.js
+
       # Starts and removes two sites of its own, from the image built above.
       - name: Accounts kept in Harpo (67 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
@@ -135,7 +143,7 @@ jobs:
         run: mkdir -p "$HARPO_SHOTS" && node accounts.e2e.js
 
       # Starts and removes Keycloak, a Samba AD, a proxy with HTTPS and three sites of its own.
-      - name: Single sign-on (71 checks)
+      - name: Single sign-on (74 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         env:

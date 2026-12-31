@@ -27,8 +27,9 @@ public static class ExtensionEndpoints
     /// <param name="Similar">The person was asked about a similar address, and agreed.</param>
     public sealed record SecretRequest(Guid Id, string? Website, bool Similar);
 
+    /// <param name="VaultId">For the way to it on Harpo's pages.</param>
     /// <param name="Match">same, similar, notEncrypted, otherPort or none; null if no website was named.</param>
-    public sealed record FoundEntry(Guid Id, string Name, string Username, string Vault, bool HasCode, string? SavedFor, string? Match);
+    public sealed record FoundEntry(Guid Id, string Name, string Username, string Vault, Guid VaultId, bool HasCode, string? SavedFor, string? Match);
 
     internal static readonly string[] FromProxies = ["Forwarded", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Original-For", "X-Original-Proto"];
 
@@ -129,7 +130,7 @@ public static class ExtensionEndpoints
         entries = entries.Take(MaxResults).Select(e =>
         {
             var saved = Website.OfEntry(e.Url);
-            return new FoundEntry(e.EntryId, e.Name, e.Username, e.GroupName, e.HasCode, saved?.ToString(),
+            return new FoundEntry(e.EntryId, e.Name, e.Username, e.GroupName, e.GroupId, e.HasCode, saved?.ToString(),
                 page is null ? null : NameOf(saved?.Match(page) ?? WebsiteMatch.None));
         }),
         more = entries.Count > MaxResults,

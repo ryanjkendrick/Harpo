@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Harpo extension</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="page">
+    <main>
+        <header>
+            <img src="icons/128.png" alt="" width="48" height="48">
+            <h1>Harpo extension</h1>
+        </header>
+        <p id="message" role="status" hidden></p>
+
+        <form id="address-form" hidden>
+            <label for="address">The address of your Harpo</label>
+            <input id="address" type="text" inputmode="url" placeholder="https://harpo.example.com" autocomplete="off" spellcheck="false" required>
+            <p class="muted">As you open it in the browser. Your browser may ask whether the extension may access it.</p>
+            <button class="primary" type="submit">Connect</button>
+        </form>
+
+        <div id="known" hidden>
+            <p id="state"></p>
+            <p id="how" class="muted" hidden>Click Harpo's icon in the toolbar on any page to sign in to, or press Alt+Shift+H. You may have to pin the
+                icon first, in the menu for extensions.</p>
+            <button id="connect" class="primary" type="button">Connect</button>
+            <button id="disconnect" type="button">Disconnect</button>
+            <button id="other" type="button">Use another Harpo</button>
+        </div>
+
+        <h2>What it does</h2>
+        <ul class="plain">
+            <li>It does nothing until you click its icon or press the shortcut, and sees no page before that.</li>
+            <li>It talks to your Harpo and to nobody else. When you open it, Harpo is told the name of the website, not the whole address.</li>
+            <li>It stays connected until you sign out of Harpo, close the browser, or don't use it for some hours.</li>
+        </ul>
+        <p class="muted">Id of this extension: <code id="id"></code>. A site administrator needs it if you built the extension yourself.</p>
+    </main>
+    <script type="module" src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,278 @@
+// The window that opens with a click on Harpo's icon. Texts from Harpo and from websites are only ever set as text.
+import { Problem, ask, getAddress, getSession, permissionFor } from "./harpo.js";
+
+const $ = (id) => document.getElementById(id);
+const make = (tag, text = "", className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
+const hostOf = (origin) => origin.replace(/^https?:\/\//, "");
+
+let page = null; // { tabId, origin } of the page behind the window; origin is null if it is no website
+
+function say(text, isProblem = false) {
+    $("message").textContent = text;
+    $("message").hidden = !text;
+    $("message").classList.toggle("problem", isProblem);
+}
+
+function showProblem(error) {
+    if (error.connect) {
+        showConnect(error.message);
+    } else {
+        say(error instanceof Problem ? error.message : "Something went wrong. Close this window and try again.", true);
+        if (!(error instanceof Problem)) {
+            console.error(error);
+        }
+    }
+}
+
+// ---- connecting ----
+
+async function showConnect(text) {
+    const address = await getAddress();
+    const allowed = address && await chrome.permissions.contains(permissionFor(address));
+    $("entries").hidden = true;
+    $("who").textContent = "";
+    $("connect").hidden = false;
+    $("connect-text").textContent = !address ? "Tell the extension where your Harpo is." : !allowed ? `The extension may not access ${address} any more.` : text;
+    $("connect-button").textContent = allowed ? "Connect" : "Open the settings";
+    $("connect-button").onclick = async () => {
+        if (!allowed) {
+            await chrome.runtime.openOptionsPage();
+            window.close();
+            return;
+        }
+        $("connect-button").disabled = true;
+        say("Continue in the window that opens.");
+        const { problem } = await chrome.runtime.sendMessage({ type: "connect", fromWindow: true });
+        $("connect-button").disabled = false;
+        say(problem ?? "", !!problem);
+        await chrome.storage.session.remove("problem");
+        if (!problem) {
+            await start();
+        }
+    };
+    $("connect-button").focus();
+}
+
+// ---- in the page ----
+
+/** Runs one function of page.js in the page. Only there since the person clicked, and only until they leave that website. */
+async function inPage(target, name, args) {
+    try {
+        await chrome.scripting.executeScript({ target, files: ["page.js"] });
+        return await chrome.scripting.executeScript({ target, func: (name, args) => globalThis.harpoPage[name](...args), args: [name, args] });
+    } catch {
+        throw new Problem("The extension cannot reach this page. If you have moved on to another one, close this window and click Harpo's icon again.");
+    }
+}
+
+/** The document of the page to fill in: the page itself, or a frame of the same website in it. */
+async function findForm(wanted) {
+    const found = (await inPage({ tabId: page.tabId, allFrames: true }, "find", []))
+        .filter(({ result }) => result?.origin === page.origin && wanted(result));
+    found.sort((a, b) => b.result.password - a.result.password || b.result.focused - a.result.focused || a.frameId - b.frameId);
+    return found[0] ?? null;
+}
+
+async function fillIn(form, values) {
+    // This very document: if the page has changed since, nothing is filled in.
+    const [{ result }] = await inPage({ tabId: page.tabId, documentIds: [form.documentId] }, "fill", [page.origin, values]);
+    if (!result || result.moved) {
+        throw new Problem("The page has changed. Close this window and click Harpo's icon again.");
+    }
+    return result;
+}
+
+async function fillEntry(entry, similar) {
+    const form = await findForm((r) => r.password || r.username);
+    if (!form) {
+        throw new Problem("There is no sign-in form on this page that the extension can fill in. Copy the password instead.");
+    }
+    if (!form.result.password) {
+        // The first of two pages. The password stays where it is until there is a field for it.
+        if (!entry.username) {
+            throw new Problem("This page asks for a username, and the entry has none.");
+        }
+        if (!(await fillIn(form, { username: entry.username })).username) {
+            throw new Problem("The username could not be filled in. Copy it instead.");
+        }
+    } else {
+        const { password } = await ask("password", { id: entry.id, website: page.origin, similar });
+        if (!(await fillIn(form, { username: entry.username, password })).password) {
+            throw new Problem("The password could not be filled in. Copy it instead.");
+        }
+    }
+    window.close();
+}
+
+async function fillCode(entry, similar) {
+    const form = await findForm((r) => r.code);
+    if (!form) {
+        throw new Problem("There is no field for a one-time code on this page. Click into it first, or copy the code.");
+    }
+    const { code } = await ask("code", { id: entry.id, website: page.origin, similar });
+    if (!(await fillIn(form, { code })).code) {
+        throw new Problem("The one-time code could not be filled in. Copy it instead.");
+    }
+    window.close();
+}
+
+// ---- the lists ----
+
+function button(text, title, work, className = "") {
+    const made = make("button", text, className);
+    made.type = "button";
+    made.title = title;
+    made.addEventListener("click", async () => {
+        made.disabled = true;
+        say("");
+        try {
+            await work();
+        } catch (error) {
+            showProblem(error);
+        } finally {
+            made.disabled = false;
+        }
+    });
+    return made;
+}
+
+async function copy(text, what) {
+    await navigator.clipboard.writeText(text);
+    say(`${what} copied.`);
+}
+
+const WHY = {
+    notEncrypted: (entry) => `Saved for ${entry.savedFor}, but this page is not encrypted (http). If that is right, as for a device on your network, change the address in Harpo to ${page.origin}.`,
+    otherPort: (entry) => `Saved for ${entry.savedFor}. A different port can be a different program, so it is not filled in here.`,
+};
+
+function row(entry, address, mayFill) {
+    const item = make("li");
+    const title = make("div", "", "title");
+    const open = make("a", entry.name, "name");
+    open.href = `${address}/vault/${encodeURIComponent(entry.vaultId)}?q=${encodeURIComponent(entry.name)}`;
+    open.target = "_blank";
+    open.rel = "noreferrer";
+    open.title = "Open in Harpo";
+    title.append(open, make("span", entry.vault, "muted"));
+    item.append(title);
+    if (entry.username) {
+        item.append(make("div", entry.username, "username"));
+    }
+    const actions = make("div", "", "actions");
+    const question = make("div", "", "question");
+    question.hidden = true;
+
+    // An entry for the website above this one: only after a question that names both.
+    const filling = (work) => async () => {
+        if (entry.match !== "similar") {
+            await work(entry, false);
+            return;
+        }
+        question.replaceChildren(
+            make("p", `This was saved for ${hostOf(entry.savedFor)}, and you are at ${hostOf(page.origin)}. Only fill it in if both belong to the same website.`),
+            button("Fill in here", "", () => work(entry, true), "primary"),
+            button("Cancel", "", () => { question.hidden = true; }));
+        question.hidden = false;
+        question.lastChild.focus(); // so that Enter pressed twice is not a yes
+    };
+    if (mayFill && (entry.match === "same" || entry.match === "similar")) {
+        actions.append(button("Fill", "Fill in the username and password", filling(fillEntry), "primary"));
+        if (entry.hasCode) {
+            actions.append(button("Fill code", "Fill in the one-time code", filling(fillCode)));
+        }
+    }
+    if (entry.username) {
+        actions.append(button("Copy username", "", () => copy(entry.username, "Username")));
+    }
+    actions.append(button("Copy password", "", async () => copy((await ask("password", { id: entry.id })).password, "Password")));
+    if (entry.hasCode) {
+        actions.append(button("Copy code", "Copy the one-time code", async () => {
+            const { code, secondsLeft } = await ask("code", { id: entry.id });
+            await copy(code, `One-time code (good for ${secondsLeft} more seconds)`);
+        }));
+    }
+    if (entry.match === "similar" && mayFill) {
+        item.append(make("div", `Similar address: saved for ${hostOf(entry.savedFor)}`, "note"));
+    } else if (WHY[entry.match] && mayFill) {
+        item.append(make("div", WHY[entry.match](entry), "note"));
+    } else if (!mayFill && entry.savedFor) {
+        item.append(make("div", `Saved for ${hostOf(entry.savedFor)}`, "note"));
+    }
+    item.append(actions, question);
+    return item;
+}
+
+function fillList(list, { entries, more }, address, mayFill, nothing) {
+    list.replaceChildren(...entries.map((entry) => row(entry, address, mayFill)));
+    if (entries.length === 0 && nothing) {
+        list.append(make("li", nothing, "muted"));
+    }
+    if (more) {
+        list.append(make("li", `There are more than these ${entries.length}. Search for the one you need.`, "muted"));
+    }
+}
+
+let latest = 0;
+let typing;
+
+function search(address) {
+    clearTimeout(typing);
+    const mine = ++latest;
+    const term = $("search").value.trim();
+    if (!term) {
+        $("hits").replaceChildren();
+        return;
+    }
+    typing = setTimeout(async () => {
+        try {
+            const found = await ask("search", { term, website: page.origin });
+            if (mine === latest) { // not an answer to what was typed before
+                fillList($("hits"), found, address, false, "Nothing found.");
+            }
+        } catch (error) {
+            showProblem(error);
+        }
+    }, 200);
+}
+
+async function start() {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = tab?.url ? new URL(tab.url) : null;
+    page = { tabId: tab?.id, origin: url && /^https?:$/.test(url.protocol) ? url.origin : null };
+
+    const session = await getSession();
+    const { problem } = await chrome.storage.session.get("problem"); // from connecting, when this window was closed
+    if (problem) {
+        await chrome.storage.session.remove("problem");
+        say(problem, true);
+    }
+    if (!session) {
+        await showConnect("Connect the extension to Harpo. If you are signed in there already, that takes one click.");
+        return;
+    }
+    $("connect").hidden = true;
+    $("who").textContent = `${session.username} · ${session.site}`;
+    try {
+        if (page.origin) {
+            $("website").textContent = hostOf(page.origin);
+            fillList($("found"), await ask("entries", { website: page.origin }), session.address, true, "Nothing is saved for this website.");
+        } else {
+            $("website").textContent = "This page is not a website";
+        }
+    } catch (error) {
+        showProblem(error);
+        if (error.connect) {
+            return;
+        }
+    }
+    $("search").oninput = () => search(session.address);
+    $("entries").hidden = false;
+    ($("found").querySelector("button.primary") ?? $("search")).focus();
+}
+
+$("settings").addEventListener("click", async () => {
+    await chrome.runtime.openOptionsPage();
+    window.close();
+});
+await start();

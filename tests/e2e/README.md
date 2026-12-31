@@ -61,6 +61,16 @@ needs a stack you can spare. The others start and remove sites of their own.
   the extension until Harpo's pages ask them to sign in again.
   Starts and removes both sites, on port 8095, or `EXTENSION_PORT`, and the next one,
   from the image in `HARPO_IMAGE` (default `harpo:latest`). About two and a half minutes.
+- **`extension.e2e.js`** — the extension itself (`extension/`), in a real Chrome, with
+  websites that the script serves under names of its own. Connecting it from its settings
+  and from its window, also with a one-time code; what the window lists; filling in, one
+  page or two, similar addresses, one-time codes, copying. And where it must fill in
+  nothing: other websites, their frames, fields that nobody can see, and a page that moves
+  away while Harpo is asked. The extension is a copy with a known id that may already reach
+  Harpo, as nobody can answer Chrome's question about that in a test: **try that question by
+  hand**. Starts and removes a site of its own on port 8097, or `EXTENSION_PORT`, from the
+  image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute. Connecting through single
+  sign-on is in `single-sign-on.e2e.js`.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

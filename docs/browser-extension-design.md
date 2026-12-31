@@ -1,7 +1,7 @@
 # Design: a browser extension (0.13.0)
 
-Status: agreed 2026-12-31, written against 0.12.0. The first step, Harpo's side, is built. The
-extension itself is not.
+Status: agreed 2026-12-31, written against 0.12.0. Harpo's side and the
+extension for Chrome and Edge are built (steps 1 and 2). Firefox, the packages and the guide are not.
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
@@ -122,7 +122,7 @@ Four requests, under `/api/extension/`, besides connecting and disconnecting:
 
 | Request | Answer |
 | --- | --- |
-| Entries for this website | Name, username, vault, whether there is a one-time code. **No passwords** |
+| Entries for this website | Name, username, vault, the way to it on Harpo's pages, whether there is a one-time code. **No passwords** |
 | Search | The same. Both give 50 entries at most, and say if there are more |
 | The password of one entry | The password, after the checks below |
 | The one-time code of one entry | The code |
@@ -228,6 +228,9 @@ approve it. Harpo tells it what it supports, so that an old one and a new one ge
 
 - **Saving new passwords and changing them.** It needs either access to all websites or a form of
   its own. A form for "add this website to Harpo" could come next, without more permissions.
+- **Emptying the clipboard** some time after copying, as Harpo's pages do while they are open. The
+  extension's window closes as soon as somebody clicks elsewhere, and doing it after that needs two
+  more permissions.
 - Several addresses for one entry. That would help with "Similar", but every entry, import and
   export changes.
 - Filling when the page loads, or without a click. Not planned at all.

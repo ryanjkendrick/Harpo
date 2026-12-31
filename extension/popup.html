@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Harpo</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="window">
+    <header>
+        <img src="icons/32.png" alt="" width="24" height="24">
+        <strong>Harpo</strong>
+        <span id="who" class="muted"></span>
+        <button id="settings" class="quiet" type="button">Settings</button>
+    </header>
+    <p id="message" role="status" hidden></p>
+    <main id="connect" hidden>
+        <p id="connect-text"></p>
+        <button id="connect-button" class="primary" type="button"></button>
+    </main>
+    <main id="entries" hidden>
+        <section>
+            <h1 id="website"></h1>
+            <ul id="found"></ul>
+        </section>
+        <section id="search-section">
+            <label for="search">Search all your vaults</label>
+            <input id="search" type="search" autocomplete="off" spellcheck="false" maxlength="200">
+            <ul id="hits"></ul>
+        </section>
+    </main>
+    <script type="module" src="popup.js"></script>
+</body>
+</html>

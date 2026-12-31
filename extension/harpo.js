@@ -1,0 +1,113 @@
+// Everything that is said to Harpo, and where Harpo is.
+//
+// The address is kept on the disk. The sign-in (a token) is kept in the browser's memory only: it is gone
+// when the browser closes, and no page can read it.
+
+const VERSION = 1; // of what Harpo offers under /api/extension
+
+/** A sentence for the person. `connect`: they have to connect first. `match`: why Harpo would not hand something out. */
+export class Problem extends Error {
+    constructor(message, more = {}) {
+        super(message);
+        Object.assign(this, more);
+    }
+}
+
+/** What somebody typed, as an origin (https://harpo.example.com), or a Problem. */
+export function parseAddress(typed) {
+    const text = typed.trim();
+    const url = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    if (!url?.hostname || url.hostname.includes("%")) { // browsers write "my harpo" as my%20harpo
+        throw new Problem("That is not an address. It looks like https://harpo.example.com");
+    }
+    const here = url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname === "127.0.0.1";
+    // Harpo refuses this as well, but cannot always tell what a proxy in front of it was asked for.
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && here)) {
+        throw new Problem("Harpo's address has to begin with https://, or your passwords would travel unencrypted.");
+    }
+    if (url.username || url.password) {
+        throw new Problem("Leave out the username and password: Harpo asks for them itself.");
+    }
+    return url.origin;
+}
+
+/** For the browser's question whether the extension may talk to this address. Not every browser takes a port here. */
+export function permissionFor(address) {
+    const url = new URL(address);
+    return { origins: [`${url.protocol}//${url.hostname}/*`] };
+}
+
+export const getAddress = async () => (await chrome.storage.local.get("address")).address ?? null;
+export const setAddress = (address) => address ? chrome.storage.local.set({ address }) : chrome.storage.local.remove("address");
+
+/** { address, token, username, site }, or null. */
+export const getSession = async () => (await chrome.storage.session.get("session")).session ?? null;
+export const setSession = (session) => session ? chrome.storage.session.set({ session }) : chrome.storage.session.remove("session");
+
+async function send(address, path, init) {
+    let response;
+    try {
+        response = await fetch(address + path, {
+            ...init, credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15000),
+        });
+    } catch {
+        throw new Problem(`Harpo does not answer at ${address}. Open that address in a tab to see whether it works there.`);
+    }
+    const body = await response.json().catch(() => null);
+    return { status: response.status, body };
+}
+
+/** Throws a Problem if there is no Harpo that the extension can work with. */
+export async function requireHarpo(address) {
+    const { status, body } = await send(address, "/api/extension", { method: "GET" });
+    if (status !== 200 || body?.harpo !== true) {
+        throw new Problem(`There is no Harpo at ${address}, or it is older than 0.13.`);
+    }
+    if (!body.enabled) {
+        throw new Problem("The browser extension is switched off at this Harpo. A site administrator can change that.");
+    }
+    if (body.version !== VERSION) {
+        throw new Problem(body.version > VERSION ? "This Harpo needs a newer version of the extension." : "This Harpo is too old for the extension.");
+    }
+}
+
+/** A request without a token: exchanging the code for one. */
+export async function exchange(address, body) {
+    const answer = await send(address, "/api/extension/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (answer.status !== 200) {
+        throw new Problem(answer.body?.error ?? "Harpo did not connect the extension. Try again.");
+    }
+    return answer.body;
+}
+
+/** One of the requests that need a connection. */
+export async function ask(what, body = {}) {
+    const session = await getSession();
+    if (!session) {
+        throw new Problem("The extension is not connected to Harpo.", { connect: true });
+    }
+    const answer = await send(session.address, `/api/extension/${what}`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` }, body: JSON.stringify(body),
+    });
+    if (answer.status === 200 && answer.body) {
+        return answer.body;
+    }
+    if (answer.status === 401) {
+        // Unless it was connected again meanwhile.
+        if ((await getSession())?.token === session.token) {
+            await setSession(null);
+        }
+        throw new Problem("Your sign-in to Harpo has ended.", { connect: true });
+    }
+    throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
+}
+
+/** Ends the connection at Harpo, if it can be reached, and here in any case. */
+export async function disconnect() {
+    try {
+        await ask("disconnect");
+    } catch {
+        // It ends by itself after hours without use, and is listed on "Your account" until then.
+    }
+    await setSession(null);
+}

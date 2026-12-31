@@ -6,6 +6,7 @@
 //  - somebody renamed there keeps their name and vault here, at both sites, and
 //    whoever gets the old name there is refused, until a site admin links them
 //  - somebody with an account from before proves it with their password and keeps their vault
+//  - the browser extension, connected the same way, over HTTPS
 //  - signing out, and the way on to signing out there
 //  - somebody disabled there, or without the admin role any more, is signed out here
 //  - beside a real Active Directory (Samba), that says who somebody is, who is a site admin
@@ -22,6 +23,7 @@ const https = require("https");
 const os = require("os");
 const path = require("path");
 const puppeteer = require("puppeteer");
+const copyExtension = require("./extension-copy");
 
 const PORT = process.env.SSO_PORT || "8443";
 const HQ = `https://hq.harpo.test:${PORT}`;
@@ -30,6 +32,8 @@ const OFFICE = `https://office.harpo.test:${PORT}`;
 const KEYCLOAK = `https://sso.harpo.test:${PORT}`;
 const SHOTS = process.env.HARPO_SHOTS; // a folder for screenshots, and the servers' logs if something fails
 const CERTS = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-sso-"));
+
+const EXTENSION = copyExtension(["https://hq.harpo.test/*"]);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -40,7 +44,7 @@ function check(name, ok, detail = "") {
 
 let adPasswords = "true"; // Auth:Ldap:PasswordSignIn at the office
 const compose = (...args) => execFileSync("docker", ["compose", ...(process.env.SSO_PROJECT ? ["-p", process.env.SSO_PROJECT] : []), "-f", path.join(__dirname, "single-sign-on", "compose.yml"), ...args],
-    { env: { SSO_AD_PASSWORDS: adPasswords, ...process.env, SSO_PORT: PORT, SSO_CERTS: CERTS }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
+    { env: { SSO_AD_PASSWORDS: adPasswords, ...process.env, SSO_PORT: PORT, SSO_CERTS: CERTS, SSO_EXTENSION_ID: EXTENSION.id }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
 
 async function until(what, probe, ms = 30000) {
     const end = Date.now() + ms;
@@ -213,7 +217,7 @@ async function store(page, name) {
         fs.chmodSync(path.join(CERTS, "proxy.key"), 0o644);
         compose("up", "-d");
         browser = await puppeteer.launch({
-            headless: "new", args: [`--host-resolver-rules=MAP *.harpo.test 127.0.0.1`, "--ignore-certificate-errors"],
+            headless: "new", pipe: true, enableExtensions: [EXTENSION.folder], args: [`--host-resolver-rules=MAP *.harpo.test 127.0.0.1`, "--ignore-certificate-errors"],
         });
         for (const [what, address] of [["Keycloak", `${KEYCLOAK}/realms/harpo/.well-known/openid-configuration`], ["hq", `${HQ}/login`], ["branch", `${BRANCH}/login`], ["office", `${OFFICE}/login`]]) {
             await until(what, async () => (await request(address)).status === 200, 180000);
@@ -240,6 +244,30 @@ async function store(page, name) {
         await open(ada, `${HQ}/admin`);
         check("the role at the provider makes a site admin", at(ada) === "/admin" && !!(await ada.$('.side-link[href="/admin"]')), ada.url());
         await shot(ada, "sso-admin");
+
+        // ---- the browser extension, in the browser's own profile ----
+        const pageAt = (address) => until(`a page at ${address}`, async () => {
+            const target = browser.targets().find((t) => t.url().startsWith(address) && ["page", "webview", "other"].includes(t.type()) && t.browserContext() === browser.defaultBrowserContext());
+            return target && (await target.page() ?? await target.asPage());
+        });
+        const settings = await pageAt(`${EXTENSION.pages}options.html`);
+        await settings.waitForSelector("#address-form:not([hidden])");
+        await settings.type("#address", HQ.slice("https://".length)); // https is what is meant when nothing is said
+        await settings.click("#address-form button");
+        const connecting = await pageAt(HQ);
+        await connecting.waitForSelector(".provider-sign-in");
+        await follow(connecting, ".provider-sign-in");
+        await connecting.type("#username", "ben");
+        await connecting.type("#password", "ben");
+        await follow(connecting, "#kc-login");
+        check("signing in for the extension leads back to its question", at(connecting) === "/connect-extension" && !!(await connecting.$(".connect-extension button[type=submit]")), connecting.url().slice(0, 100));
+        await shot(connecting, "sso-extension");
+        await connecting.evaluate(() => document.querySelector(".connect-extension button[type=submit]").click());
+        const connected = (as) => until("the extension", () => settings.$eval("#state", (e, s) => e.textContent === s, as), 15000).then(() => true, () => false);
+        check("and it is connected", await connected(`Connected to ${HQ} as ben.`), await text(settings));
+        const found = await settings.evaluate(async () => { const { ask } = await import("./harpo.js"); return await ask("search", { term: "a" }).then((a) => JSON.stringify(a), (e) => e.message); });
+        check("and gets answers through the proxy", found === '{"entries":[],"more":false}', found);
+        await settings.close();
 
         // ---- beside Active Directory, while the rest goes on ----
         const office = (async () => {
@@ -574,6 +602,7 @@ async function store(page, name) {
             fs.writeFileSync(path.join(SHOTS, "single-sign-on.log"), compose("logs"));
         }
         await browser?.close();
+        EXTENSION.remove();
         if (!process.env.SSO_KEEP) {
             compose("down", "-v", "-t", "3");
             fs.rmSync(CERTS, { recursive: true });
