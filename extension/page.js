@@ -45,7 +45,7 @@ globalThis.harpoPage = (() => {
     const LOGIN = /log ?(in|on)\b|sign ?(in|on)\b|anmeld|einlogg|connexion|connecter|iniciar|accedi|inloggen/;
     const REGISTER = /regist|sign ?up|join|(create|new|open).{0,12}account|enrol/;
     const NEWSLETTER = /newsletter|subscribe(?!r)|subscription|mailing list/;
-    const SEARCH = /\b(q|query|recherche|buscar)\b|(?<!re)search|(?<!be)suche/; // not a researcher, nor a Besucher
+    const SEARCH = /\b(q|query|buscar)\b|\brecherche|(?<!\bre)search|(?<!\bbe)suche/; // not a researcher, nor a Besucher
     const WHO = /user|log ?in|sign ?in|\bident|account|member|e ?mail|benutzer|kunden|kennung|nutzer|utilisateur|usuario|utente|gebruiker/;
 
     // Every input in the order of the page, also those inside components (shadow roots).
@@ -147,7 +147,7 @@ globalThis.harpoPage = (() => {
             const username = around.find((i) => says(i, "username"))
                 ?? best(before.toReversed(), (i) => (says(i, "email") || /user|log ?in|e ?mail/.test(names(i)) ? 2 : WHO.test(names(i)) ? 1 : 0)); // the closest, if they are alike
             // A field that is left empty, and may well have been the one.
-            const missed = !username && inputs.some((i) => isText(i) && i.form === password.form && inputs.indexOf(i) < inputs.indexOf(password) && !isSearch(i) && !i.value);
+            const missed = !username && inputs.some((i) => isText(i) && i.form === password.form && inputs.indexOf(i) < inputs.indexOf(password) && !isSearch(i) && !says(i, "one-time-code") && !i.value);
             return { password, username, missed };
         }
         if (passwords.length > 0) {
@@ -160,7 +160,7 @@ globalThis.harpoPage = (() => {
                 && (says(i, "username", "email") || i.type === "email" || WHO.test(names(i)) || LOGIN.test(form)
                     || (/phone|mobile/.test(names(i)) && texts.filter((other) => other.form === i.form).length === 1));
         });
-        const username = focused(texts.filter((i) => says(i, "username", "email") || !saysOther(i))) ?? best(likely, (i) => (says(i, "username") ? 8 : 0) + (/user|log ?in|sign ?in/.test(names(i)) ? 4 : 0) + (LOGIN.test(namesOfForm(i.form)) ? 2 : 0));
+        const username = focused(texts.filter((i) => says(i, "username", "email") || purposes(i).some((p) => p.startsWith("tel")) || !saysOther(i))) ?? best(likely, (i) => (says(i, "username") ? 8 : 0) + (/user|log ?in|sign ?in/.test(names(i)) ? 4 : 0) + (LOGIN.test(namesOfForm(i.form)) ? 2 : 0));
         // A password that is being shown looks like any other text. Better to say so than to guess.
         const shown = !!username && texts.some((i) => i !== username && i.form === username.form && /passwor[dt]|passphrase|kennwort/.test(names(i)) && !/hint|forgot|reset/.test(names(i)));
         return { username, shown };
@@ -187,7 +187,7 @@ globalThis.harpoPage = (() => {
         const inputs = inputsIn(document).filter((i) => isUsable(i) && (isText(i) || ["number", "password"].includes(i.type)));
         const rows = codeRows(inputs);
         // The first box may take the whole code, for browsers that fill it in themselves.
-        const certain = rows.find((row) => row.slice(1).every((i) => i.maxLength === 1) || says(row[0], "one-time-code"));
+        const certain = rows.find((row) => row.slice(1).every((i) => i.maxLength === 1) || looksLikeCode(row[0]));
         if (certain) {
             return certain;
         }

@@ -51,6 +51,9 @@ const SIGN_IN = [
     ["of two that sound alike, the one closer to the password", `<form><input name="grp" placeholder="User group"><input name="user" placeholder="User"><input type="password" name="pass"></form>`, both],
     ["a text field that may be the one", `<form><input name="x1" placeholder="Login code or e-mail"><input type="password" name="pass"></form>`, { pass: PASSWORD }, { password: true, username: false }],
     ["a website that writes a plus before a number", `${CONTROLLED}<form><input name="login"></form><script>controlled(document.querySelector("input"), (v) => "+" + v)</script>`, { login: `+${NAME}` }, { username: true }],
+    ["the username as text, and a one-time code before the password", `<p>${NAME}</p><form><input name="c" autocomplete="one-time-code"><input type="password" name="pass"></form>`, { pass: PASSWORD }, { password: true }],
+    ["a search that is one word with another", `<input name="storeSearch"><input type="password" name="pass">`, { pass: PASSWORD }, { password: true }],
+    ["a search in French", `<input name="r" placeholder="Rechercher"><input type="password" name="pass">`, { pass: PASSWORD }, { password: true }],
     ["a one-time code in the same form", `<form><input name="user"><input type="password" name="pass"><input name="otp" placeholder="One-time code"></form>`, both],
 
     // several forms
@@ -70,6 +73,7 @@ const SIGN_IN = [
     ["with one called id", `<form method="post"><input type="hidden" name="id" value="7"><input name="login"></form>`, { login: NAME }],
     ["at an address with the word subscribers", `<form><input name="login"></form>`, { login: NAME }, undefined, "/subscribers/login"],
     ["a telephone number", `<form><label for="k">Phone number</label><input type="tel" id="k" name="phone"><button>Next</button></form>`, { phone: NAME }],
+    ["one that somebody clicked into, whatever it is called", `<form><input name="cc" autocomplete="tel-country-code" value="+44" readonly><input type="tel" name="n" autocomplete="tel-national" autofocus></form>`, { cc: "+44", n: NAME }],
     ["a customer number, in German", `<form action="/anmelden"><label for="k">Kundennummer</label><input id="k" name="kdnr"><button>Weiter</button></form>`, { kdnr: NAME }],
     ["words it does not know, clicked into", `<form><label for="k">Asiakasnumero</label><input id="k" name="k1" autofocus></form>`, { k1: NAME }],
     ["words it does not know", `<form><label for="k">Asiakasnumero</label><input id="k" name="k1"></form>`, {}, {}],
@@ -108,6 +112,8 @@ const CODES = [
     ["six boxes that move on by themselves", `${CONTROLLED}${boxes(6, `maxlength="1"`)}<script>const all = [...document.querySelectorAll("input")]; all.forEach((input, i) => { controlled(input); input.addEventListener("input", () => all[i + 1]?.focus()); })</script>`, digits()],
     ["six boxes for numbers", boxes(6, `type="number" min="0" max="9" style="width:40px"`), digits()],
     ["six boxes of which the first takes all", `<input name="n0" autocomplete="one-time-code" maxlength="6" style="width:40px">${Array.from({ length: 5 }, (_, i) => `<input name="n${i + 1}" maxlength="1" style="width:40px">`).join("")}`, digits()],
+    ["six boxes with a label each", Array.from({ length: 6 }, (_, i) => `<input name="n${i}" aria-label="Verification code digit ${i + 1}" style="width:40px">`).join(""), digits()],
+    ["six boxes of which the first has the label", `<label for="b0">Verification code</label><input id="b0" name="n0" style="width:40px">${Array.from({ length: 5 }, (_, i) => `<input name="n${i + 1}" style="width:40px">`).join("")}`, digits()],
     ["quantities before the field", `${boxes(6, `type="number" value="1" style="width:50px"`)}<input name="otp">`, { ...Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`n${i}`, "1"])), otp: CODE }],
     ["empty ones, too", `${boxes(6, `type="number" style="width:50px"`)}<input name="x" autocomplete="one-time-code">`, { x: CODE }],
     ["quantities alone", boxes(6, `type="number" value="1" style="width:50px"`), Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`n${i}`, "1"])), {}],

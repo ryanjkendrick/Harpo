@@ -127,7 +127,7 @@ jobs:
         run: node extension-api.e2e.js
 
       # The extension itself: which fields it fills in, then with a server in place of Harpo.
-      - name: The browser extension's forms and window (85 and 48 checks)
+      - name: The browser extension's forms and window (91 and 48 checks)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: forms=0; node extension-forms.e2e.js || forms=$?; node extension-window.e2e.js && exit $forms
