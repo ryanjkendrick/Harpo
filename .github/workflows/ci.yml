@@ -5,11 +5,14 @@
 #   End to end  — builds the image from this commit, starts the two-site demo
 #                 (docker-compose.multisite.yml) on the runner, and drives it
 #                 with headless Chrome: the offline vault, the interactive UI and
-#                 the session suites from tests/e2e. It also fills small volumes
+#                 the session suites from tests/e2e. The browser extension's
+#                 suites also run in Firefox. It also fills small volumes
 #                 to check database encryption changes on a really full disk. On
 #                 failure the containers' logs are attached to the run.
 #   Extension package — the browser extension as a zip file, attached to the run.
 #                 The same file is for the Chrome Web Store and Firefox Add-ons.
+#                 To compare it with one of your own, take a run for develop: a
+#                 pull request's is packed from a merge that GitHub makes for it.
 #
 # Nothing here publishes anything or needs a secret, so it is safe for pull
 # requests from forks (the `pull_request` event gives them a read-only token).
@@ -130,7 +133,7 @@ jobs:
 
       # The extension itself: which fields it fills in, then with a server in place of Harpo.
       # Firefox is the one that GitHub's runners have.
-      - name: The browser extension's forms and window (91 and 49 checks in each browser)
+      - name: The browser extension's forms and window (91 and 52 checks in Chrome, 91 and 53 in Firefox)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: |
@@ -226,11 +229,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Only what is in the repository, as it is there: nothing is built or added.
+      # Only what is in the repository, as it is there: nothing is built or added. The files get the time of
+      # the commit, in UTC, so that packing it again gives the same.
       - name: Pack the extension
         run: |
           version=$(jq -er .version extension/manifest.json)
-          git archive --format=zip --output="harpo-extension-$version.zip" HEAD:extension
+          TZ=UTC git -C extension archive --format=zip --output="../harpo-extension-$version.zip" HEAD
           unzip -l "harpo-extension-$version.zip"
           unzip -p "harpo-extension-$version.zip" manifest.json | cmp - extension/manifest.json
           sha256sum "harpo-extension-$version.zip"

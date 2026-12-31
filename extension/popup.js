@@ -147,8 +147,14 @@ function button(text, title, work, className = "") {
     return made;
 }
 
-async function copy(text, what) {
-    await navigator.clipboard.writeText(text);
+/** Copies the text once it is there. To be called in the click itself: Firefox refuses what comes some seconds after one, so it is promised the text. */
+async function copy(promise) {
+    const text = promise.then(({ text }) => new Blob([text], { type: "text/plain" }));
+    const refused = navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(() => false, () => true);
+    const { what } = await promise; // if Harpo refuses, that is what to say
+    if (await refused) {
+        throw new Problem("The browser did not allow copying. Click the button again.");
+    }
     say(`${what} copied.`);
 }
 
@@ -214,14 +220,12 @@ function row(entry, address, mayFill) {
         }
     }
     if (entry.username) {
-        actions.append(ofEntry("Copy username", "", () => copy(entry.username, "Username")));
+        actions.append(ofEntry("Copy username", "", () => copy(Promise.resolve({ text: entry.username, what: "Username" }))));
     }
-    actions.append(ofEntry("Copy password", "", async () => copy((await ask("password", { id: entry.id })).password, "Password")));
+    actions.append(ofEntry("Copy password", "", () => copy(ask("password", { id: entry.id }).then(({ password }) => ({ text: password, what: "Password" })))));
     if (entry.hasCode) {
-        actions.append(ofEntry("Copy code", "Copy the one-time code", async () => {
-            const { code, secondsLeft } = await ask("code", { id: entry.id });
-            await copy(code, `One-time code (good for ${secondsLeft} more seconds)`);
-        }));
+        actions.append(ofEntry("Copy code", "Copy the one-time code", () => copy(ask("code", { id: entry.id })
+            .then(({ code, secondsLeft }) => ({ text: code, what: `One-time code (good for ${secondsLeft} more seconds)` })))));
     }
     if (entry.match === "similar" && mayFill) {
         item.append(make("div", `Similar address: saved for ${hostOf(entry.savedFor)}`, "note"));

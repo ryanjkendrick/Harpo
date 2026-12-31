@@ -5,7 +5,7 @@ const { execFileSync } = require("child_process");
 const { createHmac } = require("crypto");
 const http = require("http");
 const path = require("path");
-const { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep } = require("./extension-copy");
+const { FIREFOX, copyExtension, driver, launch, onExit, pageAt, until, sleep } = require("./extension-copy");
 
 const PORT = process.env.EXTENSION_PORT || "8097";
 const HARPO = `http://localhost:${PORT}`;
@@ -25,6 +25,7 @@ function appCode(key) {
     return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0");
 }
 
+onExit(() => docker("rm", "-f", "-v", NAME)); // no error if there is none
 const extensionCopy = copyExtension(["http://localhost/*", "https://localhost/*"]);
 const ID = extensionCopy.id;
 
@@ -355,7 +356,6 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         websites.close();
         websites.closeAllConnections();
         extensionCopy.remove();
-        try { docker("rm", "-f", "-v", NAME); } catch { /* it did not start */ }
     }
     const passed = results.filter(Boolean).length;
     console.log(`\n${passed}/${results.length} checks passed`);

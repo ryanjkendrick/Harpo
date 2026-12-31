@@ -71,7 +71,8 @@ needs a stack you can spare. The others start and remove sites of their own.
   by hand**. In Firefox the test answers it. Starts and removes a site of its own on port 8097,
   or `EXTENSION_PORT`, from the image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute.
   Connecting through single sign-on is in `single-sign-on.e2e.js`, in Chrome only. No test writes
-  to the real clipboard.
+  to your clipboard: Firefox has one of its own when it runs without a screen, and in Chrome the
+  last step is left out.
 - **`extension-forms.e2e.js`** — which fields the extension fills in, on more than eighty small
   forms: several forms on a page, components, pages that ask for the username first, one-time
   codes, fields that nobody can see. For a website it gets wrong, add its form here. Only the
@@ -82,7 +83,8 @@ needs a stack you can spare. The others start and remove sites of their own.
 
   These three run in Chrome, or with `HARPO_BROWSER=firefox` in the Firefox that is installed (153 or
   newer; `FIREFOX_PATH` for one in another place). It gets a profile of its own and never touches
-  yours. `firefox.js` drives it: Puppeteer can't open an extension's window there.
+  yours. `firefox.js` drives it: Puppeteer can't open an extension's window there. It can reach only
+  this computer. All three clean up after themselves also when you stop them with Ctrl+C.
 - **`accounts.e2e.js`** — accounts kept in Harpo, from an empty install: setup
   with the code from the log (and not before the peer has answered), an
   invitation link opened in another browser, signing in on both sites, changing

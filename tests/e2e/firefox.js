@@ -6,13 +6,18 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { onExit, sleep } = require("./extension-copy");
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PLACES = ["/Applications/Firefox.app/Contents/MacOS/firefox", "/usr/bin/firefox", "/usr/local/bin/firefox"];
 const PREFS = {
     "app.update.disabledForTesting": true, "browser.shell.checkDefaultBrowser": false, "browser.aboutwelcome.enabled": false, "browser.startup.page": 0,
     "browser.startup.homepage_override.mstone": "ignore", "datareporting.policy.dataSubmissionEnabled": false, "network.dns.disableIPv6": true,
     "dom.security.https_first": false, "security.notification_enable_delay": 0, "extensions.autoDisableScopes": 0, "network.captive-portal-service.enabled": false,
+    // Nothing leaves this computer: whatever Firefox wants from elsewhere has to go through a proxy that isn't there.
+    "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9, "network.proxy.failover_direct": false, "network.proxy.allow_bypass": false,
+    "network.connectivity-service.enabled": false, "media.gmp-manager.url": "", "extensions.systemAddon.update.enabled": false, "extensions.update.enabled": false,
+    // How long a click counts: 5 seconds otherwise.
+    "dom.user_activation.transient.timeout": 1000,
 };
 
 exports.launch = async function launch(copy, hosts = []) {
@@ -24,22 +29,24 @@ exports.launch = async function launch(copy, hosts = []) {
     for (const folder of ["Library/Application Support", "Library/Caches", "Downloads", "Documents", "Desktop"]) {
         fs.mkdirSync(path.join(home, folder), { recursive: true });
     }
-    const prefs = { ...PREFS, "network.dns.localDomains": [...hosts, ...(copy ? [new URL(copy.redirect).hostname] : [])].join() };
+    const own = [...hosts, ...(copy ? [new URL(copy.redirect).hostname] : [])];
+    const prefs = { ...PREFS, "network.dns.localDomains": own.join(), "network.proxy.no_proxies_on": ["localhost", "127.0.0.1", ...own].join() };
     fs.writeFileSync(path.join(home, "user.js"), Object.entries(prefs).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
     const firefox = spawn(binary, ["--headless", "--no-remote", "--profile", home, "--remote-debugging-port=0", "--remote-allow-system-access"],
         { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" } }); // older ones have the option, newer ones the variable
-    const removeHome = async () => {
-        for (let i = 0; i < 20 && fs.existsSync(home); i++) { // it may still be writing
-            try { fs.rmSync(home, { recursive: true, force: true }); } catch { await sleep(250); }
-        }
-    };
+    const removeHome = () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); // it may still be writing
+    const done = onExit(() => {
+        firefox.kill("SIGKILL");
+        removeHome();
+    });
     const stop = async () => {
         if (firefox.exitCode === null && firefox.signalCode === null) {
             const exit = new Promise((r) => { firefox.on("exit", r); });
             firefox.kill();
             await exit;
         }
-        await removeHome();
+        removeHome();
+        done();
     };
     try {
         return await control(firefox, stop, copy);
@@ -163,8 +170,11 @@ async function control(firefox, stop, copy) {
             super(null);
             this.requests = [];
         }
-        async evaluate(code, ...args) {
-            const [answer, requests] = await inFirefox(async (code, args) => {
+        evaluate(code, ...args) { return this.runs(false, code, args); }
+        /** As if somebody had just clicked. Only for clicks: Firefox allows some things only right after one. */
+        pressing(code, ...args) { return this.runs(true, code, args); }
+        async runs(clicked, code, args) {
+            const [answer, requests] = await inFirefox(async (clicked, code, args) => {
                 const browser = harpoTest.popup();
                 if (!browser) {
                     throw new Error("the window is closed");
@@ -179,6 +189,7 @@ async function control(firefox, stop, copy) {
                     const text = `(async () => {
                         try {
                             const page = content;
+                            if (${clicked}) { page.document.notifyUserGestureActivation(); }
                             const sandbox = new Cu.Sandbox(page, { sandboxPrototype: page, wantXrays: false });
                             sendAsyncMessage(${JSON.stringify(name)}, { answer: await Cu.evalInSandbox(${JSON.stringify(`(async () => JSON.stringify(await (${code})(...${JSON.stringify(args)})))()`)}, sandbox) });
                         } catch (error) {
@@ -188,12 +199,12 @@ async function control(firefox, stop, copy) {
                     messageManager.loadFrameScript(`data:application/javascript;charset=utf-8,${encodeURIComponent(text)}`, false);
                 });
                 return [answer ?? null, harpoTest.requests];
-            }, String(code), args);
+            }, clicked, String(code), args);
             this.requests.splice(0, Infinity, ...requests);
             return answer === null ? undefined : JSON.parse(answer);
         }
         on() { } // the requests are always collected
-        click(selector) { return this.$eval(selector, (e) => e.click()); }
+        click(selector) { return this.pressing((selector) => document.querySelector(selector).click(), selector); }
         async close() { await inFirefox(() => { harpoTest.popup()?.closest("panel").hidePopup(); }); }
         async screenshot({ path: file }) {
             const picture = await inFirefox(async () => {
@@ -233,8 +244,20 @@ async function control(firefox, stop, copy) {
             current?.requests.splice(0, Infinity, ...requests);
             return isOpen;
         },
-        /** What Firefox has asked, and the test allowed. */
+        /** What Firefox has asked, and the test allowed, unless it was to refuse the next one. */
         questions: () => inFirefox(() => harpoTest.questions),
+        refuseNext: () => inFirefox(() => { harpoTest.refuse = true; }),
+        /** What is on the clipboard. Without a screen Firefox has one of its own, so it isn't that of whoever runs the test. */
+        clipboard: () => inFirefox(() => {
+            const wanted = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+            wanted.init(null);
+            wanted.addDataFlavor("text/plain");
+            Services.clipboard.getData(wanted, Ci.nsIClipboard.kGlobalClipboard);
+            const found = {};
+            try { wanted.getTransferData("text/plain", found); } catch { return null; } // it is empty
+            return found.value.QueryInterface(Ci.nsISupportsString).data;
+        }),
+        emptyClipboard: () => inFirefox(() => Services.clipboard.emptyClipboard(Ci.nsIClipboard.kGlobalClipboard)),
         /** Closes the windows that Firefox has opened besides the first. */
         closeWindows: () => inFirefox(() => { for (const other of Services.wm.getEnumerator("navigator:browser")) { if (other !== window) { other.close(); } } }),
         async close() {
@@ -255,7 +278,7 @@ async function control(firefox, stop, copy) {
 
     await inFirefox(() => {
         window.harpoTest = {
-            requests: [], questions: [],
+            requests: [], questions: [], refuse: false,
             popup: () => [...document.querySelectorAll("panel browser")].find((b) => b.currentURI?.spec.endsWith("/popup.html") && b.closest("panel").state !== "closed"),
         };
         Services.obs.addObserver((subject) => {
@@ -269,7 +292,8 @@ async function control(firefox, stop, copy) {
             if (question?.id.startsWith("addon-webext-permissions") && !answered.has(question.notification)) {
                 answered.add(question.notification);
                 harpoTest.questions.push(PopupNotifications.panel.textContent + question.textContent);
-                question.button.click();
+                (harpoTest.refuse ? question.secondaryButton : question.button).click();
+                harpoTest.refuse = false;
             }
         }, 100);
     });

@@ -16,14 +16,31 @@ async function until(probe, ms = 10000) {
     return null;
 }
 
+/** Cleans up also when a suite is interrupted. Returns what to call once that isn't needed any more. */
+const left = new Set();
+function onExit(work) {
+    left.add(work);
+    return () => left.delete(work);
+}
+process.on("exit", () => {
+    for (const work of [...left].reverse()) {
+        try { work(); } catch (error) { console.error(error.message); }
+    }
+});
+for (const [signal, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) {
+    process.on(signal, () => process.exit(128 + number));
+}
+
 function copyExtension(addresses) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-extension-"));
+    const remove = () => fs.rmSync(folder, { recursive: true, force: true });
+    onExit(remove);
     fs.cpSync(path.join(__dirname, "..", "..", "extension"), folder, { recursive: true });
     const file = path.join(folder, "manifest.json");
     if (FIREFOX) {
         // As it is: there, the browser's question can be answered. The address for the answer is made from the id.
         const { id } = JSON.parse(fs.readFileSync(file, "utf8")).browser_specific_settings.gecko;
-        const copy = { folder, id: createHash("sha1").update(id).digest("hex"), addOn: id, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+        const copy = { folder, id: createHash("sha1").update(id).digest("hex"), addOn: id, remove };
         copy.redirect = `https://${copy.id}.extensions.allizom.org`;
         return copy; // its pages have an address only once it is installed
     }
@@ -31,7 +48,7 @@ function copyExtension(addresses) {
     const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" });
     const id = [...createHash("sha256").update(key).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), key: key.toString("base64"), host_permissions: addresses }));
-    return { folder, id, redirect: `https://${id}.chromiumapp.org`, pages: `chrome-extension://${id}/`, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+    return { folder, id, redirect: `https://${id}.chromiumapp.org`, pages: `chrome-extension://${id}/`, remove };
 }
 
 /** Chrome, or Firefox with HARPO_BROWSER=firefox. `hosts` are names that only the test's own websites have. */
@@ -82,17 +99,34 @@ async function driver(browser, copy, web, harpo) {
             await popup.close().catch(() => { });
             await isClosed();
         },
-        click: (popup, label, list = "#found") => popup.evaluate((label, list) => {
+        click: (popup, label, list = "#found") => (popup.pressing ?? popup.evaluate).call(popup, (label, list) => {
             [...document.querySelectorAll(`${list} button`)].find((b) => b.textContent === label && b.offsetParent).click();
         }, label, list),
         problemOf: (page) => until(() => page.$eval("#problem:not(:empty)", (e) => e.textContent)),
-        /** Instead of the clipboard, which belongs to whoever runs the test. */
+        /** What is copied. In Chrome it does not get to the clipboard, as that belongs to whoever runs the test. */
         copied: async (popup, press) => {
-            await popup.evaluate(() => { window.copied = null; navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+            if (browser.clipboard) {
+                await browser.emptyClipboard();
+                await press();
+                return until(browser.clipboard);
+            }
+            await popup.evaluate(() => {
+                window.copied = null;
+                const real = Clipboard.prototype.write.bind(navigator.clipboard);
+                navigator.clipboard.writeText = async () => { throw new Error("not expected"); };
+                navigator.clipboard.write = async ([item]) => {
+                    // The real one gets something that never comes: it fails with these words only if Chrome would allow it.
+                    const why = await real([new ClipboardItem({ "text/plain": Promise.reject(new Error("only asked")) })]).catch((error) => error);
+                    if (why?.message !== "only asked") {
+                        throw why ?? new Error("Chrome has copied nothing at all");
+                    }
+                    window.copied = await (await item.getType("text/plain")).text();
+                };
+            });
             await press();
             return until(() => popup.evaluate(() => window.copied));
         },
     };
 }
 
-module.exports = { FIREFOX, copyExtension, driver, launch, pageAt, until, sleep };
+module.exports = { FIREFOX, copyExtension, driver, launch, onExit, pageAt, until, sleep };

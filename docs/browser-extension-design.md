@@ -53,7 +53,7 @@ Harpo's extension asks for much less:
 | Access to **one** website: your Harpo | Asked for when you connect, for that name only (on every port, as not every browser can tell ports apart) |
 
 In a private window it works only if you allow that in the browser's settings for extensions. It then
-uses the same sign-in as the other windows.
+uses the same sign-in as the other windows. So it does in Firefox's container tabs.
 
 The price: no icons inside forms, no number on the toolbar icon, and no offer to save a password you
 have just typed.
@@ -71,10 +71,12 @@ I tried this in Chrome 160 with a small test extension, and in Firefox 162 with 
 
 **Differences in Firefox.** It needs version 153, which is also the one with long-term support: older
 ones can't name the exact page to fill in. If Harpo's page for connecting can't be opened, Firefox
-leaves its window open and shows its own error there. And it wants every extension to declare what
-leaves the browser. Mozilla makes no exception for a server of one's own, so Firefox tells people
-that this one sends sign-in details and the websites they visit. Both go only to their own Harpo,
-and the website's name only when they open the window.
+leaves its window open and shows its own error there. That window is never in a container: somebody
+who is signed in to Harpo only in a container tab signs in once more.
+
+Firefox also wants every extension to declare what leaves the browser. Mozilla makes no exception for
+a server of one's own, so Firefox tells people that this one sends sign-in details and the websites
+they visit. Both go only to their own Harpo, and the website's name only when they open the window.
 
 ## Connecting it to Harpo
 
@@ -149,8 +151,8 @@ Four requests, under `/api/extension/`, besides connecting and disconnecting:
   seconds: 20 for each person, however many browsers they have. A refused one counts, too.
 - Cookies aren't used or accepted here, so another website can't make requests in your name.
 
-Only the name of the website goes to Harpo (`https://shop.example.com`), never the whole address,
-and only when you open the window.
+Of the page, only the name of the website goes to Harpo (`https://shop.example.com`), never the whole
+address, and only when you open the window. What you type into the search goes there as you type it.
 
 ## Which entries match
 
@@ -228,15 +230,20 @@ manages the browser. Firefox installs only what Mozilla has signed.
 **The package** is one zip file for all of them: the browsers read the same manifest, and each
 ignores the parts that are for the other. GitHub packs it from the repository for every pull request
 and every change to `develop` (*Extension package* in the checks). Nothing is built or added, so
-anybody can make the same one and compare:
+anybody can make one from the same commit and compare:
 
 ```bash
-git archive --format=zip --output=harpo-extension.zip HEAD:extension
+TZ=UTC git -C extension archive --format=zip --output=../harpo-extension.zip HEAD
 ```
 
+The two are usually the same to the last byte. Another version of Git may compress differently, so if
+they aren't, unpack both and compare the files. GitHub packs a pull request from a merge of its own,
+so take the zip of a commit on `develop`.
+
 The accounts would have to be **the maintainer's**: they are in a person's name, and whoever holds
-them can send an update to everybody. The stores also want a privacy statement. That is short: the extension
-talks to your own Harpo and to nobody else.
+them can send an update to everybody. The stores also want a privacy statement. That is short: the
+extension talks to your own Harpo and to nobody else. It sends the website's name, what you search
+for and its sign-in.
 
 The code goes into this repository, in `extension/`. It is plain JavaScript without packages, so
 that it can be read in full. It has its own version number, because a store may take weeks to
@@ -283,7 +290,8 @@ store.
 - **Upgrade** from 0.12.0 and back again, and two sites on different versions.
 - **By hand,** on a list of well-known websites. Sign-in forms differ too much to promise that all
   of them work. Copying always does.
-- **Firefox** in CI, with the same tests as Chrome.
+- **Firefox** in CI, with the same tests as Chrome, and what happens if somebody refuses it the access
+  to Harpo.
 
 ## Decisions
 

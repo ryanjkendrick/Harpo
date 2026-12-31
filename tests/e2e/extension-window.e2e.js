@@ -21,7 +21,7 @@ const PAGES = {
     "/stubborn": `${FORM}<script>document.querySelector("[name=user]").addEventListener("input", (e) => { e.target.value = ""; });</script>`,
     "/shown": `<form><input name="user"><input name="password"></form>`,
     "/frames": `${FORM}<iframe id="f" src="/inner"></iframe><script>onload = () => f.contentDocument.querySelector("[type=password]").focus()</script>`,
-    "/inner": FORM,
+    "/inner": FORM, "/frame": `<p>Sign in below</p><iframe id="f" src="/inner"></iframe>`,
 };
 
 // ---- in place of Harpo ----
@@ -133,6 +133,16 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
         }
         check("and nothing was asked for elsewhere", stolen.length === 0);
+        if (FIREFOX) { // nobody can answer Chrome's question
+            answers = {};
+            seen.length = 0;
+            await browser.refuseNext();
+            await tryAddress();
+            const problem = await problemOf(settings);
+            const { address, token } = await kept();
+            const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
+            check("nor without the access that somebody refuses", problem === "The extension cannot work without access to your Harpo." && !address && !token && same(origins, []) && seen.length === 0, JSON.stringify([problem, address, token, origins, seen.length]));
+        }
 
         // ---- connecting ----
         answers = {};
@@ -254,6 +264,34 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         const frame = await (await web.$("#f")).contentFrame();
         check("of two forms, the one in a frame that somebody clicked into", same(await values(frame), ["ann", "correct horse"]) && same(await values(), ["", ""]), JSON.stringify([await values(), await values(frame)]));
 
+        // The browser has to find the very page of the frame gone: its address is that of the same website, before and after.
+        let answer;
+        answers = { "/api/extension/password": () => new Promise((done) => { answer = () => done({ password: "correct horse" }); }) };
+        popup = await open(site("shop.test", "/frame"));
+        await click(popup, "Fill");
+        await until(() => answer);
+        await web.evaluate(() => new Promise((done) => { f.onload = done; f.src = "/form"; }));
+        answer();
+        const changed = await problemOf(popup);
+        const inFrame = await (await web.$("#f")).contentFrame();
+        check("a frame that moves to another page of the website while Harpo is asked gets nothing", /cannot reach this page|page has changed/.test(changed) && await inFrame.evaluate(() => location.pathname) === "/form" && same(await values(inFrame), ["", ""]), `${changed} ${JSON.stringify(await values(inFrame))}`);
+        await close(popup);
+
+        // ---- copying ----
+        const slowly = (given) => async () => { await sleep(2000); return given; }; // longer than a click counts, see firefox.js
+        answers = { "/api/extension/password": slowly({ password: "correct horse" }), "/api/extension/code": slowly({ code: "123456", secondsLeft: 20 }) };
+        popup = await open(site("shop.test"));
+        const late = [];
+        for (const label of ["Copy password", "Copy code"]) {
+            late.push(await copied(popup, () => click(popup, label)), await until(() => popup.$eval("#message:not(:empty)", (e) => e.textContent)));
+        }
+        check("what Harpo sends late is copied, too", same(late, ["correct horse", "Password copied.", "123456", "One-time code (good for 20 more seconds) copied."]), JSON.stringify([late, await popup.$eval("#problem", (e) => e.textContent)]));
+        answers = { "/api/extension/password": () => ({ status: 429, answer: { error: "Too many passwords. Wait a minute." } }) };
+        await click(popup, "Copy password");
+        const refusal = await problemOf(popup);
+        check("and if Harpo refuses, its reason is said", refusal === "Too many passwords. Wait a minute.", refusal);
+        await close(popup);
+
         // ---- names that try to look like others ----
         answers = { "/api/extension/entries": () => ({ entries: [entry({ name: "x\u202Emoc.live\u202C", username: "\u202Emoc.live@nna" })], more: false }) };
         popup = await open(site("shop.test"));
@@ -264,14 +302,14 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
 
         // ---- the end of a connection ----
         answers = { "/api/extension/search": async () => { await sleep(600); return { status: 401, answer: { error: "Not connected any more." } }; } };
-        const late = await settings.evaluate(async () => {
+        const older = await settings.evaluate(async () => {
             const harpo = await import("./harpo.js");
             const asked = harpo.ask("search", { term: "x" }).catch((e) => e.connect);
             const session = await harpo.getSession();
             await harpo.setSession({ ...session, token: "newer" });
             return [await asked, (await harpo.getSession())?.token];
         });
-        check("an old sign-in that has ended does not end a newer one", same(late, [true, "newer"]), JSON.stringify(late));
+        check("an old sign-in that has ended does not end a newer one", same(older, [true, "newer"]), JSON.stringify(older));
 
         const patience = await settings.evaluate(async (address) => {
             const harpo = await import("./harpo.js");
