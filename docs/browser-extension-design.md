@@ -1,0 +1,270 @@
+# Design: a browser extension (0.13.0)
+
+Status: proposed 2026-12-31, written against 0.12.0. Nothing is built yet. The four decisions at the
+end are open.
+
+**Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
+without making it easier to steal them.
+
+Today somebody opens Harpo, finds the entry, copies the username, goes back, copies the password.
+Nothing checks that the website is the right one: a password can be pasted into a fake page as
+easily as into the real one. An extension knows which page it is on, so it can check.
+
+## In short
+
+- Click Harpo's icon in the browser, or press a shortcut. A small window lists the entries that were
+  saved **for this website**. Click one, and the username and password are filled in.
+- **It does nothing until you click.** It can't see the pages you visit, and adds nothing to them.
+- Its sign-in **belongs to your sign-in to Harpo**. When one ends, so does the other.
+- It can **look things up, but not change anything**: no editing, exporting or administration.
+- For Chrome, Edge and Firefox. A site admin can turn it off.
+
+## What it looks like
+
+| The window shows | When |
+| --- | --- |
+| **For this website:** entries whose address matches, each with **Fill**, **Copy** and, if it has one, the one-time code | always first |
+| **Similar address:** saved for `example.com`, but this is `login.example.com` | filling asks first |
+| **Search** in all your vaults, with **Copy** only | for everything else, such as a desktop program |
+
+- **Fill** puts the username and password into the sign-in form. It doesn't send the form: you press
+  the website's own button. If the website asks for the username first and the password on the next
+  page, click twice.
+- The one-time code can be filled or copied in the same way.
+- **Open in Harpo** goes to the entry itself, to read its notes or change it.
+
+## What it may do in the browser
+
+This is the choice that matters most. Many password managers ask for the right to read and change
+**all websites**. They need it to put an icon into every sign-in form, or to offer to save a new
+password. Then a mistake in the extension, or a stolen update, reaches everything the person does in
+the browser. Icons inside the page have also been attacked directly: in 2025 a researcher showed
+that [a website can make them invisible](https://kb.cert.org/vuls/id/516608) and get people to click
+on them, and so collect what a password manager fills in.
+
+Harpo's extension asks for much less:
+
+| Permission | What for |
+| --- | --- |
+| `activeTab` | The page you are on, from the moment you click the icon until you leave that website. The browser shows no warning for it |
+| `scripting` | Filling in the form on that page |
+| `storage` | Remembering Harpo's address, and the sign-in while the browser is open |
+| `identity` | The window for connecting to Harpo |
+| Access to **one** website: your Harpo | Asked for when you connect, for that address only |
+
+The price: no icons inside forms, no number on the toolbar icon, and no offer to save a password you
+have just typed.
+
+I tried this in Chrome 160 with a small test extension:
+
+| Question | Result |
+| --- | --- |
+| Can it reach the page before you click the icon? | No, Chrome refuses |
+| And after moving on to another website? | No, Chrome refuses |
+| Can it reach a frame of another website inside the page? | No, only the page and frames of the same website |
+| Can the piece that fills in the form, which runs inside the page, read the extension's sign-in? | No, Chrome refuses |
+| Does the window for connecting know that you are signed in to Harpo? | Yes |
+| Does it work with a Harpo on a private address (`192.168.…`)? | Yes, once that address is allowed |
+
+**Firefox hasn't been tried yet.** Its documentation describes the same permissions. The third step
+of the work begins with this test.
+
+## Connecting it to Harpo
+
+1. You type Harpo's address into the extension, once. The browser asks whether the extension may
+   access it.
+2. A window with Harpo opens. If you aren't signed in, you sign in as always: with a password, a
+   one-time code, Active Directory or single sign-on. The extension never sees your Harpo password.
+3. Harpo asks: **"Connect the Harpo extension in this browser?"** Nothing happens without your
+   click.
+4. The extension gets a key of its own, called a token.
+
+**How the token gets there safely.** Harpo sends a code to an address that only the extension can
+receive, which the browser itself guarantees. The extension exchanges the code for the token, and
+has to show a secret that it made up before step 2 (the standard way, OAuth's authorization code
+with PKCE). A code works once and for one minute. So nobody can get connected by sending you a link
+and hoping that you agree: the code never reaches them.
+
+Harpo accepts only the official extensions' addresses. People who build their own can add theirs
+with a setting.
+
+**The token**
+
+- belongs to the session you signed in with. Signing out of Harpo, a changed password, a disabled
+  account or a removed single sign-on link ends both. So Harpo's checks every 15 minutes with Active
+  Directory or the provider cover the extension without anything new.
+- is kept in the browser's memory, never on disk, and pages can't read it.
+- is stored in Harpo only as a hash. Somebody who gets hold of the database or a backup can't use
+  it.
+- allows less than your session: see the next part.
+
+Using the extension counts as using Harpo, so the session doesn't end while somebody is working with
+it. Disconnecting only the extension is possible on **Your account** and in the extension.
+
+**Harpo has to be on HTTPS**, with a certificate the browser trusts. The only exception is
+`localhost`.
+
+## What Harpo offers the extension
+
+Four requests, under `/api/extension/`:
+
+| Request | Answer |
+| --- | --- |
+| Entries for this website | Name, username, vault, whether there is a one-time code. **No passwords** |
+| Search | The same |
+| The password of one entry | The password, after the checks below |
+| The one-time code of one entry | The code |
+
+- **Harpo checks the address itself**, not only the extension. A request for filling names the
+  website, and is refused if the entry was saved for another one.
+- **Site admins get no more than everybody else.** On Harpo's pages they can open every shared
+  vault. In the extension they see their own vault and the groups they are a member of. That is also
+  more useful: otherwise every search would list the whole organisation's passwords.
+- **Every password is in the audit log,** as filled or copied with the extension, and for filling
+  with the website. Looking for entries isn't recorded, as today.
+- **A limit per minute** on passwords and codes, so that a stolen token can't empty a vault in
+  seconds. I'd start with 20 and see whether anybody notices it.
+- Cookies aren't used or accepted here, so another website can't make requests in your name.
+
+Only the name of the website goes to Harpo (`https://shop.example.com`), never the whole address,
+and only when you open the window.
+
+## Which entries match
+
+The address of an entry is one line of free text. Harpo adds `https://` if it has none.
+
+| Saved | Page | Result |
+| --- | --- | --- |
+| `https://example.com/login` | `https://example.com/account` | Match: only the website counts |
+| `https://example.com` | `https://www.example.com` | Match: `www.` makes no difference |
+| `https://example.com` | `https://login.example.com` | Similar: filling asks first |
+| `https://login.example.com` | `https://example.com` or `https://shop.example.com` | No match |
+| `https://example.com` | `http://example.com` | No match: the password would travel unencrypted |
+| `http://192.168.1.5:8080` | `http://192.168.1.5:8080` | Match: it was saved that way |
+| `https://router.local` | `http://router.local` | No match, see below |
+| `https://nas.local:5001` | `https://nas.local:5000` | No match: a different port can be a different program |
+
+**Devices on the network** often have no HTTPS. If somebody typed `router.local`, Harpo saved it as
+`https://router.local`, which doesn't match. The window says so, and that changing the entry to
+`http://router.local` helps.
+
+"Similar" goes in one direction only, from an address to the ones below it. It asks because some
+addresses are shared: on `github.io`, everybody can have a page below the same address. When it
+asks, it shows both addresses.
+
+An entry that doesn't match can still be found with the search and copied. The window then says that
+it was saved for another website.
+
+## What can go wrong, and what stops it
+
+| Danger | What stops it |
+| --- | --- |
+| A fake website | It has another address, so no entry is offered |
+| A page that covers or hides the extension's buttons | They are in the browser's own window, not in the page |
+| The page changes between the click and the filling | The address is checked again in the page, in the same step as the filling |
+| A frame with somebody else's form | The browser keeps the extension out of other websites' frames |
+| Hidden fields that collect passwords | Only visible fields are filled |
+| A stolen token | It ends with the session, can't change or export anything, and has the limit per minute. Everything is in the audit log |
+| A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions |
+| Another extension that pretends to be Harpo's | Harpo sends the code only to the official ones |
+
+**What it can't prevent:** the real website sees the password once it is filled in, and so does any
+script in it, as when somebody types it. Malware on the computer, or another extension that may read
+all websites, can read it there too.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `Harpo__Extension__Enabled` | `true` | Whether the extension can be connected. `false` also ends the connections there are |
+| `Harpo__Extension__AllowedIds` | the official ones | For extensions that people build themselves |
+
+It is on by default, like the offline vault. Nothing happens until somebody installs the extension
+and connects it, and it gives nobody a password they couldn't copy already.
+
+The connections need a table of their own in the database. Harpo makes a backup before it adds that.
+The table isn't replicated, because a session belongs to one site. A site on 0.12 and one on 0.13
+can work together, and the extension talks to the site it was connected to.
+
+## How people get it
+
+Chrome on Windows and macOS installs extensions only from the Chrome Web Store, unless a company
+manages the browser. Firefox installs only what Mozilla has signed.
+
+- **Chrome Web Store:** a developer account with two-step verification and a one-time fee (5 US
+  dollars when it was last announced). New extensions are usually reviewed within days, but it can
+  take weeks. Asking for access to all websites makes that slower, and Harpo's doesn't.
+- **Firefox Add-ons:** an account. Mozilla's pages mention no fee.
+- **Edge:** its own store is free too. Edge can also install from the Chrome Web Store, so that can
+  wait.
+- **From GitHub,** for people who want to check or build it themselves.
+
+The accounts would have to be **the maintainer's**: they are in a person's name, and whoever holds
+them can send an update to everybody. The stores also want a privacy statement. That is short: the extension
+talks to your own Harpo and to nobody else.
+
+The code goes into this repository, in `extension/`. It is plain JavaScript without packages, so
+that it can be read in full. It has its own version number, because a store may take weeks to
+approve it. Harpo tells it what it supports, so that an old one and a new one get along.
+
+## Not in 0.13.0
+
+- **Saving new passwords and changing them.** It needs either access to all websites or a form of
+  its own. A form for "add this website to Harpo" could come next, without more permissions.
+- Several addresses for one entry. That would help with "Similar", but every entry, import and
+  export changes.
+- Filling when the page loads, or without a click. Not planned at all.
+- Working without a connection to Harpo. The offline vault stays separate.
+- Several Harpos in one browser profile.
+- Setting the address for everybody from a central place.
+- Safari, which needs a paid Apple developer account. Phones, which work in another way.
+- Passkeys and credit cards.
+
+## Order of work
+
+Each step is a pull request of its own:
+
+1. **Harpo's side:** connecting, tokens, the four requests, matching, the audit log, the setting,
+   and the extension's connection on *Your account*.
+2. **The extension** for Chrome and Edge.
+3. **Firefox,** and packages for both stores, built on GitHub.
+4. **The guide,** README, user manual and the privacy statement.
+
+Then a security review of all of it by somebody who didn't write it, before anything goes to a
+store.
+
+## Testing
+
+- **Unit:** matching, with the table above and many more addresses, among them foreign alphabets,
+  ports, IP addresses and tricks such as `https://example.com@evil.test`. Codes used twice, too late
+  or with the wrong secret. That a token ends in every way a session can.
+- **End to end in CI:** the real extension in Chrome, connected to a real Harpo with each way to
+  sign in; filling, similar addresses, two-page forms, frames of other websites, hidden fields, and
+  a page that moves away in the middle.
+- **Attacks:** every other address in Harpo refuses the token, and these four refuse a cookie.
+- **Upgrade** from 0.12.0 and back again, and two sites on different versions.
+- **By hand,** on a list of well-known websites. Sign-in forms differ too much to promise that all
+  of them work. Copying always does.
+- **Firefox** in CI if it can be driven there, otherwise by hand before each release.
+
+## Decisions
+
+For the maintainer to make. The design above follows the recommendations.
+
+1. **Only on a click, without access to all websites?** I recommend it. People who know other
+   password managers will miss the icons in forms and the offer to save new passwords. In return, a
+   mistake in the extension can't reach everything they do in the browser. More can be added later
+   as an option. Taking a permission back is harder.
+2. **How long does it stay connected?** I recommend the same rules as Harpo's pages: until the
+   browser is closed, or after 8 hours without use (`Auth__SessionHours`). So most people connect
+   once a day, with one click if they are signed in to Harpo already. The other way is to stay
+   connected for weeks behind a PIN. That is more convenient, but the token would have to be on the
+   disk, and somebody with the computer could try to guess the PIN.
+3. **May it fill at a similar address, after asking?** I recommend it. Many websites have their
+   sign-in at an address such as `login.example.com`, while the entry says `example.com`. Refusing
+   would be stricter, but then people copy the password, and nothing is checked at all.
+4. **Publish in the Chrome Web Store and at Firefox Add-ons, in the maintainer's name?** I
+   recommend both, once the security review is done. Without the stores only companies with managed
+   browsers and developers could use it. It means the fee, the privacy statement, and
+   publishing each update by hand, or letting GitHub do it with a key to the store account. I'd
+   start by hand.
