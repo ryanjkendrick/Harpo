@@ -1,0 +1,74 @@
+/* The colours are those of Harpo's pages (src/Harpo/wwwroot/app.css). */
+:root {
+    color-scheme: light;
+    --ink: #1c2333;
+    --muted: #5f6673;
+    --line: #e2e5ea;
+    --accent: #4f46e5;
+    --danger: #b42318;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.spoken { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+
+body {
+    margin: 0;
+    color: var(--ink);
+    background: #fff;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+body.window { width: 360px; min-height: 160px; }
+body.page { background: #f4f5f7; }
+body.page main { max-width: 620px; margin: 40px auto; padding: 28px 32px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+
+header { display: flex; align-items: center; gap: 8px; }
+.window header { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#who { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+
+h1 { margin: 0; font-size: 24px; }
+.window h1 { margin: 12px 12px 4px; font-size: 14px; overflow-wrap: anywhere; }
+h2 { margin: 28px 0 8px; font-size: 16px; }
+
+.muted { color: var(--muted); }
+.window #connect { padding: 4px 12px 14px; }
+
+/* Always there, so that screen readers notice when a text appears. */
+#message:not(:empty), #problem:not(:empty) { margin: 10px 12px 0; padding: 8px 10px; border-radius: 7px; background: #e6f4ee; color: #05603a; overflow-wrap: anywhere; }
+#problem:not(:empty) { background: #fdecea; color: var(--danger); }
+#message, #problem { margin: 0; }
+.page #message:not(:empty), .page #problem:not(:empty) { margin: 16px 0; }
+
+ul { margin: 0; padding: 0; list-style: none; }
+.plain { padding-left: 20px; list-style: disc; }
+.plain li { margin-bottom: 6px; }
+.window li { padding: 9px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#search-section { padding-bottom: 6px; }
+#hits li:last-child { border-bottom: 0; }
+
+.title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.title .muted { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.name { color: var(--ink); font-weight: 600; text-decoration: none; }
+.name:hover { text-decoration: underline; }
+.username { font-size: 13px; color: var(--muted); }
+.note { margin-top: 3px; font-size: 12px; color: #7a4d00; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.question { margin-top: 8px; padding: 9px 10px; border-radius: 7px; background: #fdf1d7; }
+.question p { margin: 0 0 8px; }
+.question button { margin-right: 6px; }
+
+button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+button:hover { background: #f4f5f7; }
+button:disabled { opacity: .6; cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover { background: #4338ca; }
+button.quiet { border: 0; color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+label { display: block; font-weight: 600; }
+.window label { margin: 12px 12px 0; font-size: 13px; }
+input { width: 100%; margin-top: 5px; padding: 8px 10px; border: 1px solid #b9bfca; border-radius: 7px; font: inherit; }
+.window input { width: calc(100% - 24px); margin: 5px 12px 6px; }
+.page button { margin-top: 6px; margin-right: 6px; padding: 8px 14px; font-size: 14px; }
+code { font-size: 13px; overflow-wrap: anywhere; }

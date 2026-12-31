@@ -53,6 +53,7 @@ services:
     environment:
       <<: *env
       Harpo__SiteId: "hq"
+      Harpo__Extension__AllowedIds: "${SSO_EXTENSION_ID:-}"
       Auth__Oidc__PublicUrl: "https://hq.harpo.test:${SSO_PORT:-8443}"
       Replication__Peers__0__Name: "branch"
       Replication__Peers__0__Url: "http://branch:8080"

@@ -1,7 +1,7 @@
 # Design: a browser extension (0.13.0)
 
-Status: agreed 2026-12-31, written against 0.12.0. The first step, Harpo's side, is built. The
-extension itself is not.
+Status: agreed 2026-12-31, written against 0.12.0. Harpo's side and the
+extension for Chrome and Edge are built (steps 1 and 2). Firefox, the packages and the guide are not.
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
@@ -31,7 +31,7 @@ easily as into the real one. An extension knows which page it is on, so it can c
   the website's own button. If the website asks for the username first and the password on the next
   page, click twice.
 - The one-time code can be filled or copied in the same way.
-- **Open in Harpo** goes to the entry itself, to read its notes or change it.
+- **The name** of an entry opens its vault in Harpo at that name, to read its notes or change it.
 
 ## What it may do in the browser
 
@@ -50,7 +50,10 @@ Harpo's extension asks for much less:
 | `scripting` | Filling in the form on that page |
 | `storage` | Remembering Harpo's address, and the sign-in while the browser is open |
 | `identity` | The window for connecting to Harpo |
-| Access to **one** website: your Harpo | Asked for when you connect, for that address only |
+| Access to **one** website: your Harpo | Asked for when you connect, for that name only (on every port, as not every browser can tell ports apart) |
+
+In a private window it works only if you allow that in the browser's settings for extensions. It then
+uses the same sign-in as the other windows.
 
 The price: no icons inside forms, no number on the toolbar icon, and no offer to save a password you
 have just typed.
@@ -122,7 +125,7 @@ Four requests, under `/api/extension/`, besides connecting and disconnecting:
 
 | Request | Answer |
 | --- | --- |
-| Entries for this website | Name, username, vault, whether there is a one-time code. **No passwords** |
+| Entries for this website | Name, username, vault, the way to it on Harpo's pages, whether there is a one-time code. **No passwords** |
 | Search | The same. Both give 50 entries at most, and say if there are more |
 | The password of one entry | The password, after the checks below |
 | The one-time code of one entry | The code |
@@ -157,13 +160,14 @@ The address of an entry is one line of free text. Harpo adds `https://` if it ha
 | `https://login.example.com` | `https://example.com` or `https://shop.example.com` | No match |
 | `https://example.com` | `http://example.com` | No match: the password would travel unencrypted |
 | `http://example.com` | `https://example.com` | Match: many entries are from before the website had HTTPS |
+| `http://example.com` | `http://example.com` | Match, but filling asks first: the page isn't encrypted |
 | `http://192.168.1.5:8080` | `http://192.168.1.5:8080` | Match: it was saved that way |
 | `https://router.local` | `http://router.local` | No match, see below |
 | `https://nas.local:5001` | `https://nas.local:5000` | No match: a different port can be a different program |
 
 **Devices on the network** often have no HTTPS. If somebody typed `router.local`, Harpo saved it as
 `https://router.local`, which doesn't match. The window says so, and that changing the entry to
-`http://router.local` helps.
+`http://router.local` helps. For a public website it says to open it with `https` instead.
 
 "Similar" goes in one direction only, from an address to the ones below it. It asks because some
 addresses are shared: on `github.io`, everybody can have a page below the same address. When it
@@ -180,7 +184,8 @@ it was saved for another website.
 | A page that covers or hides the extension's buttons | They are in the browser's own window, not in the page |
 | The page changes between the click and the filling | The address is checked again in the page, in the same step as the filling |
 | A frame with somebody else's form | The browser keeps the extension out of other websites' frames |
-| Hidden fields that collect passwords | Only visible fields are filled |
+| Hidden fields that collect passwords | Fields that are switched off, transparent, without a size or outside the page aren't filled in. A website can still cover a field, but then it is the right website, and gets the password anyway |
+| Somebody on the network puts up a fake page at an address saved with `http://` | On a page without encryption, filling asks first. Not on your own network: at private IP addresses such as `192.168.1.5`, and names such as `nas` or `router.local`. Those exist on every network, so on somebody else's Wi-Fi another device can have the same one |
 | A stolen token | It ends with the session, can't change or export anything, and has the limit per minute. The audit log shows what was taken |
 | A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions |
 | Another extension that pretends to be Harpo's | Harpo sends the code only to the official ones |
@@ -228,6 +233,9 @@ approve it. Harpo tells it what it supports, so that an old one and a new one ge
 
 - **Saving new passwords and changing them.** It needs either access to all websites or a form of
   its own. A form for "add this website to Harpo" could come next, without more permissions.
+- **Emptying the clipboard** some time after copying, as Harpo's pages do while they are open. The
+  extension's window closes as soon as somebody clicks elsewhere, and doing it after that needs two
+  more permissions.
 - Several addresses for one entry. That would help with "Similar", but every entry, import and
   export changes.
 - Filling when the page loads, or without a click. Not planned at all.
@@ -266,7 +274,7 @@ store.
 
 ## Decisions
 
-Agreed on 2026-12-31:
+Agreed on 2026-12-31, the last one after a review of the extension:
 
 1. **Only on a click, without access to all websites.** People who know other password managers will
    miss the icons in forms and the offer to save new passwords. In return, a mistake in the
@@ -284,3 +292,6 @@ Agreed on 2026-12-31:
    security review is done. Without the stores only companies with managed browsers and developers
    could use it. It means the fee, the privacy statement, and publishing each update. That is done by
    hand at first, so that no key to the store account lies at GitHub.
+5. **On a page without encryption it asks before filling,** unless the page is on one's own network.
+   Many old entries begin with `http://`, also for public websites, and anybody on the way could put
+   up a fake page there.

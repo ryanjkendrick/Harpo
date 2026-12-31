@@ -26,6 +26,10 @@ dotnet test
 The browser tests need Docker and Node as well. [tests/e2e/README.md](tests/e2e/README.md) says
 how to run them. They create and delete data, so never point them at a Harpo you use.
 
+The browser extension is in [`extension/`](extension), plain JavaScript that needs no building. To
+try it, open `chrome://extensions`, turn on *Developer mode* and choose *Load unpacked*. Its settings
+page shows its id, which your Harpo has to know: start it with `Harpo__Extension__AllowedIds=<id>`.
+
 ## Pull requests
 
 - Branch off `develop` as `feature/<name>`, and open the pull request into `develop`. `main` holds
