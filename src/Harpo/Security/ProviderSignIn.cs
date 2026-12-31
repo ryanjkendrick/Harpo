@@ -76,6 +76,12 @@ public static class ProviderSignIn
                     context.ProtocolMessage.Scope += " offline_access";
                 }
             },
+            OnMessageReceived = context =>
+            {
+                var http = context.HttpContext;
+                http.Response.RegisterForDispose(http.RequestServices.GetRequiredService<SessionService>().ProviderSignIns.Returned());
+                return Task.CompletedTask;
+            },
             OnTokenValidated = context =>
             {
                 context.HttpContext.Items[ClaimsKey] = new ProviderClaims().Add(context.Principal!.Claims);
@@ -130,7 +136,7 @@ public static class ProviderSignIn
     }
 
     public static void MapProviderSignIn(this WebApplication app, OidcOptions provider) =>
-        app.MapGet(StartPath, async (HttpContext http, string? returnUrl) =>
+        app.MapGet(StartPath, async (HttpContext http, SessionService sessions, string? returnUrl) =>
         {
             var target = Login.SafeReturnUrl(returnUrl);
             if (http.User.Identity?.IsAuthenticated == true)
@@ -141,6 +147,7 @@ public static class ProviderSignIn
             try
             {
                 await http.ChallengeAsync(Scheme, new AuthenticationProperties { RedirectUri = target });
+                sessions.ProviderSignIns.Started();
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
             {
