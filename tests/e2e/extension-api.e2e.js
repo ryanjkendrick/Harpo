@@ -42,6 +42,8 @@ function check(name, ok, detail = "") {
                 if (new URL(r.url()).hostname.endsWith(".chromiumapp.org")) {
                     page.sent = r.isNavigationRequest() ? new URL(r.url()) : page.sent; // not the one for an icon
                     r.respond({ status: 200, contentType: "text/plain", body: "received" });
+                } else if (new URL(r.url()).hostname === "other.test") { // a website that signs people out of Harpo, or tries to
+                    r.respond({ status: 200, contentType: "text/html", body: `<form method="post" action="${BASE}/logout"></form>` });
                 } else {
                     r.continue();
                 }
@@ -226,6 +228,15 @@ function check(name, ok, detail = "") {
             && (await page.$$("#extension li")).length === 1);
         await press(stale, disconnectOther);
         check("and pressing it again on an old page does no harm", at(stale) === "/account" && (await stale.$$("#extension li")).length === 1, (await text(stale)).slice(0, 200));
+
+        const harpoCookie = async () => (await page.browserContext().cookies()).find((c) => c.name === ".harpo.auth")?.value;
+        const cookieBefore = await harpoCookie();
+        await page.goto("http://other.test/", { waitUntil: "networkidle2" });
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle2" }), page.evaluate(() => document.querySelector("form").submit())]);
+        const landed = page.url();
+        await page.goto(`${BASE}/account`, { waitUntil: "networkidle2" });
+        check("another website cannot sign anybody out", landed.startsWith(BASE) && !!cookieBefore && (await harpoCookie()) === cookieBefore && at(page) === "/account"
+            && (await ask("search", { term: "shop" }, bearer(token))).status === 200, `${landed} ${at(page)} ${!!(await harpoCookie())}`);
 
         await press(page, 'form[action*="logout"] button');
         check("signing out disconnects the extension", (await ask("search", { term: "shop" }, bearer(token))).status === 401, page.url());

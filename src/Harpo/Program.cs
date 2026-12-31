@@ -322,9 +322,14 @@ app.MapPost("/logout", async (HttpContext context, IAntiforgery antiforgery, Ses
     else
     {
         // From a page left open for longer than its cookie lasts. The page's token is made for whoever the cookie names, so
-        // it cannot be checked any more. The session may still be there, kept going by the extension. The cookie does not
-        // come with a request from another website (SameSite), so nobody else can do this.
-        user = BrowserSession.Find(context, cookies.Get(CookieAuthenticationDefaults.AuthenticationScheme)) ?? user;
+        // it cannot be checked any more. The session may still be there, kept going by the extension.
+        if (BrowserSession.Find(context, cookies.Get(CookieAuthenticationDefaults.AuthenticationScheme)) is not { } earlier)
+        {
+            // Browsers leave the cookie out when another website sends somebody here (SameSite). Nothing may happen then, and
+            // above all the cookie must stay: without it nobody could end the session it belongs to, or the extension's connection.
+            return Results.LocalRedirect("/login");
+        }
+        user = earlier;
     }
     // Ending the session, not just deleting this browser's cookie, is what signs
     // out every other tab and every page still open on it.
