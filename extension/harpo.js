@@ -130,6 +130,10 @@ export async function ask(what, body = {}) {
     throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
 }
 
+/** If disconnect() says false. */
+export const notConfirmed = (address) => `The extension has forgotten its sign-in, but ${address} did not confirm that. There the connection may go on until you `
+    + "sign out of Harpo or end it under “Your account”.";
+
 /** Ends the connection here at once, and at Harpo. False if Harpo has not confirmed it: there it goes on until it ends by itself. */
 export async function disconnect() {
     const session = await getSession();

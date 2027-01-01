@@ -403,15 +403,18 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         await state("Connected");
 
         // ---- another Harpo ----
-        for (const [what, next] of [["forgotten", null], ["changed", "http://localhost:1"]]) { // in the settings, while Harpo's window is open
+        for (const [what, next, silent] of [["forgotten", null], ["changed", "http://localhost:1"], ["forgotten and Harpo confirms nothing", null, true]]) { // in the settings, while Harpo's window is open
             await settings.evaluate(() => chrome.storage.session.remove("session"));
-            await connectAndLeave(usual["/connect-extension"], () => settings.evaluate((address) => address ? chrome.storage.local.set({ address }) : document.querySelector("#other").click(), next));
+            await connectAndLeave(usual["/connect-extension"], () => {
+                if (silent) { answers["/api/extension/disconnect"] = () => ({ status: 500, answer: {} }); }
+                return settings.evaluate((address) => address ? chrome.storage.local.set({ address }) : document.querySelector("#other").click(), next);
+            });
             await until(() => asked("/disconnect").length === 1);
             await until(() => settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem));
             const { address, token } = await kept();
             const last = asked("/connect").length;
             check(`no connection is left if the address is ${what} while it connects`, last === 1 && asked("/disconnect").length === 1 && /^token-/.test(asked("/disconnect")[0].token) && !token && (address ?? null) === next
-                && await settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem.includes("has changed meanwhile")), JSON.stringify([address, token, last, asked("/disconnect").length]));
+                && await settings.evaluate(async () => (await chrome.storage.session.get("problem")).problem).then((said) => said.includes("has changed meanwhile") && said.includes("did not confirm") === !!silent), JSON.stringify([address, token, last, asked("/disconnect").length]));
             await settings.evaluate((address) => Promise.all([chrome.storage.local.set({ address }), chrome.storage.session.remove("problem")]), HARPO);
         }
         answers = {};

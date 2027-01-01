@@ -97,8 +97,8 @@ extensions, with the key that it got when it was connected, and the browser neve
 along. That limits what a bad update of the extension could do. It could list a person's entries and get
 their passwords, up to [20 a minute](#what-it-can-do-in-harpo), and do anything in a page on which
 somebody clicks the icon. **If that is one of Harpo's own pages, it could do there whatever that person
-can.** So there is no reason to click the icon on those. Before an update gets access to more websites,
-the browsers ask people.
+can.** So there is no reason to click the icon on those. An update gets access to more websites only if
+people allow it, or if an organisation has installed the extension by policy.
 
 **On a page** it fills in the sign-in form, and never sends it. It leaves frames of other websites alone.
 It skips fields that are hidden in the usual ways, but a website can still hide one so that it isn't

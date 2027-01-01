@@ -1,4 +1,4 @@
-import { Problem, disconnect, getAddress, getSession, parseAddress, setAddress, wordsFor } from "./harpo.js";
+import { Problem, disconnect, getAddress, getSession, notConfirmed, parseAddress, setAddress, wordsFor } from "./harpo.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -45,8 +45,7 @@ async function connect(address) {
 async function disconnectAndSay(address) {
     say("Disconnecting…");
     const told = await disconnect();
-    say(told ? "" : `The extension has forgotten its sign-in, but ${address} did not confirm that. There the connection may go on until you `
-        + "sign out of Harpo or end it under “Your account”.", !told);
+    say(told ? "" : notConfirmed(address), !told);
 }
 
 $("address-form").addEventListener("submit", (event) => {

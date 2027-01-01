@@ -1,5 +1,5 @@
 // Connects the extension to Harpo. Here and not in the window, which closes as soon as another one opens.
-import { Problem, disconnect, exchange, getAddress, requireHarpo, setSession, wordsFor } from "./harpo.js";
+import { Problem, disconnect, exchange, getAddress, notConfirmed, requireHarpo, setSession, wordsFor } from "./harpo.js";
 
 // Not for the part that runs in a page, in case a website gets hold of that. The sign-in is out of its reach anyway. Firefox cannot do this.
 chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
@@ -36,8 +36,8 @@ async function connect() {
     const { token, username, site } = await exchange(address, { code, verifier, redirectUri });
     await setSession({ address, token, username, site });
     if (await getAddress() !== address) { // somebody chose another Harpo in the settings meanwhile, and sees no connection there
-        await disconnect();
-        throw new Problem("The extension was not connected, as Harpo's address has changed meanwhile.");
+        const told = await disconnect();
+        throw new Problem(`The extension was not connected, as Harpo's address has changed meanwhile.${told ? "" : ` ${notConfirmed(address)}`}`);
     }
 }
 
