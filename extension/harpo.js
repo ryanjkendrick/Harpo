@@ -125,7 +125,7 @@ export async function ask(what, body = {}) {
         if ((await getSession())?.token === session.token) {
             await setSession(null);
         }
-        throw new Problem("Your sign-in to Harpo has ended.", { connect: true });
+        throw new Problem("The extension is not connected to Harpo any more.", { connect: true });
     }
     throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
 }

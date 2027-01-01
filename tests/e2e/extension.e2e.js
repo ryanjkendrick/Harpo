@@ -305,15 +305,15 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
         check("it has access to no address, Harpo's neither, and the browser was not asked about any", same(origins, []) && (!FIREFOX || (await browser.questions()).length === 0), JSON.stringify([origins, FIREFOX && await browser.questions()]));
         // In the browser where somebody is signed in to Harpo: a bad update of the extension could try this.
-        const withCookie = await settings.evaluate(async (harpo) => {
+        const withCookie = await settings.evaluate(async (harpo, vault) => {
             const tried = [];
-            for (const path of ["/api/extension", "/", "/account", "/api/offline/snapshot", "/api/export"]) {
+            for (const path of ["/api/extension", "/", "/account", "/api/offline/snapshot", `/api${vault}/export`]) {
                 for (const credentials of ["include", "omit"]) {
                     await fetch(harpo + path, { credentials, headers: path === "/api/extension" ? {} : { "X-Harpo-Offline": "1" } }).then((r) => tried.push(`${credentials} ${path} ${r.status}`), () => { });
                 }
             }
             return tried;
-        }, HARPO);
+        }, HARPO, vault);
         check("nor does it get anywhere with the cookie of Harpo's pages", same(withCookie, ["omit /api/extension 200"]), withCookie.join(" | "));
         const kept = await settings.evaluate(async () => ({ disk: await chrome.storage.local.get(), memory: Object.keys((await chrome.storage.session.get("session")).session) }));
         check("only the address is on the disk, and the sign-in in memory", same(kept.disk, { address: HARPO }) && kept.memory.includes("token"), JSON.stringify(kept));
@@ -322,7 +322,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await harpo.goto(HARPO, { waitUntil: "networkidle2" });
         await press(harpo, 'form[action*="logout"] button');
         popup = await open(site("shop.test", "/form"));
-        check("signing out of Harpo ends it", (await text(popup)).includes("Your sign-in to Harpo has ended.") && !(await popup.$("#found button")) && await settings.evaluate(async () => !(await chrome.storage.session.get("session")).session), await text(popup));
+        check("signing out of Harpo ends it", (await text(popup)).includes("The extension is not connected to Harpo any more.") && !(await popup.$("#found button")) && await settings.evaluate(async () => !(await chrome.storage.session.get("session")).session), await text(popup));
         await picture(popup, "ended");
 
         // ---- connecting from the window, as somebody with one-time codes ----

@@ -94,10 +94,11 @@ typed.
 
 **It has no access to your Harpo's pages either.** It can use only the few addresses that Harpo offers to
 extensions, with the key that it got when it was connected, and the browser never sends Harpo's cookie
-along. So even a bad update of the extension couldn't do everything that somebody's sign-in to Harpo
-allows. It could do what the extension can do: read a page on which somebody clicks the icon, which can
-be one of Harpo's, and ask for the passwords of that person, up to [20 a
-minute](#what-it-can-do-in-harpo). For more permissions, the browsers would ask people first.
+along. That limits what a bad update of the extension could do. It could list a person's entries and get
+their passwords, up to [20 a minute](#what-it-can-do-in-harpo), and do anything in a page on which
+somebody clicks the icon. **If that is one of Harpo's own pages, it could do there whatever that person
+can.** So there is no reason to click the icon on those. Before an update gets access to more websites,
+the browsers ask people.
 
 **On a page** it fills in the sign-in form, and never sends it. It leaves frames of other websites alone.
 It skips fields that are hidden in the usual ways, but a website can still hide one so that it isn't
@@ -247,7 +248,7 @@ Have you found a way around what this guide promises? Please [report it privatel
 | **Harpo has to be opened with https for this** | Harpo can't tell that people come with HTTPS. See [What you need](#what-you-need) |
 | **Harpo's page for connecting could not be opened** (Firefox shows an error of its own) | Open Harpo in a tab. If it works there, see whether the proxy blocks `/connect-extension` |
 | **This Harpo needs a newer version of the extension**, or **is too old for the extension**, or the two versions don't work together | Update the one that is older |
-| **Your sign-in to Harpo has ended** | Connect it again. See [how long it stays connected](#how-long-it-stays-connected) |
+| **The extension is not connected to Harpo any more** | Connect it again. See [how long it stays connected](#how-long-it-stays-connected) |
 | **There is no sign-in form on this page that the extension recognises** | Click into the first field on the page and try again, or copy the password. Some websites build their forms in a way that it can't read. Please [open an issue](https://github.com/ryanjkendrick/Harpo/issues) and say which one, without your password |
 | **The extension cannot reach this page** | The page has changed since the click. Close the window and click the icon again. On the browser's own pages and in its store, no extension works |
 | **Too many passwords were requested in a short time** | Wait a minute: see [the limit](#what-it-can-do-in-harpo) |

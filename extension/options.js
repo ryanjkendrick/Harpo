@@ -42,10 +42,10 @@ async function connect(address) {
     say("");
 }
 
-async function disconnectAndSay() {
+async function disconnectAndSay(address) {
     say("Disconnecting…");
     const told = await disconnect();
-    say(told ? "" : `The extension has forgotten its sign-in, but ${known} did not confirm that. There the connection may go on until you `
+    say(told ? "" : `The extension has forgotten its sign-in, but ${address} did not confirm that. There the connection may go on until you `
         + "sign out of Harpo or end it under “Your account”.", !told);
 }
 
@@ -62,12 +62,12 @@ $("address-form").addEventListener("submit", (event) => {
     });
 });
 $("connect").addEventListener("click", () => during(async () => connect(known)));
-$("disconnect").addEventListener("click", () => during(disconnectAndSay));
+$("disconnect").addEventListener("click", () => during(() => disconnectAndSay(known)));
 $("other").addEventListener("click", () => during(async () => {
     const address = known;
-    await disconnectAndSay();
+    await setAddress(null); // first: see background.js, which may be connecting to it
     $("address").value = address;
-    await setAddress(null);
+    await disconnectAndSay(address);
 }));
 
 let known = await getAddress();

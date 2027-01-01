@@ -417,6 +417,24 @@ public class ExtensionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Nor_does_one_stay_that_has_connected_between_the_two_steps_of_disconnecting()
+    {
+        using var site = new LocalSite();
+        ExtensionService extension = null!;
+        string code = null!;
+        NewConnection? between = null;
+        // Hears of it before the extension's service does.
+        site.Sessions.ExtensionDisconnected += _ => between = extension.ConnectAsync(code, Secret, Address).GetAwaiter().GetResult();
+        extension = new ExtensionService(site.Site.Db, site.Sessions, site.Site.Audit, Options.Create(_options), site.Site.Time, NullLogger<ExtensionService>.Instance);
+        var ada = await site.SetUpAsync();
+        code = await extension.GrantAsync(ada, Address, Challenge);
+
+        await site.Sessions.EndOthersAsync(ada); // what setting up codes does at its end
+        Assert.NotNull(between);
+        Assert.Null(await extension.FindUserAsync(between.Token));
+    }
+
+    [Fact]
     public async Task An_extension_that_is_not_allowed_any_more_is_disconnected()
     {
         var other = new string('a', 32);

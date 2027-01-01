@@ -35,6 +35,10 @@ async function connect() {
     }
     const { token, username, site } = await exchange(address, { code, verifier, redirectUri });
     await setSession({ address, token, username, site });
+    if (await getAddress() !== address) { // somebody chose another Harpo in the settings meanwhile, and sees no connection there
+        await disconnect();
+        throw new Problem("The extension was not connected, as Harpo's address has changed meanwhile.");
+    }
 }
 
 let connecting = null; // one window, however often the button is pressed

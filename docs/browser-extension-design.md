@@ -57,10 +57,11 @@ Harpo's extension asks for much less:
 **No permission for Harpo's address,** although the extension talks to it. At first it asked for that
 one. But a browser adds a website's cookies to the requests of an extension that has access to it. So a
 bad update could have used the person's whole session, with the offline copy of all their passwords and
-the administration pages, and none of the limits below would have held. Instead, Harpo tells browsers that
-extensions may read what its addresses for them answer, without cookies (CORS). It says so to every
-extension and to no website: Firefox makes up another address for the extension in each browser, so Harpo
-can't know them, and without a token there is nothing to get.
+the administration pages, and none of the limits below would have held. Instead, Harpo tells browsers
+that extensions may read what its addresses for them answer, without cookies (CORS). It says so to
+every extension and to no website: Firefox makes up another address for the extension in each browser,
+so Harpo can't know them, and without a token there is nothing to get. What is left is a click on the
+icon at one of Harpo's own pages: `activeTab` can't leave out an address.
 
 In a private window it works only if you allow that in the browser's settings for extensions. It then
 uses the same sign-in as the other windows. So it does in Firefox's container tabs.
@@ -208,7 +209,7 @@ it was saved for another website.
 | Hidden fields that collect passwords | Fields that are switched off, transparent, without a size or outside the page aren't filled in. That doesn't find everything: a website can still cover a field, or make the frame around it transparent. But then it is the right website, and gets the password anyway |
 | Somebody on the network puts up a fake page at an address saved with `http://` | On a page without encryption, filling asks first. Not on your own network: at private IP addresses such as `192.168.1.5`, and names such as `nas` or `router.local`. Those exist on every network, so on somebody else's Wi-Fi another device can have the same one |
 | A stolen token | It ends with the session and after a week at most, can't change or export anything, and has the limit per minute. The audit log shows what was taken |
-| A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions. It could get at what the extension can: the page somebody clicks the icon on, and the passwords of that person within the limit per minute. Not at their session |
+| A stolen update of the extension | Two-step verification on the store accounts, no code from elsewhere, no third-party packages, and few permissions. It could list the person's entries, get passwords within the limit per minute, and do anything in a page on which somebody clicks the icon. Only if that is one of Harpo's own pages does it get at their whole session |
 | Another extension that pretends to be Harpo's | Harpo sends the code only to the official ones |
 
 **What it can't prevent:** the real website sees the password once it is filled in, and so does any
@@ -252,8 +253,8 @@ TZ=UTC git -C extension archive --format=zip --output=../harpo-extension.zip HEA
 ```
 
 The one from GitHub has the commit in its name. The two are usually the same to the last byte. Another
-version of Git may compress differently, so if they aren't, unpack both and compare the files. GitHub packs a pull request from a merge of its own,
-so take the zip of a commit on `develop`.
+version of Git may compress differently, so if they aren't, unpack both and compare the files. GitHub
+packs a pull request from a merge of its own, so take the zip of a commit on `develop`.
 
 The accounts would have to be **the maintainer's**: they are in a person's name, and whoever holds
 them can send an update to everybody. The stores also want a privacy statement. That is short: the
@@ -317,9 +318,9 @@ Agreed on 2026-12-31, the last one after a review of the extension, and the 7 da
    Taking a permission back is harder.
 2. **It stays connected as long as Harpo's pages do:** until the browser is closed, or after 8 hours
    without use (`Auth__SessionHours`). Since the security review also for 7 days at most. So most
-   people connect once a day, with one click if they are signed in to Harpo already. The other way was to stay connected for weeks behind a PIN. That is
-   more convenient, but the token would have to be on the disk, and somebody with the computer could
-   try to guess the PIN.
+   people connect once a day, with one click if they are signed in to Harpo already. The other way was
+   to stay connected for weeks behind a PIN. That is more convenient, but the token would have to be on
+   the disk, and somebody with the computer could try to guess the PIN.
 3. **It may fill at a similar address, after asking.** Many websites have their sign-in at an address
    such as `login.example.com`, while the entry says `example.com`. Refusing would be stricter, but
    then people copy the password, and nothing is checked at all.

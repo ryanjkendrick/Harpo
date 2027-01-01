@@ -237,7 +237,8 @@ jobs:
         env:
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
-          file="harpo-extension-$(jq -er .version extension/manifest.json)${PULL_REQUEST:+-pr$PULL_REQUEST}-$(git rev-parse --short=10 HEAD).zip"
+          version=$(jq -er .version extension/manifest.json)
+          file="harpo-extension-$version${PULL_REQUEST:+-pr$PULL_REQUEST}-$(git rev-parse --short=10 HEAD).zip"
           TZ=UTC git -C extension archive --format=zip --output="../$file" HEAD
           unzip -l "$file"
           unzip -p "$file" manifest.json | cmp - extension/manifest.json
