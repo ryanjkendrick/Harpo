@@ -157,16 +157,15 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         check("and no password was asked for", !popup.requests.includes("password"));
         const link = await popup.$eval("#found a", (a) => a.href);
         const listed = await popup.$eval("#found a", (a) => a.textContent);
-        await harpo.goto(link, { waitUntil: "networkidle2" });
-        const found = await until(() => harpo.evaluate(() => { const names = [...document.querySelectorAll("td .entry-name")].map((e) => e.textContent.trim()); return names.length > 0 && !names.includes("Elsewhere") && names; }), 5000);
-        check("the name leads to the entry in Harpo, and is not in the address", new RegExp(`^${HARPO}${vault}\\?entry=[0-9a-f-]{36}$`).test(link) && found?.includes(listed), `${link} ${found} ${listed}`);
-        await web.bringToFront();
         await picture(popup, "entries");
         await click(popup, "Fill");
         await isClosed();
         check("Fill puts in the username and password, and closes the window", same(await values(), { user: "ann", pass: "correct horse" }), JSON.stringify(await values()));
         const events = await web.evaluate(() => events);
         check("the page hears of it as if somebody had typed, and nothing is sent", ["input:user", "change:user", "input:pass", "change:pass"].every((e) => events.includes(e)) && !events.some((e) => /submit|click/.test(e)), events.join());
+        await harpo.goto(link, { waitUntil: "networkidle2" });
+        const found = await until(() => harpo.evaluate(() => { const names = [...document.querySelectorAll("td .entry-name")].map((e) => e.textContent.trim()); return names.length > 0 && !names.includes("Elsewhere") && names; }), 5000);
+        check("the name leads to the entry in Harpo, and is not in the address", new RegExp(`^${HARPO}${vault}\\?entry=[0-9a-f-]{36}$`).test(link) && found?.includes(listed), `${link} ${found} ${listed}`);
 
         popup = await open(site("shop.test", "/search-first"));
         await click(popup, "Fill");
