@@ -561,8 +561,8 @@ to use it. In short:
 - **Its access ends with the session** in Harpo, whatever ends that. It can't change or export
   anything, and gets at most 20 passwords and codes a minute. Site admins get no more with it than
   as members of their groups.
-- **The passwords and codes it fills in or copies are in the audit log**, and at which website it
-  was filled in.
+- **The passwords and codes it fills in or copies are in the audit log**, with the website where
+  they were filled in (not for personal vaults).
 - **It needs HTTPS**, and a proxy in front of Harpo has to say so
   (`ASPNETCORE_FORWARDEDHEADERS_ENABLED`).
 - **It talks to your own Harpo and to nobody else**: see its [privacy

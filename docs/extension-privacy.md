@@ -24,7 +24,8 @@ If you have allowed the extension in private windows, it does the same there.
 | The name of the website, such as `https://shop.example.com`, and never the rest of the address | When you open the extension's window, search or fill something in | To find the entries that were saved for it, and to check that a password goes to the right website |
 | What you type into the search | As you type it | To find entries |
 | Which entry you want to fill in or copy | When you click the button | To get its password or one-time code |
-| Its sign-in, a random key that your Harpo gave it | With each of the requests above, once it is connected, and when you disconnect it | So that Harpo knows whose passwords to look in |
+| The name of an entry | When you click that name | To show it on Harpo's pages. It is part of the address that opens, which a server in front of Harpo may write down |
+| Its sign-in, a random key that your Harpo gave it | Each time the window asks Harpo for something, and when you disconnect it | So that Harpo knows whose passwords to look in |
 
 As with any website, your browser also tells Harpo your network address and which browser it is. All of
 it is encrypted on the way (HTTPS). The only exception is a Harpo on the same computer.
@@ -36,13 +37,13 @@ clipboard, and doesn't keep it. Once it is filled in, the website can read it.
 
 ## What your Harpo records
 
-By default Harpo writes down in its audit log when you connect or disconnect the extension and with which
-kind of browser, and which passwords and one-time codes you fill in or copy, with your name, the time,
-your network address and, when you fill one in, the website. That is the same for private windows. For
-entries in your personal vault it leaves out the name of the entry and the website. Site administrators
-of your Harpo can read this, and it is copied to your organisation's other Harpo sites, if there are any.
-How long it is kept is up to whoever runs your Harpo, by default a year. Ask them if you want to know
-more, or want something deleted.
+By default Harpo writes down in its audit log when you connect the extension and with which kind of
+browser, when you disconnect it, and which passwords and one-time codes you fill in or copy, with your
+name, the time, your network address and, when you fill one in, the website, and the one it was saved for
+if that is a similar one. That is the same for private windows. For entries in your personal vault it
+leaves out the name of the entry and the website. Site administrators of your Harpo can read this, and it
+is copied to your organisation's other Harpo sites, if there are any. How long it is kept is up to
+whoever runs your Harpo, by default a year. Ask them if you want to know more, or want something deleted.
 
 While the extension is connected, Harpo also keeps which browser it is in, when you connected it and when
 it was last used, and shows you that on your account page. The server's own log names who connected an

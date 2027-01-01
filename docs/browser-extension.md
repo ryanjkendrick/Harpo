@@ -92,14 +92,14 @@ just typed.
 
 **On a page** it fills in the sign-in form, and never sends it. It leaves frames of other websites alone.
 It skips fields that are hidden in the usual ways, but a website can still hide one so that it isn't
-noticed. And it tries to leave alone pages where somebody chooses a new password. It can tell only if the
-website marks those fields as such. Otherwise the saved password ends up in them, so look at such a page
-before you send it.
+noticed. And it tries to leave alone pages where somebody chooses a new password. It can tell only if
+there are several such fields and the website marks them. Otherwise the saved password can end up in
+them, so look at such a page before you send it.
 
 **In a private window** it works only if people allow that in the browser's settings for extensions. It
 then uses the same sign-in as in the other windows, and so it does in Firefox's container tabs. Harpo is
 told about websites there as in any other window, and what is filled in is in the audit log with the
-website.
+website, except for personal vaults.
 
 ## What it can do in Harpo
 
@@ -116,9 +116,9 @@ Harpo.
 
 **In the audit log** there are:
 
-- `extension.connect` and `extension.disconnect`. The second is there when somebody disconnects it,
-  connects it again or chooses **Use another Harpo**. It isn't there when the connection ends in any
-  other way, for example with their sign-in, or because you switched the extension off.
+- `extension.connect` and `extension.disconnect`. The second is there when somebody disconnects it or
+  chooses **Use another Harpo**. It isn't there when the connection ends in any other way, for example
+  with their sign-in, when they quit the browser, or because you switched the extension off.
 - `password.copy` for each password, whether it was filled in or copied, and `totp.reveal` for one-time
   codes. The detail says that it was the extension and, when filling in, at which website. For an entry
   in a personal vault the website is left out. A one-time code that is asked for again within two
@@ -167,7 +167,7 @@ As long as the sign-in to Harpo, and no longer than the browser is open. It ends
   hours in which only the extension was used. Signing out in one of Firefox's container tabs or in a
   private window may end only the sign-in there, so use **Disconnect**
 - quits the browser. On a Mac, closing its windows isn't enough. Only the browser forgets the connection
-  then: it stays on their account page in Harpo until it has been unused for those 8 hours
+  then: it stays on their account page in Harpo until their sign-in there runs out
 - gets an update of the extension. The browsers install those by themselves, and people have to connect
   it again
 - doesn't use Harpo or the extension for 8 hours (`Auth__SessionHours`). With
@@ -175,12 +175,14 @@ As long as the sign-in to Harpo, and no longer than the browser is open. It ends
   signing in
 - changes their password in Harpo or sets up one-time codes, or uses a link for a new password that a
   site administrator has made
-- loses their account: disabled in Harpo or the directory, or refused by the provider, or becomes or
-  stops being a site administrator. Harpo notices that as it does for everybody's session: by default
-  within a quarter of an hour, and with Active Directory without a service account only at the next
-  sign-in. It also ends if the directory or the provider can't be reached for more than about four hours.
-  See [Who can sign in](../README.md#who-can-sign-in)
+- loses their account: it is disabled in Harpo or the directory, or the provider refuses them
+- becomes or stops being a site administrator
 - chooses **Disconnect** in the extension, or on their account page in Harpo
+
+Harpo notices a lost account, or other rights, as it does for everybody's session: by default within a
+quarter of an hour, and with Active Directory without a service account only at the next sign-in. The
+connection also ends if the directory or the provider can't be reached for more than about four hours.
+See [Who can sign in](../README.md#who-can-sign-in).
 
 Connecting again is quick for those who are signed in to Harpo already: they only have to agree.
 
@@ -214,8 +216,8 @@ before is known, of course, and [may still be on the clipboard](#what-it-doesnt-
 - **Somebody on the network, at an address without HTTPS.** There the extension can't tell a fake page
   from the real one. That is why it asks first on the internet. At private addresses, and names such as
   `router.local`, it doesn't. **On somebody else's network, such as a café's Wi-Fi, another device can
-  have the same address as yours at home**, and the extension fills in its page without asking. Save
-  the entry with `https://` if your device can do that.
+  have the same address as yours at home**, and if somebody clicks **Fill** there, the extension doesn't
+  ask first. Save the entry with `https://` if your device can do that.
 - **Copying.** It puts the password wherever somebody pastes it, on a fake page as well. Filling in is
   the safer way. The extension doesn't clear the clipboard, as Harpo's pages try to do after a minute. A
   copied password stays there until somebody copies something else, and longer if the computer keeps a
@@ -232,7 +234,7 @@ Have you found a way around what this guide promises? Please [report it privatel
 | **The browser extension is switched off at this Harpo**, or **on this site** | `Harpo__Extension__Enabled` is `false` |
 | **The request did not come from an extension that this site knows** | The extension isn't one of Harpo's own. See [Getting it](#getting-it) |
 | **Harpo has to be opened with https for this** | Harpo can't tell that people come with HTTPS. See [What you need](#what-you-need) |
-| **Harpo's page for connecting could not be opened** | Open Harpo in a tab. If it works there, see whether the proxy blocks `/connect-extension` |
+| **Harpo's page for connecting could not be opened** (Firefox shows an error of its own) | Open Harpo in a tab. If it works there, see whether the proxy blocks `/connect-extension` |
 | **This Harpo needs a newer version of the extension**, or **is too old for the extension**, or the two versions don't work together | Update the one that is older |
 | **Your sign-in to Harpo has ended** | Connect it again. See [how long it stays connected](#how-long-it-stays-connected) |
 | **There is no sign-in form on this page that the extension recognises** | Click into the first field on the page and try again, or copy the password. Some websites build their forms in a way that it can't read. Please [open an issue](https://github.com/ryanjkendrick/Harpo/issues) and say which one, without your password |
