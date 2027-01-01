@@ -531,7 +531,8 @@ rotate.
 
 Harpo's extension for Chrome, Edge and Firefox fills in usernames, passwords and one-time codes on
 the websites they belong to, so that you don't have to copy and paste them. It is also safer: it
-offers a password only on the website that it was saved for, and nothing on a fake one.
+offers a password only on the website that it was saved for, and nothing on a fake one at another
+address.
 
 The extension isn't in the browsers' stores yet. If your organisation already lets people try it,
 ask your administrator how to install it. Administrators can also switch it off.
@@ -551,17 +552,20 @@ website:
 <img src="manual/extension-window.png" alt="The extension's window at a website with one entry" width="360">
 
 - **Fill** puts the username and password into the page. Then press the website's own button to sign
-  in: the extension never does that for you. If the website asks for the username first and for the
-  password on the next page, open the window and click **Fill** on both.
+  in: the extension never does that for you. Where you choose a **new** password, don't use it: it
+  can't always tell, and would put in the saved one. If the website asks for the username first and
+  for the password on the next page, open the window and click **Fill** on both.
 - **Fill code** puts in the one-time code, if the entry has one.
-- **Copy username**, **Copy password** and **Copy code** are for when filling in doesn't work. A
-  copied password stays on the clipboard until you copy something else.
+- **Copy username**, **Copy password** and **Copy code** are for when filling in doesn't work. The
+  extension doesn't clear the clipboard: a copied password stays there until you copy something
+  else, and longer if your computer keeps a history of the clipboard.
 - The **name** of the entry opens its vault in Harpo, for example to read its notes or change it.
 
 **When it asks first.** If an entry was saved for `example.com` and you are at `login.example.com`,
 the extension shows both and asks. Choose **Fill in here** only if both belong to the same website.
 It also asks on websites without encryption (`http`), where somebody on the network could read what
-you send.
+you send. It doesn't ask for devices with a private address, such as your router at home. Don't fill
+in their passwords on somebody else's network.
 
 <img src="manual/extension-similar.png" alt="The question at a similar address" width="360">
 
@@ -576,13 +580,15 @@ Good to know:
   visit before that.
 - It stays connected as long as you are signed in to Harpo, and no longer than the browser is open.
   Usually that means connecting it once a day, which is quick if you are signed in to Harpo already.
-  Changing your password disconnects it as well.
+  Changing your password, signing in to Harpo again or an update of the extension disconnects it as
+  well.
 - **Lock your computer** when you leave it. While the extension is connected, whoever uses your
   browser can use it.
 - It finds your personal vault and the groups you are a member of. Site administrators don't find
   every group they can see on Harpo's pages.
-- What you fill in or copy is in the audit log, and at which website you filled it in. For your
-  personal vault, the log names neither the entry nor the website.
+- The passwords and codes you fill in or copy are in the audit log, and at which website you filled
+  them in, also in a private window. For your personal vault, the log names neither the entry nor
+  the website.
 - You can't add or change anything with it. When you have a new password, save it in Harpo as
   before, with the website's address: without one, the extension can't offer it there.
 - To disconnect it, click your name at the top right in Harpo, or open the extension's settings.

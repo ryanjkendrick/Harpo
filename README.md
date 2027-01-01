@@ -556,12 +556,13 @@ to use it. In short:
   code](docs/browser-extension.md#getting-it).
 - **It does nothing until it is clicked**, and then sees only the page that the person is on. It
   doesn't ask for access to all websites.
-- **It checks the address**, and so does Harpo. A fake page gets nothing. At a similar address, and
-  on a page without encryption, it asks first.
+- **It checks the address**, and so does Harpo. A fake page at another address is offered nothing.
+  At a similar address, and on a page without encryption, it asks first.
 - **Its access ends with the session** in Harpo, whatever ends that. It can't change or export
   anything, and gets at most 20 passwords and codes a minute. Site admins get no more with it than
   as members of their groups.
-- **What it fills in or copies is in the audit log**, and at which website it was filled in.
+- **The passwords and codes it fills in or copies are in the audit log**, and at which website it
+  was filled in.
 - **It needs HTTPS**, and a proxy in front of Harpo has to say so
   (`ASPNETCORE_FORWARDEDHEADERS_ENABLED`).
 - **It talks to your own Harpo and to nobody else**: see its [privacy
@@ -1669,8 +1670,9 @@ one.
 - **Upgrading from 0.12 to 0.13: people may connect the browser extension.** Nothing has to be set, and
   nothing happens until somebody installs it and connects it. If you don't want that, set
   `Harpo__Extension__Enabled` to `false` before the upgrade.
-  - The database gets a table for the connections. Harpo makes a backup before that. Going back
-    to 0.12 by changing the tag works, too: it leaves the table as it is.
+  - The database gets a table for the connections. Harpo makes a backup before that, unless
+    you have switched backups off. Look at the log: if the backup fails, Harpo says so and starts
+    anyway. Going back to 0.12 by changing the tag works, too: it leaves the table as it is.
   - Sites on 0.12 and 0.13 replicate with each other in both directions while you upgrade them.
   - Signing in now ends the session that the same browser had before. Another tab that is still open on the older one
     goes to the sign-in page and comes straight back.
