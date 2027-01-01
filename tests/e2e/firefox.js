@@ -1,6 +1,6 @@
 // Firefox for the extension's suites, with the few of Puppeteer's calls that they use. Puppeteer itself cannot open an
 // extension's window in Firefox. This speaks WebDriver BiDi, and uses Firefox's own access to itself (the "chrome"
-// scope) to press the button in the toolbar, to look into the window behind it, and to answer Firefox's questions.
+// scope) to press the button in the toolbar and to look into the window behind it.
 // Which Firefox: FIREFOX_PATH, otherwise the usual places. It gets a profile and a home folder of its own.
 const { spawn } = require("child_process");
 const fs = require("fs");
@@ -244,9 +244,8 @@ async function control(firefox, stop, copy) {
             current?.requests.splice(0, Infinity, ...requests);
             return isOpen;
         },
-        /** What Firefox has asked, and the test allowed, unless it was to refuse the next one. */
+        /** What Firefox has asked about the extension's permissions. It is not to ask anything. */
         questions: () => inFirefox(() => harpoTest.questions),
-        refuseNext: () => inFirefox(() => { harpoTest.refuse = true; }),
         /** What is on the clipboard. Without a screen Firefox has one of its own, so it isn't that of whoever runs the test. */
         clipboard: () => inFirefox(() => {
             const wanted = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
@@ -278,7 +277,7 @@ async function control(firefox, stop, copy) {
 
     await inFirefox(() => {
         window.harpoTest = {
-            requests: [], questions: [], refuse: false,
+            requests: [], questions: [],
             popup: () => [...document.querySelectorAll("panel browser")].find((b) => b.currentURI?.spec.endsWith("/popup.html") && b.closest("panel").state !== "closed"),
         };
         Services.obs.addObserver((subject) => {
@@ -286,14 +285,12 @@ async function control(firefox, stop, copy) {
             if (spec.includes("/api/extension/")) { harpoTest.requests.push(spec.split("/").pop()); }
         }, "http-on-modify-request");
         const answered = new WeakSet();
-        // Whoever sits in front of it answers "Allow" when Firefox asks whether the extension may reach an address.
         setInterval(() => {
             const question = PopupNotifications.panel.state === "open" && PopupNotifications.panel.firstElementChild;
             if (question?.id.startsWith("addon-webext-permissions") && !answered.has(question.notification)) {
                 answered.add(question.notification);
                 harpoTest.questions.push(PopupNotifications.panel.textContent + question.textContent);
-                (harpoTest.refuse ? question.secondaryButton : question.button).click();
-                harpoTest.refuse = false;
+                question.secondaryButton.click();
             }
         }, 100);
     });

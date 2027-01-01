@@ -26,7 +26,7 @@ function appCode(key) {
 }
 
 onExit(() => docker("rm", "-f", "-v", NAME)); // no error if there is none
-const extensionCopy = copyExtension(["http://localhost/*", "https://localhost/*"]);
+const extensionCopy = copyExtension();
 const ID = extensionCopy.id;
 
 // ---- the websites ----
@@ -85,7 +85,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
             await settings.click("#address-form button");
         };
         const problems = [];
-        for (const [typed, expected] of [["http://harpo.example.com", "https://"], ["not an address", "not an address"], ["https://ann:secret@harpo.example.com", "Leave out"], [`localhost:${SITES}`, "does not answer"], [site("localhost"), "no Harpo"]]) {
+        for (const [typed, expected] of [["http://harpo.example.com", "https://"], ["not an address", "not an address"], ["https://ann:secret@harpo.example.com", "Leave out"], [`localhost:${SITES}`, "does not answer"], [site("localhost"), "has to be Harpo 0.13 or newer"]]) {
             await typeAddress(typed);
             const said = await problemOf(settings);
             problems.push(said?.includes(expected) ? "" : `${typed}: ${said}`);
@@ -109,7 +109,6 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
 
         await typeAddress(`localhost:${PORT}`);
         await problemOf(settings); // https is what is meant when nothing is said
-        const askedBefore = FIREFOX && (await browser.questions()).length;
         await typeAddress(HARPO);
         const first = await authWindow();
         await signIn(first, "alice");
@@ -157,13 +156,16 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         check("nothing has been put into the page yet", same(await values(), { user: "", pass: "" }) && await web.evaluate(() => events.length === 0 && !globalThis.harpoPage));
         check("and no password was asked for", !popup.requests.includes("password"));
         const link = await popup.$eval("#found a", (a) => a.href);
-        check("the name leads to the entry in Harpo", link.startsWith(`${HARPO}${vault}?q=`) && ["Shop", "<b>Odd</b> & \"name\""].includes(new URL(link).searchParams.get("q")), link);
+        const listed = await popup.$eval("#found a", (a) => a.textContent);
         await picture(popup, "entries");
         await click(popup, "Fill");
         await isClosed();
         check("Fill puts in the username and password, and closes the window", same(await values(), { user: "ann", pass: "correct horse" }), JSON.stringify(await values()));
         const events = await web.evaluate(() => events);
         check("the page hears of it as if somebody had typed, and nothing is sent", ["input:user", "change:user", "input:pass", "change:pass"].every((e) => events.includes(e)) && !events.some((e) => /submit|click/.test(e)), events.join());
+        await harpo.goto(link, { waitUntil: "networkidle2" });
+        const found = await until(() => harpo.evaluate(() => { const names = [...document.querySelectorAll("td .entry-name")].map((e) => e.textContent.trim()); return names.length > 0 && !names.includes("Elsewhere") && names; }), 5000);
+        check("the name leads to the entry in Harpo, and is not in the address", new RegExp(`^${HARPO}${vault}\\?entry=[0-9a-f-]{36}$`).test(link) && found?.includes(listed), `${link} ${found} ${listed}`);
 
         popup = await open(site("shop.test", "/search-first"));
         await click(popup, "Fill");
@@ -299,11 +301,19 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
             page: await fetch(`${pages}popup.html`).then(() => "readable", () => "refused"),
         }), ID, own);
         check("a website can neither talk to the extension nor load its pages", tried.message === "refused" && tried.page === "refused", JSON.stringify(tried));
-        if (FIREFOX) { // in Chrome the copy has it from the start
-            const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
-            const questions = await browser.questions();
-            check("it may reach Harpo and no other website, and the browser asked about that once", same(origins, ["http://localhost/*"]) && questions.length === askedBefore + 1 && questions.every((q) => q.includes("localhost domains")), JSON.stringify([origins, askedBefore, questions.length, questions[0]]));
-        }
+        const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
+        check("it has access to no address, Harpo's neither, and the browser was not asked about any", same(origins, []) && (!FIREFOX || (await browser.questions()).length === 0), JSON.stringify([origins, FIREFOX && await browser.questions()]));
+        // In the browser where somebody is signed in to Harpo: a bad update of the extension could try this.
+        const withCookie = await settings.evaluate(async (harpo, vault) => {
+            const tried = [];
+            for (const path of ["/api/extension", "/", "/account", "/api/offline/snapshot", `/api${vault}/export`]) {
+                for (const credentials of ["include", "omit"]) {
+                    await fetch(harpo + path, { credentials, headers: path === "/api/extension" ? {} : { "X-Harpo-Offline": "1" } }).then((r) => tried.push(`${credentials} ${path} ${r.status}`), () => { });
+                }
+            }
+            return tried;
+        }, HARPO, vault);
+        check("nor does it get anywhere with the cookie of Harpo's pages", same(withCookie, ["omit /api/extension 200"]), withCookie.join(" | "));
         const kept = await settings.evaluate(async () => ({ disk: await chrome.storage.local.get(), memory: Object.keys((await chrome.storage.session.get("session")).session) }));
         check("only the address is on the disk, and the sign-in in memory", same(kept.disk, { address: HARPO }) && kept.memory.includes("token"), JSON.stringify(kept));
 
@@ -311,7 +321,7 @@ const COUNT = `<script>window.events = []; for (const e of ["input", "change", "
         await harpo.goto(HARPO, { waitUntil: "networkidle2" });
         await press(harpo, 'form[action*="logout"] button');
         popup = await open(site("shop.test", "/form"));
-        check("signing out of Harpo ends it", (await text(popup)).includes("Your sign-in to Harpo has ended.") && !(await popup.$("#found button")) && await settings.evaluate(async () => !(await chrome.storage.session.get("session")).session), await text(popup));
+        check("signing out of Harpo ends it", (await text(popup)).includes("The extension is not connected to Harpo any more.") && !(await popup.$("#found button")) && await settings.evaluate(async () => !(await chrome.storage.session.get("session")).session), await text(popup));
         await picture(popup, "ended");
 
         // ---- connecting from the window, as somebody with one-time codes ----

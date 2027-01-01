@@ -1,5 +1,5 @@
 // The window that opens with a click on Harpo's icon. Texts from Harpo and from websites are only ever set as text.
-import { Problem, ask, getAddress, getSession, isOnOwnNetwork, permissionFor, wordsFor } from "./harpo.js";
+import { Problem, ask, getAddress, getSession, isOnOwnNetwork, wordsFor } from "./harpo.js";
 
 const $ = (id) => document.getElementById(id);
 // Characters that turn the direction of a text round can make one name look like another.
@@ -26,14 +26,13 @@ function showProblem(error) {
 
 async function showConnect(text) {
     const address = await getAddress();
-    const allowed = address && await chrome.permissions.contains(permissionFor(address));
     $("entries").hidden = true;
     $("who").textContent = "";
     $("connect").hidden = false;
-    $("connect-text").textContent = !address ? "Tell the extension where your Harpo is." : !allowed ? `The extension may not access ${address} any more.` : text;
-    $("connect-button").textContent = allowed ? "Connect" : "Open the settings";
+    $("connect-text").textContent = address ? text : "Tell the extension where your Harpo is.";
+    $("connect-button").textContent = address ? "Connect" : "Open the settings";
     $("connect-button").onclick = async () => {
-        if (!allowed) {
+        if (!address) {
             await chrome.runtime.openOptionsPage();
             window.close();
             return;
@@ -180,7 +179,7 @@ function row(entry, address, mayFill) {
     const item = make("li");
     const title = make("div", "", "title");
     const open = make("a", entry.name, "name");
-    open.href = `${address}/vault/${encodeURIComponent(entry.vaultId)}?q=${encodeURIComponent(entry.name)}`;
+    open.href = `${address}/vault/${encodeURIComponent(entry.vaultId)}?entry=${encodeURIComponent(entry.id)}`; // no name: browsers keep a history
     open.target = "_blank";
     open.rel = "noreferrer";
     open.title = "Open in Harpo";
@@ -234,9 +233,9 @@ function row(entry, address, mayFill) {
     if (entry.username) {
         actions.append(ofEntry("Copy username", "", () => copy(Promise.resolve({ text: entry.username, what: "Username" }))));
     }
-    actions.append(ofEntry("Copy password", "", () => copy(ask("password", { id: entry.id }).then(({ password }) => ({ text: password, what: "Password" })))));
+    actions.append(ofEntry("Copy password", "", () => copy(ask("password", { id: entry.id, copy: true }).then(({ password }) => ({ text: password, what: "Password" })))));
     if (entry.hasCode) {
-        actions.append(ofEntry("Copy code", "Copy the one-time code", () => copy(ask("code", { id: entry.id })
+        actions.append(ofEntry("Copy code", "Copy the one-time code", () => copy(ask("code", { id: entry.id, copy: true })
             .then(({ code, secondsLeft }) => ({ text: code, what: `One-time code (good for ${secondsLeft} more seconds)` })))));
     }
     if (entry.match === "similar" && mayFill) {
@@ -298,10 +297,6 @@ async function start() {
     }
     if (!session) {
         await showConnect("Connect the extension to Harpo. If you are signed in there already, that takes one click.");
-        return;
-    }
-    if (!await chrome.permissions.contains(permissionFor(session.address))) {
-        await showConnect("");
         return;
     }
     $("connect").hidden = true;

@@ -1,4 +1,4 @@
-import { Problem, disconnect, getAddress, getSession, parseAddress, permissionFor, setAddress, wordsFor } from "./harpo.js";
+import { Problem, disconnect, getAddress, getSession, notConfirmed, parseAddress, setAddress, wordsFor } from "./harpo.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -32,10 +32,6 @@ async function during(work) {
 }
 
 async function connect(address) {
-    // First, as browsers allow this question only right after a click. It is not asked twice.
-    if (!await chrome.permissions.request(permissionFor(address))) {
-        throw new Problem("The extension cannot work without access to your Harpo.");
-    }
     await setAddress(address);
     say("Continue in the window that opens.");
     const { problem } = await chrome.runtime.sendMessage({ type: "connect" });
@@ -46,16 +42,10 @@ async function connect(address) {
     say("");
 }
 
-async function disconnectAndSay() {
+async function disconnectAndSay(address) {
     say("Disconnecting…");
     const told = await disconnect();
-    say(told ? "" : `The extension has forgotten its sign-in, but ${known} did not confirm that. There the connection may go on until you `
-        + "sign out of Harpo or end it under “Your account”.", !told);
-}
-
-async function forget(address) {
-    await setAddress(null);
-    await chrome.permissions.remove(permissionFor(address)).catch(() => { }); // not one that the browser's administrator gave
+    say(told ? "" : notConfirmed(address), !told);
 }
 
 $("address-form").addEventListener("submit", (event) => {
@@ -65,21 +55,21 @@ $("address-form").addEventListener("submit", (event) => {
         try {
             await connect(address);
         } catch (error) {
-            await forget(address); // to correct it
+            await setAddress(null); // to correct it
             throw error;
         }
     });
 });
 $("connect").addEventListener("click", () => during(async () => connect(known)));
-$("disconnect").addEventListener("click", () => during(disconnectAndSay));
+$("disconnect").addEventListener("click", () => during(() => disconnectAndSay(known)));
 $("other").addEventListener("click", () => during(async () => {
     const address = known;
-    await disconnectAndSay();
+    await setAddress(null); // first: see background.js, which may be connecting to it
     $("address").value = address;
-    await forget(address);
+    await disconnectAndSay(address);
 }));
 
-let known = await getAddress(); // at hand when a button is pressed, for the browser's question
+let known = await getAddress();
 chrome.storage.onChanged.addListener(async () => {
     known = await getAddress();
     await show();

@@ -557,9 +557,11 @@
 
     /// <summary>Pre-fills the search box — lets other pages (the health report) link straight to an entry.</summary>
     [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
+    /// <summary>The same by the id of an entry, for links from elsewhere: a name would stay in the browser's history.</summary>
+    [SupplyParameterFromQuery(Name = "entry")] public Guid? EntryQuery { get; set; }
     /// <summary>Which page of the list to show (?page=N); absent means the first.</summary>
     [SupplyParameterFromQuery(Name = "page")] public int? PageQuery { get; set; }
-    private string? _appliedQuery;
+    private (string?, Guid?) _appliedQuery;
 
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
 
@@ -706,11 +708,11 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        var queryChanged = Query != _appliedQuery;
+        var queryChanged = (Query, EntryQuery) != _appliedQuery;
         if (queryChanged)
         {
-            _appliedQuery = Query;
-            _search = Query ?? "";
+            _appliedQuery = (Query, EntryQuery);
+            _search = Query ?? await NameOfEntryAsync() ?? "";
         }
         var groupChanged = SelectedGroupId != _pagedGroup;
         _pagedGroup = SelectedGroupId;
@@ -729,6 +731,22 @@
         if (RendererInfo.IsInteractive && (queryChanged || SelectedGroupId != _searchedExcluding))
         {
             ScheduleOtherVaultSearch(delayMs: 0);
+        }
+    }
+
+    private async Task<string?> NameOfEntryAsync()
+    {
+        if (_user is null || GroupId is not { } group || EntryQuery is not { } entry)
+        {
+            return null;
+        }
+        try
+        {
+            return await Passwords.GetEntryNameAsync(_user, group, entry);
+        }
+        catch (Exception ex) when (ex is VaultAccessDeniedException or VaultNotFoundException)
+        {
+            return null; // loading the vault says so
         }
     }
 

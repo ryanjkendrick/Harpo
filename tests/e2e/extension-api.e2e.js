@@ -185,7 +185,7 @@ function check(name, ok, detail = "") {
         // ---- the token opens nothing else, and a cookie nothing here ----
         const open = [];
         for (const path of ["/", "/account", "/account/codes", "/groups", "/health", "/admin", "/connect-extension", new URL(vault || "/", BASE).pathname,
-            "/api/offline/snapshot", "/api/icons/00000000-0000-0000-0000-000000000000", "/api/export", "/api/export/all", "/_blazor/negotiate"]) {
+            "/api/offline/snapshot", "/api/icons/00000000-0000-0000-0000-000000000000", `/api/vault/${(vault || "").split("/").pop()}/export`, "/api/admin/export", "/_blazor/negotiate"]) {
             for (const method of ["GET", "POST"]) {
                 const r = await fetch(BASE + path, { method, redirect: "manual", headers: { ...bearer(token), "X-Harpo-Offline": "1" } });
                 const body = r.status < 300 ? await r.text() : "";

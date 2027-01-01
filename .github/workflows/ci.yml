@@ -11,8 +11,10 @@
 #                 failure the containers' logs are attached to the run.
 #   Extension package — the browser extension as a zip file, attached to the run.
 #                 The same file is for the Chrome Web Store and Firefox Add-ons.
-#                 To compare it with one of your own, take a run for develop: a
-#                 pull request's is packed from a merge that GitHub makes for it.
+#                 Its name has the commit, and "pr" and the number for a pull
+#                 request: those are not for the stores. To compare it with one
+#                 of your own, take a run for develop: a pull request's is packed
+#                 from a merge that GitHub makes for it.
 #
 # Nothing here publishes anything or needs a secret, so it is safe for pull
 # requests from forks (the `pull_request` event gives them a read-only token).
@@ -133,7 +135,7 @@ jobs:
 
       # The extension itself: which fields it fills in, then with a server in place of Harpo.
       # Firefox is the one that GitHub's runners have.
-      - name: The browser extension's forms and window (91 and 54 checks in Chrome, 91 and 55 in Firefox)
+      - name: The browser extension's forms and window (91 and 61 checks, in Chrome and Firefox)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: |
@@ -147,7 +149,7 @@ jobs:
           exit $failed
 
       # And with a real Harpo. Starts and removes a site of its own.
-      - name: The browser extension with Harpo (44 checks in Chrome, 45 in Firefox)
+      - name: The browser extension with Harpo (46 checks, in Chrome and Firefox)
         if: ${{ !cancelled() && steps.offline.conclusion != 'skipped' }}
         working-directory: tests/e2e
         run: |
@@ -232,12 +234,15 @@ jobs:
       # Only what is in the repository, as it is there: nothing is built or added. The files get the time of
       # the commit, in UTC, so that packing it again gives the same.
       - name: Pack the extension
+        env:
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
           version=$(jq -er .version extension/manifest.json)
-          TZ=UTC git -C extension archive --format=zip --output="../harpo-extension-$version.zip" HEAD
-          unzip -l "harpo-extension-$version.zip"
-          unzip -p "harpo-extension-$version.zip" manifest.json | cmp - extension/manifest.json
-          sha256sum "harpo-extension-$version.zip"
+          file="harpo-extension-$version${PULL_REQUEST:+-pr$PULL_REQUEST}-$(git rev-parse --short=10 HEAD).zip"
+          TZ=UTC git -C extension archive --format=zip --output="../$file" HEAD
+          unzip -l "$file"
+          unzip -p "$file" manifest.json | cmp - extension/manifest.json
+          sha256sum "$file"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

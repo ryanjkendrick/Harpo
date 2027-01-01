@@ -20,7 +20,7 @@ const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", std
 const certificate = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-shots-"));
 onExit(() => fs.rmSync(certificate, { recursive: true, force: true }));
 onExit(() => docker("rm", "-f", "-v", NAME));
-const copy = copyExtension([`${HARPO}/*`]);
+const copy = copyExtension();
 
 (async () => {
     const [key, cert] = ["key", "crt"].map((end) => path.join(certificate, `shots.${end}`));

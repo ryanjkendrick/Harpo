@@ -1,5 +1,4 @@
-// A copy of extension/ for a test: with an id that is known before the browser starts, and allowed to reach
-// the given addresses, as nobody can answer Chrome's question whether it may.
+// A copy of extension/ for a test, with an id that is known before the browser starts.
 const { createHash, generateKeyPairSync } = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -31,14 +30,14 @@ for (const [signal, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) 
     process.on(signal, () => process.exit(128 + number));
 }
 
-function copyExtension(addresses) {
+function copyExtension() {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-extension-"));
     const remove = () => fs.rmSync(folder, { recursive: true, force: true });
     onExit(remove);
     fs.cpSync(path.join(__dirname, "..", "..", "extension"), folder, { recursive: true });
     const file = path.join(folder, "manifest.json");
     if (FIREFOX) {
-        // As it is: there, the browser's question can be answered. The address for the answer is made from the id.
+        // As it is. The address for the answer is made from the id.
         const { id } = JSON.parse(fs.readFileSync(file, "utf8")).browser_specific_settings.gecko;
         const copy = { folder, id: createHash("sha1").update(id).digest("hex"), addOn: id, remove };
         copy.redirect = `https://${copy.id}.extensions.allizom.org`;
@@ -47,7 +46,7 @@ function copyExtension(addresses) {
     // Chrome makes the id from the key.
     const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" });
     const id = [...createHash("sha256").update(key).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
-    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), key: key.toString("base64"), host_permissions: addresses }));
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), key: key.toString("base64") }));
     return { folder, id, redirect: `https://${id}.chromiumapp.org`, pages: `chrome-extension://${id}/`, remove };
 }
 

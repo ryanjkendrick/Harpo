@@ -2,6 +2,9 @@
 //
 // The address is kept on the disk. The sign-in (a token) is kept in the browser's memory only: it is gone
 // when the browser closes, and no page can read it.
+//
+// The extension has no permission for that address, and must not get one: its requests could then carry the cookie of
+// Harpo's own pages, which opens everything that the person can do there. Harpo lets extensions read its answers instead.
 
 const VERSION = 1; // of what Harpo offers under /api/extension
 
@@ -29,12 +32,6 @@ export function parseAddress(typed) {
         throw new Problem("Leave out the username and password: Harpo asks for them itself.");
     }
     return url.origin;
-}
-
-/** For the browser's question whether the extension may talk to this address. Not every browser takes a port here. */
-export function permissionFor(address) {
-    const url = new URL(address);
-    return { origins: [`${url.protocol}//${url.hostname}/*`] };
 }
 
 /**
@@ -78,7 +75,8 @@ async function send(address, path, init) {
             ...init, credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15000),
         });
     } catch {
-        throw new Problem(`Harpo does not answer at ${address}. Open that address in a tab to see whether it works there.`);
+        // Also if something answers that does not let the extension read it: another website, or a Harpo before 0.13.
+        throw new Problem(`Harpo does not answer at ${address}. Open that address in a tab to see whether it works there. It has to be Harpo 0.13 or newer.`);
     }
     const body = await response.json().catch(() => null);
     return { status: response.status, body };
@@ -127,10 +125,14 @@ export async function ask(what, body = {}) {
         if ((await getSession())?.token === session.token) {
             await setSession(null);
         }
-        throw new Problem("Your sign-in to Harpo has ended.", { connect: true });
+        throw new Problem("The extension is not connected to Harpo any more.", { connect: true });
     }
     throw new Problem(answer.body?.error ?? `Harpo answered with an error (${answer.status}).`, { match: answer.body?.match });
 }
+
+/** If disconnect() says false. */
+export const notConfirmed = (address) => `The extension has forgotten its sign-in, but ${address} did not confirm that. There the connection may go on until you `
+    + "sign out of Harpo or end it under “Your account”.";
 
 /** Ends the connection here at once, and at Harpo. False if Harpo has not confirmed it: there it goes on until it ends by itself. */
 export async function disconnect() {
