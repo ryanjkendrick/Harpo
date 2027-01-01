@@ -63,10 +63,10 @@ public sealed record Website
     /// <summary>For an entry saved for this website: whether it is for the page.</summary>
     public WebsiteMatch Match(Website page)
     {
-        var (saved, open) = (WithoutWww, page.WithoutWww);
-        var same = saved == open;
-        // One way only. A name without a dot is a whole top-level domain, or a device on the network.
-        if (!same && !(_isName && page._isName && saved.Contains('.') && open.EndsWith("." + saved, StringComparison.Ordinal)))
+        var same = WithoutWww == page.WithoutWww;
+        // One way only. A name without a dot is a whole top-level domain, or a device on the network. With www. it
+        // stands for itself: www.gov.uk is not for everything below gov.uk, which belongs to many.
+        if (!same && !(_isName && page._isName && _host.Contains('.') && page._host.EndsWith("." + _host, StringComparison.Ordinal)))
         {
             return WebsiteMatch.None;
         }

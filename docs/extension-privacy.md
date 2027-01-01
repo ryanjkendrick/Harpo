@@ -24,7 +24,7 @@ If you have allowed the extension in private windows, it does the same there.
 | The name of the website, such as `https://shop.example.com`, and never the rest of the address | When you open the extension's window, search or fill something in | To find the entries that were saved for it, and to check that a password goes to the right website |
 | What you type into the search | As you type it | To find entries |
 | Which entry you want to fill in or copy | When you click the button | To get its password or one-time code |
-| The name of an entry | When you click that name | To show it on Harpo's pages. It is part of the address that opens, which a server in front of Harpo may write down |
+| The ids of an entry and its vault | When you click its name | To show it on Harpo's pages. They are part of the address that opens, which your browser keeps in its history and a server in front of Harpo may write down. The name of the entry isn't |
 | Its sign-in, a random key that your Harpo gave it | Each time the window asks Harpo for something, and when you disconnect it | So that Harpo knows whose passwords to look in |
 
 As with any website, your browser also tells Harpo your network address and which browser it is. All of

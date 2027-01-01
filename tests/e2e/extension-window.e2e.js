@@ -12,7 +12,7 @@ function check(name, ok, detail = "") {
     console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? "  [" + detail + "]" : ""}`);
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const copy = copyExtension(["http://localhost/*"]);
+const copy = copyExtension();
 
 const FORM = `<form onsubmit="return false"><input name="user"><input type="password" name="pass"></form>`;
 const PAGES = {
@@ -41,6 +41,13 @@ const usual = {
     "/api/extension/disconnect": () => ({}),
 };
 const harpo = http.createServer(async (request, response) => {
+    if (request.headers.origin) { // as Harpo does, and no more than that: without cookies
+        response.setHeader("Access-Control-Allow-Origin", request.headers.origin);
+    }
+    if (request.method === "OPTIONS") {
+        response.writeHead(204, { "Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "Authorization, Content-Type" }).end();
+        return;
+    }
     const url = new URL(request.url, "http://localhost");
     let text = "";
     for await (const chunk of request) { text += chunk; }
@@ -79,7 +86,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         // ---- what it may do, and which addresses it takes for what ----
         const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "manifest.json"), "utf8"));
         check("it asks for no more than the design says", same(manifest.permissions, ["activeTab", "identity", "scripting", "storage"]) && !manifest.host_permissions && !manifest.content_scripts && !manifest.externally_connectable && !manifest.web_accessible_resources
-            && same(manifest.optional_host_permissions, ["https://*/*", "http://localhost/*", "http://*.localhost/*", "http://127.0.0.1/*"]) && same(Object.keys(manifest.content_security_policy), ["extension_pages"])
+            && !manifest.optional_host_permissions && !manifest.optional_permissions && same(Object.keys(manifest.content_security_policy), ["extension_pages"])
             && manifest.content_security_policy.extension_pages === "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https: http://localhost:* http://*.localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", JSON.stringify(manifest));
         const wrong = await settings.evaluate(async (origins, typed) => {
             const { isOnOwnNetwork, parseAddress } = await import("./harpo.js");
@@ -112,6 +119,8 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         };
         for (const [name, given, said, during] of [
             ["a Harpo that sends the extension elsewhere", { "/api/extension": thief }, "does not answer"],
+            ["something else than a Harpo", { "/api/extension": () => ({ status: 404, answer: {} }) }, "There is no Harpo at"],
+            ["an older Harpo, which does not know of extensions", { "/api/extension": (_, response) => { response.removeHeader("Access-Control-Allow-Origin"); return { status: 404, answer: {} }; } }, "has to be Harpo 0.13 or newer"],
             ["one where the extension is switched off", { "/api/extension": () => ({ harpo: true, enabled: false, version: 1 }) }, "switched off"],
             ["one that is newer than the extension", { "/api/extension": () => ({ harpo: true, enabled: true, version: 2 }) }, "newer version of the extension"],
             ["one that is older", { "/api/extension": () => ({ harpo: true, enabled: true, version: 0 }) }, "too old for the extension"],
@@ -133,16 +142,6 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             check(`not connected: ${name}`, problem?.includes(said) && !token && !address && asked("/connect").length === (given["/api/extension/connect"] ? 1 : 0), `${problem} ${address} ${token}`);
         }
         check("and nothing was asked for elsewhere", stolen.length === 0);
-        if (FIREFOX) { // nobody can answer Chrome's question
-            answers = {};
-            seen.length = 0;
-            await browser.refuseNext();
-            await tryAddress();
-            const problem = await problemOf(settings);
-            const { address, token } = await kept();
-            const { origins } = await settings.evaluate(() => chrome.permissions.getAll());
-            check("nor without the access that somebody refuses", problem === "The extension cannot work without access to your Harpo." && !address && !token && same(origins, []) && seen.length === 0, JSON.stringify([problem, address, token, origins, seen.length]));
-        }
 
         // ---- connecting ----
         answers = {};
@@ -168,6 +167,12 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
             return result;
         });
         check("what runs inside a page cannot make it connect", answered === "nothing" && asked("/connect").length === before && (await kept()).token === "token-2", answered);
+        const readInPage = await popup.evaluate(async () => {
+            const target = { tabId: (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id };
+            const read = async () => JSON.stringify(await Promise.all(["local", "session"].map(async (area) => { try { return Object.keys(await chrome.storage[area].get()); } catch { return "refused"; } })));
+            return JSON.parse((await chrome.scripting.executeScript({ target, func: read }))[0].result);
+        });
+        check("nor read the sign-in there, or in Chrome the address", same(readInPage, [FIREFOX ? ["address"] : "refused", "refused"]), JSON.stringify(readInPage));
         const labels = await popup.$$eval("#found button", (all) => all.map((b) => b.getAttribute("aria-label")));
         check("each button says which entry it is for", same(labels, ["Fill: Shop", "Fill code: Shop", "Copy username: Shop", "Copy password: Shop", "Copy code: Shop"]), labels.join());
 
@@ -294,6 +299,7 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
         for (const label of ["Copy password", "Copy code"]) {
             late.push(await copied(popup, () => click(popup, label)), await until(() => popup.$eval("#message:not(:empty)", (e) => e.textContent)));
         }
+        check("for copying it says so, and names no website", ["/password", "/code"].every((what) => { const { body } = asked(what).at(-1); return body.copy === true && !("website" in body); }), JSON.stringify([...asked("/password"), ...asked("/code")].map((s) => s.body)));
         const both = await copied(popup, async () => {
             seen.length = 0;
             await click(popup, "Copy password");
@@ -398,17 +404,14 @@ const asked = (path) => seen.filter((s) => s.path === `/api/extension${path}`);
 
         // ---- another Harpo ----
         await settings.bringToFront();
-        await settings.evaluate(() => { const real = chrome.permissions.remove; chrome.permissions.remove = async (what) => { window.gaveUp = what; return real.call(chrome.permissions, what); }; });
         seen.length = 0;
         await settings.click("#other");
         await settings.waitForSelector("#address-form:not([hidden])");
         const gone = await kept();
-        check("Use another Harpo ends the connection, forgets the address and gives up the access to it", !gone.address && !gone.token && asked("/disconnect").length === 1
-            && same(await settings.evaluate(() => window.gaveUp), { origins: ["http://localhost/*"] }) && await settings.$eval("#address", (e) => e.value) === HARPO, JSON.stringify(gone));
-        await settings.evaluate((address) => Promise.all([chrome.storage.local.set({ address }), chrome.storage.session.set({ session: { address, token: "t", username: "ann", site: "hq" } })]), `http://127.0.0.1:${harpo.address().port}`);
+        check("Use another Harpo ends the connection and forgets the address", !gone.address && !gone.token && asked("/disconnect").length === 1 && await settings.$eval("#address", (e) => e.value) === HARPO, JSON.stringify(gone));
         popup = await open(site("shop.test"));
-        const withdrawn = await popup.evaluate(() => document.body.innerText);
-        check("without that access it says so", withdrawn.includes("may not access http://127.0.0.1") && withdrawn.includes("Open the settings"), withdrawn);
+        const nowhere = await popup.evaluate(() => document.body.innerText);
+        check("without an address the window leads to the settings", nowhere.includes("Tell the extension where your Harpo is.") && nowhere.includes("Open the settings"), nowhere);
     } catch (error) {
         check("suite ran to completion", false, error.stack);
     } finally {

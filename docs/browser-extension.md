@@ -23,7 +23,8 @@ extension can and can't do. How to use it is in the [user manual](user-manual.md
   people visit, and puts nothing into them by itself.
 - **It checks the address.** A password is offered only on the website that it was saved for, so a fake
   page at another address is offered nothing.
-- **It belongs to the sign-in in Harpo**, and ends with it. There is no other password to remember.
+- **It belongs to the sign-in in Harpo**, and ends with it, or after a week. There is no other password
+  to remember.
 - **It can look things up, but not change, export or administer anything.**
 - **The passwords and one-time codes that it fills in or copies are in the audit log**, unless you have
   switched that off (`Harpo__Audit__Enabled`).
@@ -45,6 +46,10 @@ If the proxy asks people to sign in before they reach Harpo (HTTP basic authenti
 as Authelia or Cloudflare Access), let the addresses that begin with `/api/extension` through without
 that. The extension can't sign in at the proxy. Harpo checks itself who asks for an entry, a password or
 a code. Without a sign-in it says only that it is a Harpo, and whether the extension is switched on.
+
+The proxy also has to pass on `OPTIONS` requests to these addresses, with which browsers ask first
+whether an extension may read the answers, and the headers in Harpo's answer that begin with
+`Access-Control-`. Proxies do so unless somebody has set them up differently.
 
 ## Getting it
 
@@ -82,13 +87,17 @@ yourself, and take ids out again that you no longer need. That also disconnects 
 | `scripting` | Finding the sign-in form on that page and filling it in |
 | `storage` | Remembering Harpo's address, and the sign-in while the browser is open |
 | `identity` | The window for connecting to Harpo |
-| Access to one website: your Harpo | Asked for when somebody connects it, for that name only |
 
-It doesn't ask for access to all websites, as many password managers do. Its `manifest.json` does name
-all `https` addresses as optional, and a browser may show that in its settings: nobody can know
-beforehand where your Harpo is. The extension asks for that one address only. The price is that there are
-no icons in sign-in forms, no filling without a click and no offer to save a password that somebody has
-just typed.
+It doesn't ask for access to all websites, as many password managers do. The price is that there are no
+icons in sign-in forms, no filling without a click and no offer to save a password that somebody has just
+typed.
+
+**It has no access to your Harpo's pages either.** It can use only the few addresses that Harpo offers to
+extensions, with the key that it got when it was connected, and the browser never sends Harpo's cookie
+along. So even a bad update of the extension couldn't do everything that somebody's sign-in to Harpo
+allows. It could do what the extension can do: read a page on which somebody clicks the icon, which can
+be one of Harpo's, and ask for the passwords of that person, up to [20 a
+minute](#what-it-can-do-in-harpo). For more permissions, the browsers would ask people first.
 
 **On a page** it fills in the sign-in form, and never sends it. It leaves frames of other websites alone.
 It skips fields that are hidden in the usual ways, but a website can still hide one so that it isn't
@@ -146,6 +155,7 @@ The address of the entry decides. If it doesn't say `http://` or `https://`, Har
 | `https://example.com` | `https://www.example.com` | It is offered |
 | `https://example.com` | `https://login.example.com` | It is offered, and **asks first**: both have to belong to the same website. On some domains, such as `github.io`, each name below belongs to somebody else |
 | `https://login.example.com` | `https://example.com` | Nothing |
+| `https://www.example.com` | `https://login.example.com` | Nothing. To have it offered there, save `https://example.com` |
 | `http://example.com` | `https://example.com` | It is offered: the page is safer than what was saved |
 | `http://example.com` | `http://example.com` | It is offered, and **asks first**: the page isn't encrypted |
 | `https://example.com` | `http://example.com` | It is listed only to copy, and says why |
@@ -161,7 +171,8 @@ copied.
 
 ## How long it stays connected
 
-As long as the sign-in to Harpo, and no longer than the browser is open. It ends when somebody
+As long as the sign-in to Harpo, no longer than the browser is open, and **7 days at most**, however much
+it is used. So a stolen key is of no use after that. It also ends when somebody
 
 - signs out of Harpo in that browser, or signs in to it again. Harpo's pages can ask for that after some
   hours in which only the extension was used. Signing out in one of Firefox's container tabs or in a
@@ -229,8 +240,8 @@ Have you found a way around what this guide promises? Please [report it privatel
 
 | It says | What to do |
 | --- | --- |
-| **Harpo does not answer at …** | Open that address in a tab. If it works there, look at the certificate, and at whether [the proxy](#what-you-need) wants people to sign in or sends them to another address: type the address that they end up at |
-| **There is no Harpo at …, or it is older than 0.13** | Check the address, with the port if there is one. Otherwise update Harpo, or see whether the proxy answers in its place |
+| **Harpo does not answer at …** | Open that address in a tab. If Harpo works there, see whether it is 0.13 or newer, and look at the certificate and [the proxy](#what-you-need). It may want people to sign in, hold back `OPTIONS` requests, or send people to another address: type the address that they end up at |
+| **There is no Harpo at …, or it is older than 0.13** | Something else answers there. Check the address, with the port if there is one |
 | **The browser extension is switched off at this Harpo**, or **on this site** | `Harpo__Extension__Enabled` is `false` |
 | **The request did not come from an extension that this site knows** | The extension isn't one of Harpo's own. See [Getting it](#getting-it) |
 | **Harpo has to be opened with https for this** | Harpo can't tell that people come with HTTPS. See [What you need](#what-you-need) |

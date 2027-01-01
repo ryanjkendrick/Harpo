@@ -9,6 +9,10 @@ namespace Harpo.Extension;
 /// What the browser extension may ask. The token in the Authorization header is all that counts:
 /// a cookie opens nothing here, so no website can ask in somebody's name, and the token opens
 /// nothing anywhere else. Everything is a POST, so that nothing people look for is in an address, or a log of them.
+///
+/// The extension has no permission for Harpo's address in the browser. With one, its requests could carry Harpo's
+/// cookie, and a bad update of it could do all that the person can. So Harpo says itself that extensions may read
+/// what these addresses answer, and never that they may send cookies.
 /// </summary>
 public static class ExtensionEndpoints
 {
@@ -23,9 +27,10 @@ public static class ExtensionEndpoints
     public sealed record WebsiteRequest(string? Website);
     public sealed record SearchRequest(string? Term, string? Website);
 
-    /// <param name="Website">Where it is filled in. Without one it is copied.</param>
+    /// <param name="Website">Where it is filled in.</param>
     /// <param name="Similar">The person was asked about a similar address, and agreed.</param>
-    public sealed record SecretRequest(Guid Id, string? Website, bool Similar);
+    /// <param name="Copy">It is copied instead. Said outright, so that a website that is left out by mistake is not taken for this.</param>
+    public sealed record SecretRequest(Guid Id, string? Website, bool Similar, bool Copy);
 
     /// <param name="VaultId">For the way to it on Harpo's pages.</param>
     /// <param name="Match">same, similar, notEncrypted, otherPort or none; null if no website was named.</param>
@@ -42,9 +47,19 @@ public static class ExtensionEndpoints
         request.IsHttps || (!FromProxies.Any(request.Headers.ContainsKey)
             && (request.Host.Host is "localhost" or "127.0.0.1" or "[::1]" || request.Host.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)));
 
+    /// <summary>
+    /// Any extension, and no website. Firefox makes up an address for each browser, so there is nothing to tell them apart by,
+    /// and one that is not allowed here has no token. It gets an answer so that it can say why.
+    /// </summary>
+    internal static bool IsExtension(string origin) =>
+        origin.StartsWith("chrome-extension://", StringComparison.Ordinal) || origin.StartsWith("moz-extension://", StringComparison.Ordinal);
+
+    public static void AddExtensionAccess(this IServiceCollection services) => services.AddCors(options => options.AddPolicy(Path, policy => policy
+        .SetIsOriginAllowed(IsExtension).WithMethods("GET", "POST").WithHeaders("Authorization", "Content-Type").SetPreflightMaxAge(TimeSpan.FromHours(1))));
+
     public static void MapExtensionEndpoints(this IEndpointRouteBuilder app)
     {
-        var api = app.MapGroup(Path).AllowAnonymous().WithMetadata(new RequestSizeLimitAttribute(16 * 1024));
+        var api = app.MapGroup(Path).AllowAnonymous().RequireCors(Path).WithMetadata(new RequestSizeLimitAttribute(16 * 1024));
 
         // Says that this is a Harpo, and one it can talk to, before anybody signs in.
         api.MapGet("", (IOptions<ExtensionOptions> options, HttpContext http) =>
@@ -121,7 +136,7 @@ public static class ExtensionEndpoints
         ForUserAsync(http, extension, ct, async (user, _) => await ReadAsync<T>(http, ct) is { } request ? await answer(user, request) : NotUnderstood());
 
     private static ExtensionUse? UseOf(SecretRequest request) =>
-        request.Website is null ? new ExtensionUse()
+        request.Copy ? (request.Website is null ? new ExtensionUse() : null)
         : Website.OfPage(request.Website) is { } page ? new ExtensionUse(page, request.Similar)
         : null;
 

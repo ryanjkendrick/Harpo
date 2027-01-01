@@ -554,13 +554,13 @@ to use it. In short:
 
 - **It isn't in the browsers' stores yet.** Until then it can be [tried from the source
   code](docs/browser-extension.md#getting-it).
-- **It does nothing until it is clicked**, and then sees only the page that the person is on. It
-  doesn't ask for access to all websites.
+- **It does nothing until it is clicked**, and then sees only the page that the person is on. It has
+  no access to any other website, and none to Harpo's own pages.
 - **It checks the address**, and so does Harpo. A fake page at another address is offered nothing.
   At a similar address, and on a page without encryption, it asks first.
-- **Its access ends with the session** in Harpo, whatever ends that. It can't change or export
-  anything, and gets at most 20 passwords and codes a minute. Site admins get no more with it than
-  as members of their groups.
+- **Its access ends with the session** in Harpo, whatever ends that, and after 7 days at most. It
+  can't change or export anything, and gets at most 20 passwords and codes a minute. Site admins get
+  no more with it than as members of their groups.
 - **The passwords and codes it fills in or copies are in the audit log**, with the website where
   they were filled in (not for personal vaults).
 - **It needs HTTPS**, and a proxy in front of Harpo has to say so
@@ -1439,9 +1439,10 @@ Found a way around any of this? Please [report it privately](SECURITY.md), not a
   not a zero-knowledge/client-side-crypto product.
 - **The browser extension gets less than a session.** Its token is kept in the browser's memory and in Harpo only
   as a hash. It opens four requests and nothing else, for what the person can see as a member. A cookie opens
-  nothing there, so no website can ask in somebody's name. Harpo checks itself that the entry was saved
-  for the website where it is to be filled in. What the extension can't prevent is in its
-  [guide](docs/browser-extension.md#what-it-doesnt-protect-against).
+  nothing there, so no website can ask in somebody's name. The token ends with the session, and after 7 days at
+  most. The extension has no permission for Harpo's address in the browser, so it can't use the session's cookie
+  either. Harpo checks itself that the entry was saved for the website where it is to be filled in. What the
+  extension can't prevent is in its [guide](docs/browser-extension.md#what-it-doesnt-protect-against).
 - All access control is enforced in the service layer, not the UI.
 - **Deleting is not erasing; purging is.** A deleted entry keeps its history
   and can be restored. A purge erases it on every site and rewrites each

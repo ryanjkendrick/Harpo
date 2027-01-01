@@ -66,9 +66,8 @@ needs a stack you can spare. The others start and remove sites of their own.
   and from its window, also with a one-time code; what the window lists; filling in, one
   page or two, similar addresses, one-time codes, copying. And where it must fill in
   nothing: other websites, their frames, fields that nobody can see, and a page that moves
-  away while Harpo is asked. In Chrome the extension is a copy with a known id that may already
-  reach Harpo, as nobody can answer Chrome's question about that in a test: **try that question
-  by hand**. In Firefox the test answers it. Starts and removes a site of its own on port 8097,
+  away while Harpo is asked. Also that the extension has access to no address, and gets nowhere with
+  the cookie of Harpo's pages. In Chrome it is a copy with a known id. Starts and removes a site of its own on port 8097,
   or `EXTENSION_PORT`, from the image in `HARPO_IMAGE` (default `harpo:latest`). Under a minute.
   Connecting through single sign-on is in `single-sign-on.e2e.js`, in Chrome only. No test writes
   to your clipboard: Firefox has one of its own when it runs without a screen, and in Chrome the

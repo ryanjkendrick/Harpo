@@ -378,8 +378,8 @@ public sealed class SessionService
     /// <summary>Somebody's extension is no longer connected to the session they are using, which goes on.</summary>
     internal async Task DisconnectExtensionAsync(HarpoDbContext db, UserContext user, CancellationToken ct = default)
     {
+        ExtensionDisconnected?.Invoke(user.SessionId); // first: see ExtensionService.ConnectAsync
         await db.ExtensionConnections.Where(c => c.SessionId == user.SessionId).ExecuteDeleteAsync(ct);
-        ExtensionDisconnected?.Invoke(user.SessionId);
     }
 
     /// <summary>For <see cref="Extension.ExtensionService"/>, which may have given out a code for the session just before.</summary>
@@ -739,8 +739,9 @@ public sealed class SessionService
                 purged += deleted;
             }
         }
-        // They count for nothing without their session, so this only tidies up.
-        await db.ExtensionConnections.Where(c => !db.UserSessions.Any(s => s.Id == c.SessionId)).ExecuteDeleteAsync(ct);
+        // They count for nothing without their session, or when they are too old, so this only tidies up.
+        var oldest = now - Extension.ExtensionService.MaxAge;
+        await db.ExtensionConnections.Where(c => c.ConnectedAtUtc <= oldest || !db.UserSessions.Any(s => s.Id == c.SessionId)).ExecuteDeleteAsync(ct);
         return purged;
     }
 }

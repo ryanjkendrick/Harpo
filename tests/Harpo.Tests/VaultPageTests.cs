@@ -101,6 +101,20 @@ public class VaultPageTests : IDisposable
     }
 
     [Fact]
+    public async Task A_link_with_the_id_of_an_entry_finds_its_name_only_in_its_vault_and_for_its_members()
+    {
+        var (alice, bob) = (await _site.SignInAsync("alice"), await _site.SignInAsync("bob"));
+        var (group, other) = (await GroupWithEntriesAsync(alice, 2), await _site.Groups.CreateGroupAsync(alice, "Other", ""));
+        var entry = (await _site.Vault.GetEntriesAsync(alice, group.Id))[0].Entry;
+
+        Assert.Equal(entry.Name, await _site.Vault.GetEntryNameAsync(alice, group.Id, entry.Id));
+        Assert.Null(await _site.Vault.GetEntryNameAsync(alice, other.Id, entry.Id));
+        await Assert.ThrowsAsync<VaultAccessDeniedException>(() => _site.Vault.GetEntryNameAsync(bob, group.Id, entry.Id));
+        await _site.Vault.DeleteEntryAsync(alice, entry.Id);
+        Assert.Null(await _site.Vault.GetEntryNameAsync(alice, group.Id, entry.Id));
+    }
+
+    [Fact]
     public async Task The_same_rights_as_loading_the_whole_vault()
     {
         var alice = await _site.SignInAsync("alice");

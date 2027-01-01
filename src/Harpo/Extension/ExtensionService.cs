@@ -33,10 +33,16 @@ public sealed class ExtensionService
 {
     internal static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(1);
 
+    /// <summary>However much it is used. The session goes on with use, and so would a token that somebody has stolen.</summary>
+    internal static readonly TimeSpan MaxAge = TimeSpan.FromDays(7);
+
     /// <summary>How many passwords and codes one person gets in a minute.</summary>
     internal const int PerMinute = 20;
 
-    private sealed record Grant(string SessionId, string CodeHash, string Address, string Challenge, DateTimeOffset Expires);
+    private sealed record Grant(string SessionId, string CodeHash, string Address, string Challenge, DateTimeOffset Expires)
+    {
+        public bool IsUsed { get; set; }
+    }
 
     private readonly Lock _lock = new();
     private readonly List<Grant> _grants = []; // one for each session at most
@@ -122,8 +128,8 @@ public sealed class ExtensionService
         Grant? grant;
         lock (_lock)
         {
-            grant = _grants.Find(g => g.CodeHash == hash);
-            _ = grant is not null && _grants.Remove(grant);
+            grant = _grants.Find(g => g.CodeHash == hash && !g.IsUsed);
+            _ = grant?.IsUsed = true; // it stays on the list until there is a connection, see below
         }
         if (grant is null || grant.Expires <= _time.GetUtcNow() || grant.Address != address
             || !CryptographicOperations.FixedTimeEquals(
@@ -148,6 +154,18 @@ public sealed class ExtensionService
             });
             await db.SaveChangesAsync(ct);
         }
+        bool isWanted;
+        lock (_lock)
+        {
+            isWanted = _grants.Remove(grant);
+        }
+        if (!isWanted)
+        {
+            // They changed their password or set up one-time codes at this very moment, which takes the code off the list
+            // first and ends the connections then. This one may have come too late for that.
+            await db.ExtensionConnections.Where(c => c.TokenHash == Hash(token)).ExecuteDeleteAsync(CancellationToken.None);
+            return null;
+        }
         _logger.LogInformation("{User} connected the browser extension", user.Username);
         await _audit.RecordAsync(user, AuditActions.ExtensionConnect, "browser extension", extension.Browser);
         return new NewConnection(token, user);
@@ -164,6 +182,7 @@ public sealed class ExtensionService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         if (await db.ExtensionConnections.AsNoTracking().SingleOrDefaultAsync(c => c.TokenHash == hash, ct) is not { } connection
             || !_allowed.Contains(connection.ExtensionId)
+            || _time.GetUtcNow().UtcDateTime - connection.ConnectedAtUtc >= MaxAge
             || await _sessions.FindMemberAsync(connection.SessionId, ct) is not { } user)
         {
             return null;

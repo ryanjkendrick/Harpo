@@ -11,8 +11,10 @@
 #                 failure the containers' logs are attached to the run.
 #   Extension package — the browser extension as a zip file, attached to the run.
 #                 The same file is for the Chrome Web Store and Firefox Add-ons.
-#                 To compare it with one of your own, take a run for develop: a
-#                 pull request's is packed from a merge that GitHub makes for it.
+#                 Its name has the commit, and "pr" and the number for a pull
+#                 request: those are not for the stores. To compare it with one
+#                 of your own, take a run for develop: a pull request's is packed
+#                 from a merge that GitHub makes for it.
 #
 # Nothing here publishes anything or needs a secret, so it is safe for pull
 # requests from forks (the `pull_request` event gives them a read-only token).
@@ -232,12 +234,14 @@ jobs:
       # Only what is in the repository, as it is there: nothing is built or added. The files get the time of
       # the commit, in UTC, so that packing it again gives the same.
       - name: Pack the extension
+        env:
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
-          version=$(jq -er .version extension/manifest.json)
-          TZ=UTC git -C extension archive --format=zip --output="../harpo-extension-$version.zip" HEAD
-          unzip -l "harpo-extension-$version.zip"
-          unzip -p "harpo-extension-$version.zip" manifest.json | cmp - extension/manifest.json
-          sha256sum "harpo-extension-$version.zip"
+          file="harpo-extension-$(jq -er .version extension/manifest.json)${PULL_REQUEST:+-pr$PULL_REQUEST}-$(git rev-parse --short=10 HEAD).zip"
+          TZ=UTC git -C extension archive --format=zip --output="../$file" HEAD
+          unzip -l "$file"
+          unzip -p "$file" manifest.json | cmp - extension/manifest.json
+          sha256sum "$file"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

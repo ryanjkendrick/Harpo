@@ -160,6 +160,14 @@ public class VaultService
         return new EntryPage(await ViewsAsync(db, ordered, ct), page, pageCount, matchingCount, inVault);
     }
 
+    /// <summary>The name of an entry in a vault the user can see; null if it is not there (any more).</summary>
+    public async Task<string?> GetEntryNameAsync(UserContext user, Guid groupId, Guid entryId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        await RequireMemberAsync(db, user, groupId, ct);
+        return await db.PasswordEntries.Where(e => e.Id == entryId && e.GroupId == groupId && !e.IsDeleted).Select(e => e.Name).SingleOrDefaultAsync(ct);
+    }
+
     private static int PageCount(int rows, int pageSize) => Math.Max(1, (rows + pageSize - 1) / pageSize);
 
     /// <summary>Entries with their notes decrypted and who last changed the password, in the order given.</summary>

@@ -1,6 +1,9 @@
 // Connects the extension to Harpo. Here and not in the window, which closes as soon as another one opens.
 import { Problem, disconnect, exchange, getAddress, requireHarpo, setSession, wordsFor } from "./harpo.js";
 
+// Not for the part that runs in a page, in case a website gets hold of that. The sign-in is out of its reach anyway. Firefox cannot do this.
+chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+
 const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 

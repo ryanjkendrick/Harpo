@@ -104,6 +104,7 @@ builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SecondFact
 builder.Services.AddSingleton<SessionService>();
 builder.Services.AddHostedService<SessionMaintenanceService>();
 builder.Services.AddSingleton<ExtensionService>();
+builder.Services.AddExtensionAccess();
 // Open pages re-check their session every 30 s and fall back to the sign-in page once it ends.
 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider,
     SessionAuthenticationStateProvider>();
@@ -255,6 +256,7 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 app.UseSecurityHeaders();
 app.UseSignInAfterEndedSession();
 
+app.UseCors(); // only what the browser extension asks says that others may read it
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseInteractiveConnectionLimits();

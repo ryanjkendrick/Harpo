@@ -33,7 +33,7 @@ const KEYCLOAK = `https://sso.harpo.test:${PORT}`;
 const SHOTS = process.env.HARPO_SHOTS; // a folder for screenshots, and the servers' logs if something fails
 const CERTS = fs.mkdtempSync(path.join(os.tmpdir(), "harpo-e2e-sso-"));
 
-const EXTENSION = copyExtension(["https://hq.harpo.test/*"]);
+const EXTENSION = copyExtension();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];

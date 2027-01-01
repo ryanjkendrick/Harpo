@@ -538,9 +538,8 @@ The extension isn't in the browsers' stores yet. If your organisation already le
 ask your administrator how to install it. Administrators can also switch it off.
 
 **Connecting it.** After installing it, its settings open. Type the address of your Harpo, as you
-open it in the browser, and choose **Connect**. The browser asks whether the extension may access
-that address: allow it. A window with Harpo opens. Sign in there as always, unless you are signed in
-already, and choose **Connect**.
+open it in the browser, and choose **Connect**. A window with Harpo opens. Sign in there as always,
+unless you are signed in already, and choose **Connect**.
 
 <img src="manual/extension-settings.png" alt="The settings of the extension, before connecting" width="560">
 
@@ -578,10 +577,10 @@ Good to know:
 
 - It does nothing until you click its icon or press the shortcut, and doesn't see the pages you
   visit before that.
-- It stays connected as long as you are signed in to Harpo, and no longer than the browser is open.
-  Usually that means connecting it once a day, which is quick if you are signed in to Harpo already.
-  Changing your password, signing in to Harpo again or an update of the extension disconnects it as
-  well.
+- It stays connected as long as you are signed in to Harpo, no longer than the browser is open, and
+  for a week at most. Usually that means connecting it once a day, which is quick if you are signed
+  in to Harpo already. Changing your password, signing in to Harpo again or an update of the
+  extension disconnects it as well.
 - **Lock your computer** when you leave it. While the extension is connected, whoever uses your
   browser can use it.
 - It finds your personal vault and the groups you are a member of. Site administrators don't find
@@ -595,7 +594,8 @@ Good to know:
   **Use another Harpo** there also forgets the address.
 
 If an entry isn't offered, compare the address in it with that of the page. For a device on your
-network, such as a router, it often has to begin with `http://`. The
+network, such as a router, it often has to begin with `http://`. An entry for `www.example.com`
+isn't offered at `login.example.com`, but one for `example.com` is. The
 [guide](browser-extension.md#which-entries-it-offers-where) has a table of what matches what, and
 [what to do](browser-extension.md#when-something-doesnt-work) when something doesn't work. What the
 extension sends and keeps is in its [privacy statement](extension-privacy.md).
