@@ -154,7 +154,7 @@ the screenshots in `docs/manual/` for the [user manual](../../docs/user-manual.m
 Run it against a fresh stack with alice, bob and carol as Development-mode
 users and offline access on (`npm run shots`, or set `HARPO_BASE_URL`); it
 leaves the data behind. **`extension-screenshots.js`** takes those of the browser extension
-(`npm run shots:extension`). It starts and removes a Harpo of its own, from the image in `HARPO_IMAGE`,
+(`npm run shots:extension`), also the ones for the [browsers' stores](../../docs/extension-stores.md). It starts and removes a Harpo of its own, from the image in `HARPO_IMAGE`,
 and needs openssl.
 
 ## Prerequisites

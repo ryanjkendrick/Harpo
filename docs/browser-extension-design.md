@@ -243,6 +243,8 @@ manages the browser. Firefox installs only what Mozilla has signed.
   wait.
 - **From GitHub,** for people who want to check or build it themselves.
 
+What to do in the stores, with the texts for them, is in [Publishing the browser extension](extension-stores.md).
+
 **The package** is one zip file for all of them: the browsers read the same manifest, and each
 ignores the parts that are for the other. GitHub packs it from the repository for every pull request
 and every change to `develop` (*Extension package* in the checks). Nothing is built or added, so
