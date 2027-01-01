@@ -10,6 +10,7 @@ These help:
 
 - the version (the image tag) and how people sign in: accounts kept in Harpo, Active
   Directory or single sign-on
+- for the browser extension: its version, and the browser and its version
 - what somebody could do with it, and what they need first: nothing, an account, a role in a
   vault, access to the server
 - the steps to see it, on an installation of your own with made-up data
@@ -20,8 +21,8 @@ will credit you if you like.
 
 ## Versions that get fixes
 
-Fixes go into the newest release only, the one `ryanjkendrick/harpo:latest` points to. If you
-pin a line such as `:0.12`, change the tag when a new line comes out.
+Fixes go into the newest release only, of Harpo and of the browser extension. For Harpo that is
+the one `ryanjkendrick/harpo:latest` points to. If you pin a line such as `:0.12`, change the tag when a new line comes out.
 
 ## What Harpo protects against, and what not
 

@@ -34,7 +34,8 @@ try it:
   `extension/manifest.json`. Firefox forgets it when it is closed.
 
 Its settings page shows its id, which your Harpo has to know: start it with
-`Harpo__Extension__AllowedIds=<id>`. For both browsers, separate the two ids with a comma.
+`Harpo__Extension__AllowedIds=<id>`. For both browsers, separate the two ids with a comma. What it may and
+may not do is in its [guide](docs/browser-extension.md), and why in the [design](docs/browser-extension-design.md).
 
 ## Pull requests
 
@@ -44,6 +45,6 @@ Its settings page shows its id, which your Harpo has to know: start it with
 - Update the README or the [user manual](docs/user-manual.md) if people will notice the change.
 - A change to the database needs a migration. Sites are updated one at a time, so for a while the
   new version replicates with the one before it: say in the pull request what happens then.
-- Two checks have to pass, "Unit tests" and "End to end". Together they take about 20 minutes.
+- Two checks have to pass, "Unit tests" and "End to end". Together they take about half an hour.
 
 Your contribution is published under the project's [MIT licence](LICENSE).

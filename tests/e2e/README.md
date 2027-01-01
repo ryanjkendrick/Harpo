@@ -1,6 +1,6 @@
 # Harpo end-to-end tests
 
-Eight scripts, all with a real headless Chrome. `offline-vault.e2e.js`,
+Eleven scripts, all with a real headless Chrome, and three of them also with Firefox. `offline-vault.e2e.js`,
 `session.e2e.js` and `ui.e2e.js` drive the live two-site demo, and create
 throwaway entries (and groups) that they delete afterwards. `offline-disable.e2e.js`
 needs a stack you can spare. The others start and remove sites of their own.
@@ -149,12 +149,14 @@ needs a stack you can spare. The others start and remove sites of their own.
   it, and an injected inline script or style must have no effect — so a
   change that quietly needs something the policy forbids fails here.
 
-One more script is not a test: **`manual-screenshots.js`** fills a throwaway
+Two more scripts are no tests. **`manual-screenshots.js`** fills a throwaway
 site with example groups, passwords, members and an offline copy, and captures
 the screenshots in `docs/manual/` for the [user manual](../../docs/user-manual.md).
 Run it against a fresh stack with alice, bob and carol as Development-mode
 users and offline access on (`npm run shots`, or set `HARPO_BASE_URL`); it
-leaves the data behind.
+leaves the data behind. **`extension-screenshots.js`** takes those of the browser extension
+(`npm run shots:extension`). It starts and removes a Harpo of its own, from the image in `HARPO_IMAGE`,
+and needs openssl.
 
 ## Prerequisites
 

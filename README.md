@@ -92,6 +92,10 @@ running it? Read the **[user manual](docs/user-manual.md)**.
   switched off for the whole site. Site admins can also be allowed (opt-in,
   off by default) to download every shared group at once as one zip archive;
   personal vaults never go in.
+- **A browser extension** for Chrome, Edge and Firefox — fills in usernames, passwords
+  and one-time codes on the websites they were saved for. It does nothing until it
+  is clicked, asks for no access to all websites, and is connected only as long as
+  the person is signed in to Harpo.
 - **Installable PWA with an offline vault** — users can keep an encrypted,
   passphrase-protected, read-only copy of their passwords on their device for
   when the server (or the network) is down. Admins can forbid this org-wide
@@ -541,6 +545,35 @@ Resetting someone's password leaves their codes in place. What they do not stop 
 phishing: someone lured to a false sign-in page can be made to give away the code
 along with the password.
 
+## Browser extension
+
+The extension fills in passwords from Harpo on the websites they belong to. People click its icon,
+and it lists the entries saved for the website they are on. The [guide](docs/browser-extension.md)
+has everything about it, and the [user manual](docs/user-manual.md#the-browser-extension) says how
+to use it. In short:
+
+- **It isn't in the browsers' stores yet.** Until then it can be [tried from the source
+  code](docs/browser-extension.md#getting-it).
+- **It does nothing until it is clicked**, and then sees only the page that the person is on. It
+  doesn't ask for access to all websites.
+- **It checks the address**, and so does Harpo. A fake page at another address is offered nothing.
+  At a similar address, and on a page without encryption, it asks first.
+- **Its access ends with the session** in Harpo, whatever ends that. It can't change or export
+  anything, and gets at most 20 passwords and codes a minute. Site admins get no more with it than
+  as members of their groups.
+- **The passwords and codes it fills in or copies are in the audit log**, with the website where
+  they were filled in (not for personal vaults).
+- **It needs HTTPS**, and a proxy in front of Harpo has to say so
+  (`ASPNETCORE_FORWARDEDHEADERS_ENABLED`).
+- **It talks to your own Harpo and to nobody else**: see its [privacy
+  statement](docs/extension-privacy.md).
+
+It is allowed by default. To forbid it, which also ends the connections there are:
+
+```yaml
+Harpo__Extension__Enabled: "false"
+```
+
 ## Offline access (PWA)
 
 Harpo is an installable PWA (browser "Install app" / add-to-home-screen), and
@@ -878,7 +911,9 @@ record captures:
 
 | Action | Recorded when |
 | --- | --- |
-| `password.reveal` / `password.copy` | someone views or copies a current password |
+| `password.reveal` / `password.copy` | someone views or copies a current password. Filling one in with the browser extension is a copy as well; the detail says so, and at which website (never for a personal vault) |
+| `totp.reveal` | someone gets the one-time code of an entry, on Harpo's pages or with the browser extension |
+| `extension.connect` / `extension.disconnect` | someone connects the browser extension, or disconnects it (not recorded when it ends together with the session) |
 | `revision.reveal` / `revision.copy` | someone views or copies a historical password value |
 | `offline.sync` | a device downloads an offline snapshot (a bulk decrypt) |
 | `vault.export` | someone downloads a vault as a CSV or JSON file (a bulk decrypt; counted under *Reveals*) |
@@ -1332,6 +1367,8 @@ All settings can be given as environment variables (`Section__Key` form).
 | `Harpo__Backup__KeepDays` / `KeepWeeks` | `7` / `4` | For how many days one a day is kept, and for how many weeks one a week and those from before an upgrade |
 | `Harpo__Offline__Enabled` | `true` | Allow devices to keep an encrypted offline copy of their user's passwords |
 | `Harpo__Offline__SnapshotMaxAgeDays` | `7` | Max age of an offline copy before it must refresh from the server |
+| `Harpo__Extension__Enabled` | `true` | Allow people to connect the browser extension. `false` also ends the connections there are — see "Browser extension" |
+| `Harpo__Extension__AllowedIds` | *(empty)* | Ids of extensions that you have built yourself, separated by commas — see the [guide](docs/browser-extension.md#getting-it) |
 | `Harpo__Export__Enabled` | `true` | Allow group admins (and personal-vault owners) to export a vault as a plain-text file — see "Import and export" |
 | `Harpo__Export__MinSecondsBetweenExports` | `10` | Per-user cooldown between exports |
 | `Harpo__Export__AllGroupsEnabled` | `false` | Allow site admins to download every shared group as one plain-text zip archive (never personal vaults); also needs `Harpo__Export__Enabled` — see "Import and export" |
@@ -1400,6 +1437,11 @@ Found a way around any of this? Please [report it privately](SECURITY.md), not a
   and every reveal is authorization-checked against group membership. This is a
   *trusted-server* design, matching its role as an internal team tool — it is
   not a zero-knowledge/client-side-crypto product.
+- **The browser extension gets less than a session.** Its token is kept in the browser's memory and in Harpo only
+  as a hash. It opens four requests and nothing else, for what the person can see as a member. A cookie opens
+  nothing there, so no website can ask in somebody's name. Harpo checks itself that the entry was saved
+  for the website where it is to be filled in. What the extension can't prevent is in its
+  [guide](docs/browser-extension.md#what-it-doesnt-protect-against).
 - All access control is enforced in the service layer, not the UI.
 - **Deleting is not erasing; purging is.** A deleted entry keeps its history
   and can be restored. A purge erases it on every site and rewrites each
@@ -1587,8 +1629,9 @@ urgent fix branches from `main` as `hotfix/<name>` and merges into both.
 Every pull request into `develop` or `main`, and every push to `develop`, runs
 `.github/workflows/ci.yml`: the unit suite in Release, a check that the EF
 model has no changes missing a migration, and the browser end-to-end suites
-(offline vault, interactive UI, sessions, accounts) against the two-site demo built
-from that commit on the runner. It also follows the quick start above with the
+(offline vault, interactive UI, sessions, accounts, single sign-on) against sites built
+from that commit on the runner. The browser extension's suites run in Chrome and in Firefox, and the
+extension is attached to the run as a zip file. It also follows the quick start above with the
 shipped `docker-compose.yml`. It needs no secrets, so pull requests from
 forks run it too. The multi-architecture image is built only when releasing.
 
@@ -1624,6 +1667,15 @@ one.
 - **SQLite, one writer** — each site's container owns its database file; scale-out
   within a site (multiple replicas of one site) is not supported. Multiple
   *sites* are the scaling model.
+- **Upgrading from 0.12 to 0.13: people may connect the browser extension.** Nothing has to be set, and
+  nothing happens until somebody installs it and connects it. If you don't want that, set
+  `Harpo__Extension__Enabled` to `false` before the upgrade.
+  - The database gets a table for the connections. Harpo makes a backup before that, unless
+    you have switched backups off. Look at the log: if the backup fails, Harpo says so and starts
+    anyway. Going back to 0.12 by changing the tag works, too: it leaves the table as it is.
+  - Sites on 0.12 and 0.13 replicate with each other in both directions while you upgrade them.
+  - Signing in now ends the session that the same browser had before. Another tab that is still open on the older one
+    goes to the sign-in page and comes straight back.
 - **Upgrading from 0.11 to 0.12: Harpo starts making backups**, the first within a minute of the
   start. Nothing has to be set, and nothing else changes. Four things to know:
   - They take disk space on the volume with the database: about 12 times its size.

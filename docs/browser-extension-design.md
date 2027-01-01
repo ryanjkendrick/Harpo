@@ -1,7 +1,8 @@
 # Design: a browser extension (0.13.0)
 
 Status: agreed 2026-12-31, written against 0.12.0. Harpo's side and the
-extension for Chrome, Edge and Firefox are built (steps 1 to 3). The guide is not.
+extension for Chrome, Edge and Firefox are built, and the documents written (steps 1 to 4). The
+security review and the stores are left. For using it, see the [guide](browser-extension.md).
 
 **Goal:** people sign in to websites with the passwords in Harpo without copying and pasting, and
 without making it easier to steal them.
